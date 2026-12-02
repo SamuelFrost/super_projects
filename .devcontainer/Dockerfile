@@ -321,14 +321,6 @@ RUN printf 'Types: deb\nURIs: https://packages.microsoft.com/repos/code\nSuites:
   && apt-get install -y --no-install-recommends code \
   && rm -rf /var/lib/apt/lists/*
 
-# Extension downloads depend on VS Code, but not on host IDs or other installers.
-FROM desktop-runtime AS vscode-extensions
-ENV DONT_PROMPT_WSL_INSTALL=1
-RUN install -d -o ubuntu -g ubuntu /home/developer/.vscode/extensions
-USER ubuntu
-RUN code --disable-telemetry --user-data-dir /tmp/vscode-user-data \
-    --extensions-dir /home/developer/.vscode/extensions --install-extension openai.chatgpt
-
 FROM desktop-runtime AS devcontainer
 # Install Node after the desktop so Node updates do not invalidate desktop packages.
 RUN --mount=from=node-package,source=/tmp/nodejs.deb,target=/tmp/nodejs.deb \
@@ -379,7 +371,6 @@ COPY --link --from=herb-dependencies /opt/herb-lsp-deps/ /opt/herb-lsp-deps/
 COPY --from=cursor-cli --chown=developer:developer /home/developer/.local/ /home/developer/.local/
 COPY --from=claude-cli --chown=developer:developer /home/developer/.local/ /home/developer/.local/
 COPY --link --from=google-adk /opt/google-adk/ /opt/google-adk/
-COPY --from=vscode-extensions --chown=developer:developer /home/developer/.vscode/ /home/developer/.vscode/
 RUN ln -sf /usr/lib/node_modules/@devcontainers/cli/devcontainer.js /usr/bin/devcontainer \
   && ln -sfn /opt/herb-lsp-deps/node_modules /home/developer/node_modules \
   && ln -sf /opt/google-adk/bin/adk /usr/local/bin/adk \
@@ -466,20 +457,21 @@ ENV DO_NOT_TRACK=1 \
     GEMINI_TELEMETRY_TRACES_ENABLED=false \
     GEMINI_TELEMETRY_LOG_PROMPTS=false \
     OTEL_SDK_DISABLED=true
-# Cursor's inherited Electron/VS Code switches disable optional local reporting.
-RUN for desktop_entry in /usr/share/applications/cursor.desktop /home/developer/Desktop/cursor.desktop; do \
+# Cursor shares the extension store of its remote server, so extensions installed
+# from the host editor or the desktop editor are available in both.
+RUN for desktop_entry in $(dpkg-query -L cursor | sed -n '\#^/usr/share/applications/.*\.desktop$#p') /home/developer/Desktop/cursor.desktop; do \
       [ -f "$desktop_entry" ] || continue; \
-      sed -i 's/ --disable-gpu / --disable-gpu --disable-telemetry --disable-crash-reporter /g' "$desktop_entry"; \
+      sed -i 's#^Exec=/usr/share/cursor/cursor\( --disable-gpu\)\? #Exec=/usr/share/cursor/cursor --disable-gpu --disable-telemetry --disable-crash-reporter --extensions-dir /home/developer/.cursor-server/extensions #' "$desktop_entry"; \
     done
 
 
 # Use the package's desktop IDs (current releases use reverse-domain names).
 RUN install -d -m 0700 -o developer -g developer \
       /home/developer/.config/Code /home/developer/.config/Code/User \
-      /home/developer/.config/Cursor/User /home/developer/.vscode /home/developer/.vscode-server \
-      /home/developer/.cursor-server \
+      /home/developer/.config/Cursor/User /home/developer/.vscode \
+      /home/developer/.vscode-server /home/developer/.cursor-server \
   && for desktop_entry in $(dpkg-query -L code | sed -n '\#^/usr/share/applications/.*\.desktop$#p'); do \
-      sed -i 's#^Exec=/usr/share/code/code #Exec=/usr/share/code/code --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 #' "$desktop_entry"; \
+      sed -i 's#^Exec=/usr/share/code/code #Exec=/usr/share/code/code --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 --extensions-dir /home/developer/.vscode-server/extensions #' "$desktop_entry"; \
       if grep -q '^Type=Application' "$desktop_entry" && ! grep -q '^NoDisplay=true' "$desktop_entry"; then \
         sed -i '0,/ %F/s# %F# --new-window /workspaces %F#' "$desktop_entry"; \
         install -o developer -g developer -m 0755 "$desktop_entry" /home/developer/Desktop/; \

@@ -139,6 +139,16 @@ running container using `devcontainer exec vim` or
 
 </details>
 
+#### Cursor on Windows with WSL
+
+If **Reopen in Container** reports **Failed to read devcontainer configuration**
+and the Dev Containers log shows `Wsl/Service/WSAETIMEDOUT`, start the container
+with `devcontainer up` from the project directory in WSL if it is stopped.
+Then open a local Cursor window, choose **Dev Containers: Attach to Running
+Container**, select your project's `devcontainer` service container, and open
+`/workspaces/`. This route connects through Docker Desktop and skips Cursor’s
+WSL configuration-reading step.
+
 ## Features & details
 
 The devcontainer is an **Ubuntu 24.04** image with:

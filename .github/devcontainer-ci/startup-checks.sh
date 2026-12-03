@@ -1,5 +1,6 @@
 #!/bin/sh
-# Assertions for the devcontainer-up workflow. The argument is "linux" or "macos".
+# Checks that run once the devcontainer is up, before tests/*.sh.
+# The argument is "linux" or "macos".
 set -eu
 
 platform=${1:?platform}

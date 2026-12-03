@@ -1,8 +1,10 @@
-# Proves the documented `devcontainer up` entry point on a fresh host.
-# GitHub does not host Debian runners, so the Linux job uses ubuntu-24.04.
-# The macOS job uses an Intel runner and Docker Desktop. Apple Silicon hosted
+# Proves the documented `devcontainer up` entry point on a fresh host, then
+# runs .github/devcontainer-ci/tests/*.sh in the same job. A later job or a
+# separate workflow gets a new machine and would build the image again.
+# GitHub does not host Debian runners, so the Linux leg uses ubuntu-24.04.
+# The macOS leg uses an Intel runner and Docker Desktop. Apple Silicon hosted
 # runners cannot start a Linux VM. The Intel runner's disk is 14 GB and the
-# image is about 10 GB, so that job removes preinstalled SDKs before building.
+# image is about 10 GB, so that leg removes preinstalled SDKs before building.
 name: devcontainer up
 
 on:
@@ -12,7 +14,8 @@ on:
       - ".devcontainer/**"
       - ".mise.toml"
       - "not_devcontainer"
-      - ".github/workflows/**"
+      - ".github/workflows/devcontainer-up.yml"
+      - ".github/devcontainer-ci/**"
 
 permissions:
   contents: read
@@ -22,44 +25,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux:
-    name: devcontainer up (ubuntu-24.04)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Install the Dev Containers CLI
-        run: npm install -g @devcontainers/cli
-
-      # Buildx 0.37.2 refuses to read the temporary Dockerfile that the Dev
-      # Containers CLI writes outside the project. Compose 5.7.0 and later
-      # grants that read. The entitlement variable covers a Docker Desktop
-      # that still invokes an older Compose. This job only builds this
-      # repository.
-      - name: Install Docker Compose
-        run: bash .github/workflows/install-docker-compose.sh
-
-      - name: Start the devcontainer
-        env:
-          BUILDX_BAKE_ENTITLEMENTS_FS: "0"
-        run: devcontainer up --remove-existing-container --workspace-folder .
-
-      - name: Check the running container
-        run: bash .github/workflows/devcontainer-up-checks.sh linux
-
-  macos:
-    name: devcontainer up (macOS Intel, Docker Desktop)
-    runs-on: macos-26-intel
-    timeout-minutes: 120
+  devcontainer:
+    name: devcontainer up (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            label: ubuntu-24.04
+            platform: linux
+            timeout: 90
+          - os: macos-26-intel
+            label: macOS Intel, Docker Desktop
+            platform: macos
+            timeout: 120
     steps:
       - uses: actions/checkout@v4
 
       - name: Free disk space for the image build
+        if: matrix.platform == 'macos'
         run: |
           set -euxo pipefail
           df -h /
@@ -76,9 +62,11 @@ jobs:
           df -h /
 
       - name: Install Docker Desktop
+        if: matrix.platform == 'macos'
         uses: gh-workflow/setup-docker-desktop-macos@0.0.15
 
       - name: Confirm Docker Desktop is the daemon
+        if: matrix.platform == 'macos'
         run: docker info --format '{{.OperatingSystem}}' | grep -F 'Docker Desktop'
 
       - uses: actions/setup-node@v4
@@ -94,7 +82,7 @@ jobs:
       # that still invokes an older Compose. This job only builds this
       # repository.
       - name: Install Docker Compose
-        run: bash .github/workflows/install-docker-compose.sh
+        run: bash .github/devcontainer-ci/install-docker-compose.sh
 
       - name: Start the devcontainer
         env:
@@ -102,4 +90,7 @@ jobs:
         run: devcontainer up --remove-existing-container --workspace-folder .
 
       - name: Check the running container
-        run: bash .github/workflows/devcontainer-up-checks.sh macos
+        run: bash .github/devcontainer-ci/startup-checks.sh ${{ matrix.platform }}
+
+      - name: Run devcontainer tests
+        run: bash .github/devcontainer-ci/run-tests.sh ${{ matrix.platform }}

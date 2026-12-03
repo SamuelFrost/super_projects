@@ -26,6 +26,8 @@
 !.github/
 !.github/workflows/
 !.github/workflows/**
+!.github/devcontainer-ci/
+!.github/devcontainer-ci/**
 !.agents/
 !.agents/**
 !.samples/

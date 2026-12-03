@@ -23,6 +23,9 @@
 !.mise.toml
 !not_devcontainer
 !ide
+!.github/
+!.github/workflows/
+!.github/workflows/**
 !.agents/
 !.agents/**
 !.samples/

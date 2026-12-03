@@ -31,5 +31,8 @@ _gid=$(compose_yaml_quote "$DOCKER_GID")
     "        DEVELOPER_UID: ${_uid}" \
     "        DOCKER_GID: ${_gid}" \
     '    environment:' \
-    "      UID: ${_uid}"
+    "      UID: ${_uid}" \
+    '  editor-profile-init:' \
+    '    environment:' \
+    "      DEVELOPER_UID: ${_uid}"
 } >"$COMPOSE_USER_IDS_FILE"

@@ -5,8 +5,8 @@ set -eu
 
 compose_version=v5.8.1
 case "$(uname -s)-$(uname -m)" in
-linux-x86_64) asset=docker-compose-linux-x86_64 ;;
-linux-aarch64 | linux-arm64) asset=docker-compose-linux-aarch64 ;;
+Linux-x86_64) asset=docker-compose-linux-x86_64 ;;
+Linux-aarch64 | Linux-arm64) asset=docker-compose-linux-aarch64 ;;
 Darwin-x86_64) asset=docker-compose-darwin-x86_64 ;;
 Darwin-arm64) asset=docker-compose-darwin-aarch64 ;;
 *)

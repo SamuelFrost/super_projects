@@ -12,7 +12,7 @@ on:
       - ".devcontainer/**"
       - ".mise.toml"
       - "not_devcontainer"
-      - ".github/workflows/devcontainer-up.yml"
+      - ".github/workflows/**"
 
 permissions:
   contents: read
@@ -36,7 +36,17 @@ jobs:
       - name: Install the Dev Containers CLI
         run: npm install -g @devcontainers/cli
 
+      # Buildx 0.37.2 refuses to read the temporary Dockerfile that the Dev
+      # Containers CLI writes outside the project. Compose 5.7.0 and later
+      # grants that read. The entitlement variable covers a Docker Desktop
+      # that still invokes an older Compose. This job only builds this
+      # repository.
+      - name: Install Docker Compose
+        run: bash .github/workflows/install-docker-compose.sh
+
       - name: Start the devcontainer
+        env:
+          BUILDX_BAKE_ENTITLEMENTS_FS: "0"
         run: devcontainer up --remove-existing-container --workspace-folder .
 
       - name: Check the running container
@@ -78,7 +88,17 @@ jobs:
       - name: Install the Dev Containers CLI
         run: npm install -g @devcontainers/cli
 
+      # Buildx 0.37.2 refuses to read the temporary Dockerfile that the Dev
+      # Containers CLI writes outside the project. Compose 5.7.0 and later
+      # grants that read. The entitlement variable covers a Docker Desktop
+      # that still invokes an older Compose. This job only builds this
+      # repository.
+      - name: Install Docker Compose
+        run: bash .github/workflows/install-docker-compose.sh
+
       - name: Start the devcontainer
+        env:
+          BUILDX_BAKE_ENTITLEMENTS_FS: "0"
         run: devcontainer up --remove-existing-container --workspace-folder .
 
       - name: Check the running container

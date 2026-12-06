@@ -260,15 +260,22 @@ RUN apt-get update -qq && apt-get install -y --no-install-recommends \
   xterm \
   && rm -rf /var/lib/apt/lists/*
 
-# KasmVNC 1.5.2 release assets for Ubuntu Noble, verified by architecture.
+# KasmVNC 1.5.2 Ubuntu Noble packages, verified by architecture.
+# The release-asset API shares GitHub's anonymous 60-request hourly limit.
+# Actions runners return 403 once that shared address is spent, so download
+# the public release file instead. The checksum rejects a cached or truncated copy.
 ARG TARGETARCH
 RUN case "$TARGETARCH" in \
-      amd64) kasmvnc_asset_id=671999996; kasmvnc_sha256=89a5d1fbe9e032b122202be158a2b25f15c97e0a5b8dcf92a5e6835c7b7b2acd ;; \
-      arm64) kasmvnc_asset_id=671999980; kasmvnc_sha256=4d680f3d1eb77fb155ae67af7f9fa25d7fbd38a7f69ae146784c7f738e2eed1a ;; \
+      amd64) \
+        kasmvnc_url=https://github.com/kasmtech/KasmVNC/releases/download/v1.5.2/kasmvncserver_ubuntu_noble_1.5.2_amd64.deb; \
+        kasmvnc_sha256=89a5d1fbe9e032b122202be158a2b25f15c97e0a5b8dcf92a5e6835c7b7b2acd ;; \
+      arm64) \
+        kasmvnc_url=https://github.com/kasmtech/KasmVNC/releases/download/v1.5.2/kasmvncserver_ubuntu_noble_1.5.2_arm64.deb; \
+        kasmvnc_sha256=4d680f3d1eb77fb155ae67af7f9fa25d7fbd38a7f69ae146784c7f738e2eed1a ;; \
       *) echo "Unsupported KasmVNC architecture: $TARGETARCH" >&2; exit 1 ;; \
     esac \
-  && curl -fL --retry 3 --retry-all-errors -H "Accept: application/octet-stream" \
-      "https://api.github.com/repos/kasmtech/KasmVNC/releases/assets/${kasmvnc_asset_id}" \
+  && curl -fL --retry 3 --retry-all-errors --retry-delay 5 \
+      "$kasmvnc_url" \
       -o /tmp/kasmvnc.deb \
   && echo "${kasmvnc_sha256}  /tmp/kasmvnc.deb" | sha256sum -c - \
   && apt-get update -qq \

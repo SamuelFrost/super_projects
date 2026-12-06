@@ -61,9 +61,12 @@ jobs:
             "$HOME/Library/Android"
           df -h /
 
+      # Intel runners intermittently fail to resolve desktop.docker.com. The
+      # installer action uses one curl and stops the job before the image
+      # build. install-docker-desktop.sh sets public DNS and retries.
       - name: Install Docker Desktop
         if: matrix.platform == 'macos'
-        uses: gh-workflow/setup-docker-desktop-macos@0.0.15
+        run: bash .github/devcontainer-ci/install-docker-desktop.sh
 
       - name: Confirm Docker Desktop is the daemon
         if: matrix.platform == 'macos'

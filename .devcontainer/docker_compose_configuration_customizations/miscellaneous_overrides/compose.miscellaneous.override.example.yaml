@@ -38,7 +38,7 @@ services:
     #     export SSH_AUTH_SOCK=/ssh-agent.sock
     #     ensure-auth
     #     print-cursor-worker-hint
-    #     start-vnc
+    #     ensure-desktop
     #     cd /super_projects_development
     #     mise install
     #     exec tail -f /dev/null

@@ -49,7 +49,7 @@ case "$mode" in
       "$@"
     ;;
   pwa)
-    # The container desktop is KasmVNC :99, the same display start-vnc uses.
+    # The container desktop is KasmVNC :99, the same display ensure-desktop starts.
     # Stopping this server kills Chrome. --restore-last-session reopens the
     # previous tabs and app windows from the profile on the next launch.
     exec env DISPLAY=:99 mise exec -C "$workspace_root" -- chrome-devtools-mcp \

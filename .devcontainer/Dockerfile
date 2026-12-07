@@ -255,6 +255,11 @@ RUN case "$TARGETARCH" in \
   && rm -f /tmp/kasmvnc.deb \
   && rm -rf /var/lib/apt/lists/*
 
+# A new browser has Scaling Mode None. The client reads localStorage before
+# connecting, and a browser that already saved resize is left unchanged.
+COPY .devcontainer/scripts/dockerfile/kasmvnc-default-resize.js /usr/share/kasmvnc/www/kasmvnc-default-resize.js
+RUN sed -i 's|<head>|<head><script src="./kasmvnc-default-resize.js"></script>|' /usr/share/kasmvnc/www/index.html
+
 # ------------------------------------------------------------------------------
 # Google Chrome
 #   Official repository supplies amd64 and arm64 packages.

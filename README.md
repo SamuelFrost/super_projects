@@ -111,7 +111,7 @@ To stop: `./not_devcontainer down` or otherwise perform a docker compose down eq
 
 ### Accessing the container's GUI and CLI
 
-- **GUI:** Open `http://localhost:6080/` in your browser to connect.
+- **GUI:** Open `http://localhost:6080/` in your browser for the desktop.
 - **Terminal:** Run `devcontainer exec bash` or `./not_devcontainer exec devcontainer bash` to open a shell in the container.
 - **IDE remote connection:** Open the project folder and choosing **Reopen in Container**. Alternatively run `./ide code` or `./ide cursor` on the host to open the container's workspace directly.
 
@@ -138,34 +138,6 @@ running container using `devcontainer exec vim` or
 `./not_devcontainer exec devcontainer vim`.
 
 </details>
-
-### Browser desktop (KasmVNC)
-
-Run `devcontainer exec -- start-vnc` to start or reconnect to the XFCE desktop,
-then open `http://localhost:6080/` in Chrome or Edge. Use the host port from your
-Compose override (for example, `6082`) when it differs. No host client is needed.
-Commands such as `devcontainer exec -- xterm` open windows on the same `:99`
-display. Re-running `start-vnc` preserves open applications.
-Logging out of XFCE automatically starts a fresh desktop session while KasmVNC
-keeps the browser connection available. Logout can still close applications;
-closing the browser simply disconnects without logging out.
-
-The control panel provides fullscreen, Pointer Lock (confine the pointer), and
-Game Cursor Mode (relative movement). `Ctrl+Shift+2` toggles Game Cursor Mode;
-Escape also releases pointer capture.
-Fullscreen requests Keyboard Lock on supported browsers; host-protected shortcuts
-remain reserved. Mouse capture and fullscreen keyboard capture are separate controls.
-Use **Clipboard** in the control panel to transfer text between the host and
-container. Copy/paste within the container works normally.
-The desktop resizes to the browser window.
-
-The browser endpoint has no login and is published on **host loopback only**;
-keep custom port mappings bound to `127.0.0.1`. KasmVNC serves its own web client,
-so `/vnc.html`, raw port 5900, and conventional VNC viewers are no longer used.
-`NOVNC_PORT` (internal port, default 6080) and `NOVNC_RESOLUTION` (initial size,
-default 1920x1080) retain their existing names for override compatibility.
-Startup logs are `/tmp/desktop-session.log`, `/tmp/kasmvnc.log`, and
-`/tmp/xfce4.log` inside the target container.
 
 ## Features & details
 

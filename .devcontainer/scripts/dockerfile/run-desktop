@@ -25,6 +25,8 @@ trap cleanup EXIT
 trap 'exit 0' TERM INT
 
 # Preserve main's local-only, no-login workflow. Compose binds to host loopback.
+# Xkasmvnc does not read kasmvnc.yaml. Server and web client settings are
+# described in .devcontainer/kasmvnc/.directory_information.md.
 Xkasmvnc "$DISPLAY" -geometry "$resolution" -depth 24 \
 	-auth "$XAUTHORITY" -nolisten tcp -noreset \
 	-interface 0.0.0.0 -websocketPort "${NOVNC_PORT:-6080}" \

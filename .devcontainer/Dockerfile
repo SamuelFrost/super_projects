@@ -477,6 +477,7 @@ RUN install -d -m 0700 -o developer -g developer \
 
 # Machine policy lives outside persisted profiles and also covers CLI launches.
 COPY .devcontainer/privacy/vscode/policy.json /etc/vscode/policy.json
+
 USER developer:developer
 # ------------------------------------------------------------------------------
 # ensure-desktop: start KasmVNC and XFCE if they are not already running.

@@ -552,10 +552,10 @@ RUN install -d -m 0700 -o developer -g developer \
 COPY .devcontainer/privacy/vscode/policy.json /etc/vscode/policy.json
 USER developer:developer
 # ------------------------------------------------------------------------------
-# start-vnc: starts or reconnects to the persistent KasmVNC/XFCE desktop.
+# ensure-desktop: start KasmVNC and XFCE if they are not already running.
 # ------------------------------------------------------------------------------
-COPY --chmod=0755 .devcontainer/scripts/dockerfile/start-vnc \
-    .devcontainer/scripts/dockerfile/desktop-session \
+COPY --chmod=0755 .devcontainer/scripts/dockerfile/ensure-desktop \
+    .devcontainer/scripts/dockerfile/run-desktop \
     .devcontainer/scripts/dockerfile/report-desktop-launcher-errors \
     .devcontainer/scripts/dockerfile/start-desktop-browser /usr/local/bin/
 
@@ -563,4 +563,4 @@ COPY --chmod=0755 .devcontainer/scripts/dockerfile/start-vnc \
 # dumb-init is PID 1: properly forwards signals and reaps zombie child processes.
 # compose's `command: tail -f /dev/null` becomes `dumb-init -- tail -f /dev/null`.
 ENTRYPOINT ["/usr/bin/dumb-init", "--"]
-CMD ["bash", "-c", "report-desktop-launcher-errors; start-vnc; start-desktop-browser; exec tail -f /dev/null"]
+CMD ["bash", "-c", "report-desktop-launcher-errors; ensure-desktop; start-desktop-browser; exec tail -f /dev/null"]

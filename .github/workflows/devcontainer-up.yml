@@ -36,14 +36,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
     env:
-      INSTALL_CURSOR: ${{ github.event_name == 'workflow_dispatch' && inputs.install_all == 'true' && 'true' || 'false' }}
-      INSTALL_VSCODE: ${{ github.event_name == 'workflow_dispatch' && inputs.install_all == 'true' && 'true' || 'false' }}
-      INSTALL_CHATGPT: ${{ github.event_name == 'workflow_dispatch' && inputs.install_all == 'true' && 'true' || 'false' }}
-      INSTALL_CLAUDE_DESKTOP: ${{ github.event_name == 'workflow_dispatch' && inputs.install_all == 'true' && 'true' || 'false' }}
-      INSTALL_GEMINI_CLI: ${{ github.event_name == 'workflow_dispatch' && inputs.install_all == 'true' && 'true' || 'false' }}
-      INSTALL_CODEX_CLI: ${{ github.event_name == 'workflow_dispatch' && inputs.install_all == 'true' && 'true' || 'false' }}
-      INSTALL_CURSOR_CLI: ${{ github.event_name == 'workflow_dispatch' && inputs.install_all == 'true' && 'true' || 'false' }}
-      INSTALL_CLAUDE_CLI: ${{ github.event_name == 'workflow_dispatch' && inputs.install_all == 'true' && 'true' || 'false' }}
+      INSTALL_CURSOR: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      INSTALL_VSCODE: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      INSTALL_CHATGPT: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      INSTALL_CLAUDE_DESKTOP: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      INSTALL_GEMINI_CLI: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      INSTALL_CODEX_CLI: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      INSTALL_CURSOR_CLI: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      INSTALL_CLAUDE_CLI: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
     strategy:
       fail-fast: false
       matrix:

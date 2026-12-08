@@ -1,5 +1,6 @@
 #!/bin/bash
 # Report vendor launcher changes in container logs without preventing GUI startup.
+# Packages left out of the image by Compose build args have no launcher to check.
 check_desktop_launcher() {
 	local desktop_entry=$1 command_pattern=$2 workspace_pattern=${3:-}
 	if [ ! -r "$desktop_entry" ]; then
@@ -12,24 +13,42 @@ check_desktop_launcher() {
 	return 0
 }
 
+package_installed() {
+	dpkg -s "$1" >/dev/null 2>&1
+}
+
 cursor_desktop_command_pattern='^Exec=/usr/share/cursor/cursor --disable-gpu --disable-telemetry --disable-crash-reporter --extensions-dir /home/developer/.cursor-server/extensions '
 vscode_desktop_command_pattern='^Exec=/usr/share/code/code --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 --extensions-dir /home/developer/.vscode-server/extensions '
 
-for launcher_directory in /usr/share/applications "$HOME/Desktop"; do
-	check_desktop_launcher "$launcher_directory/cursor.desktop" "$cursor_desktop_command_pattern" '^Exec=/usr/share/cursor/cursor .* --ozone-platform=x11 --new-window /workspaces %F$'
-	check_desktop_launcher "$launcher_directory/chatgpt.desktop" '^Exec=chatgpt --disable-gpu '
-	check_desktop_launcher "$launcher_directory/com.anthropic.Claude.desktop" '^Exec=claude-desktop --disable-gpu '
-done
-check_desktop_launcher /usr/share/applications/cursor-url-handler.desktop "$cursor_desktop_command_pattern"
+if package_installed cursor; then
+	for launcher_directory in /usr/share/applications "$HOME/Desktop"; do
+		check_desktop_launcher "$launcher_directory/cursor.desktop" "$cursor_desktop_command_pattern" '^Exec=/usr/share/cursor/cursor .* --ozone-platform=x11 --new-window /workspaces %F$'
+	done
+	check_desktop_launcher /usr/share/applications/cursor-url-handler.desktop "$cursor_desktop_command_pattern"
+fi
 
-vscode_launcher_found=false
-while IFS= read -r desktop_entry; do
-	check_desktop_launcher "$desktop_entry" "$vscode_desktop_command_pattern"
-	if grep -q '^Type=Application' "$desktop_entry" && ! grep -q '^NoDisplay=true' "$desktop_entry"; then
-		vscode_launcher_found=true
-		check_desktop_launcher "$HOME/Desktop/${desktop_entry##*/}" "$vscode_desktop_command_pattern" '^Exec=/usr/share/code/code .* --new-window /workspaces %F$'
+if package_installed chatgpt; then
+	for launcher_directory in /usr/share/applications "$HOME/Desktop"; do
+		check_desktop_launcher "$launcher_directory/chatgpt.desktop" '^Exec=chatgpt --disable-gpu '
+	done
+fi
+
+if package_installed claude-desktop; then
+	for launcher_directory in /usr/share/applications "$HOME/Desktop"; do
+		check_desktop_launcher "$launcher_directory/com.anthropic.Claude.desktop" '^Exec=claude-desktop --disable-gpu '
+	done
+fi
+
+if package_installed code; then
+	vscode_launcher_found=false
+	while IFS= read -r desktop_entry; do
+		check_desktop_launcher "$desktop_entry" "$vscode_desktop_command_pattern"
+		if grep -q '^Type=Application' "$desktop_entry" && ! grep -q '^NoDisplay=true' "$desktop_entry"; then
+			vscode_launcher_found=true
+			check_desktop_launcher "$HOME/Desktop/${desktop_entry##*/}" "$vscode_desktop_command_pattern" '^Exec=/usr/share/code/code .* --new-window /workspaces %F$'
+		fi
+	done < <(dpkg-query -L code 2>/dev/null | sed -n '\#^/usr/share/applications/.*\.desktop$#p')
+	if [ "$vscode_launcher_found" = false ]; then
+		echo "ERROR: VS Code package contains no desktop launcher" >&2
 	fi
-done < <(dpkg-query -L code 2>/dev/null | sed -n '\#^/usr/share/applications/.*\.desktop$#p')
-if [ "$vscode_launcher_found" = false ]; then
-	echo "ERROR: VS Code package contains no desktop launcher" >&2
 fi

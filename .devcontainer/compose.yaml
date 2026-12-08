@@ -3,6 +3,15 @@ services:
     build:
       context: ..
       dockerfile: .devcontainer/Dockerfile
+      args:
+        INSTALL_CURSOR: ${INSTALL_CURSOR:-true}
+        INSTALL_VSCODE: ${INSTALL_VSCODE:-true}
+        INSTALL_CHATGPT: ${INSTALL_CHATGPT:-false}
+        INSTALL_CLAUDE_DESKTOP: ${INSTALL_CLAUDE_DESKTOP:-false}
+        INSTALL_GEMINI_CLI: ${INSTALL_GEMINI_CLI:-true}
+        INSTALL_CODEX_CLI: ${INSTALL_CODEX_CLI:-true}
+        INSTALL_CURSOR_CLI: ${INSTALL_CURSOR_CLI:-true}
+        INSTALL_CLAUDE_CLI: ${INSTALL_CLAUDE_CLI:-true}
     pull_policy: never
     depends_on:
       editor-profile-init:

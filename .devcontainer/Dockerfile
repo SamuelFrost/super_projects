@@ -37,10 +37,20 @@ COPY --link --from=node-package /etc/apt/keyrings/nodesource.gpg /etc/apt/keyrin
 COPY --link --from=node-package /etc/apt/sources.list.d/nodesource.list /etc/apt/sources.list.d/nodesource.list
 
 FROM node-base AS gemini-cli
-RUN npm install --global --prefix /home/developer/.npm-global @google/gemini-cli
+ARG INSTALL_GEMINI_CLI=true
+RUN if [ "$INSTALL_GEMINI_CLI" = "true" ]; then \
+      npm install --global --prefix /home/developer/.npm-global @google/gemini-cli; \
+    else \
+      mkdir -p /home/developer/.npm-global; \
+    fi
 
 FROM node-base AS codex-cli
-RUN npm install --global --prefix /home/developer/.npm-global @openai/codex
+ARG INSTALL_CODEX_CLI=true
+RUN if [ "$INSTALL_CODEX_CLI" = "true" ]; then \
+      npm install --global --prefix /home/developer/.npm-global @openai/codex; \
+    else \
+      mkdir -p /home/developer/.npm-global; \
+    fi
 
 FROM node-base AS devcontainers-cli
 RUN npm install --global --prefix /usr @devcontainers/cli
@@ -52,12 +62,22 @@ RUN useradd --uid 1000 --create-home --shell /bin/bash developer
 USER developer
 
 FROM native-installer-base AS cursor-cli
-RUN curl https://cursor.com/install -fsS | bash
+ARG INSTALL_CURSOR_CLI=true
+RUN if [ "$INSTALL_CURSOR_CLI" = "true" ]; then \
+      curl https://cursor.com/install -fsS | bash; \
+    else \
+      mkdir -p "$HOME/.local"; \
+    fi
 
 FROM native-installer-base AS claude-cli
-RUN curl -fsSL https://claude.ai/install.sh -o /tmp/install-claude.sh \
-  && bash /tmp/install-claude.sh stable \
-  && rm /tmp/install-claude.sh
+ARG INSTALL_CLAUDE_CLI=true
+RUN if [ "$INSTALL_CLAUDE_CLI" = "true" ]; then \
+      curl -fsSL https://claude.ai/install.sh -o /tmp/install-claude.sh \
+      && bash /tmp/install-claude.sh stable \
+      && rm /tmp/install-claude.sh; \
+    else \
+      mkdir -p "$HOME/.local"; \
+    fi
 
 FROM build-toolchain AS google-adk
 RUN python3 -m venv /opt/google-adk \
@@ -67,16 +87,24 @@ RUN python3 -m venv /opt/google-adk \
 FROM installer-base AS cursor-desktop-download
 ARG TARGETARCH
 ARG CURSOR_DESKTOP_VERSION=3.29
-RUN case "$TARGETARCH" in \
-      amd64) cursor_download_architecture=x64 ;; \
-      arm64) cursor_download_architecture=arm64 ;; \
-      *) echo "Unsupported target architecture: $TARGETARCH" >&2; exit 1 ;; \
-    esac \
-  && curl -fsSL "https://api2.cursor.sh/updates/download/golden/linux-${cursor_download_architecture}-deb/cursor/${CURSOR_DESKTOP_VERSION}" -o /tmp/cursor.deb
+ARG INSTALL_CURSOR=true
+RUN mkdir -p /opt/cursor-download \
+  && if [ "$INSTALL_CURSOR" = "true" ]; then \
+       case "$TARGETARCH" in \
+         amd64) cursor_download_architecture=x64 ;; \
+         arm64) cursor_download_architecture=arm64 ;; \
+         *) echo "Unsupported target architecture: $TARGETARCH" >&2; exit 1 ;; \
+       esac; \
+       curl -fsSL "https://api2.cursor.sh/updates/download/golden/linux-${cursor_download_architecture}-deb/cursor/${CURSOR_DESKTOP_VERSION}" -o /opt/cursor-download/cursor.deb; \
+     fi
 
 FROM installer-base AS chatgpt-desktop-download
 ARG TARGETARCH
-RUN curl -fsSL https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_${TARGETARCH}.deb -o /tmp/chatgpt.deb
+ARG INSTALL_CHATGPT=false
+RUN mkdir -p /opt/chatgpt-download \
+  && if [ "$INSTALL_CHATGPT" = "true" ]; then \
+       curl -fsSL "https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_${TARGETARCH}.deb" -o /opt/chatgpt-download/chatgpt.deb; \
+     fi
 
 # Apt installs run in the runtime filesystem to retain dependencies and package hooks.
 FROM build-toolchain AS desktop-runtime
@@ -283,27 +311,47 @@ RUN curl -fsSL https://mise.jdx.dev/gpg-key.pub \
   && apt-get install -y --no-install-recommends mise \
   && rm -rf /var/lib/apt/lists/*
 
-# Official Linux desktop applications. Cursor uses its published Debian package;
-# ChatGPT configures OpenAI's signed update repository during package installation.
-# Claude Desktop is installed from Anthropic's signed stable apt repository.
-RUN --mount=from=cursor-desktop-download,source=/tmp/cursor.deb,target=/tmp/cursor.deb \
-    --mount=from=chatgpt-desktop-download,source=/tmp/chatgpt.deb,target=/tmp/chatgpt.deb \
-    curl -fsSL https://downloads.claude.ai/claude-desktop/key.asc \
-      -o /usr/share/keyrings/claude-desktop-archive-keyring.asc \
-  && echo "deb [signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main" \
-      > /etc/apt/sources.list.d/claude-desktop.list \
-  && apt-get update -qq \
-  && apt-get install -y --no-install-recommends /tmp/cursor.deb /tmp/chatgpt.deb claude-desktop \
-  && rm -rf /var/lib/apt/lists/*
+# Official Linux desktop applications. Each install is its own layer so one
+# Compose build arg rebuilds only that application. Cursor uses its published
+# Debian package. ChatGPT and Claude Desktop are off unless their args are true.
+ARG INSTALL_CURSOR=true
+RUN --mount=from=cursor-desktop-download,source=/opt/cursor-download,target=/tmp/cursor-download \
+    if [ "$INSTALL_CURSOR" = "true" ]; then \
+      apt-get update -qq \
+      && apt-get install -y --no-install-recommends /tmp/cursor-download/cursor.deb \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
+
+ARG INSTALL_CHATGPT=false
+RUN --mount=from=chatgpt-desktop-download,source=/opt/chatgpt-download,target=/tmp/chatgpt-download \
+    if [ "$INSTALL_CHATGPT" = "true" ]; then \
+      apt-get update -qq \
+      && apt-get install -y --no-install-recommends /tmp/chatgpt-download/chatgpt.deb \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
+
+ARG INSTALL_CLAUDE_DESKTOP=false
+RUN if [ "$INSTALL_CLAUDE_DESKTOP" = "true" ]; then \
+      curl -fsSL https://downloads.claude.ai/claude-desktop/key.asc \
+        -o /usr/share/keyrings/claude-desktop-archive-keyring.asc \
+      && echo "deb [signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main" \
+        > /etc/apt/sources.list.d/claude-desktop.list \
+      && apt-get update -qq \
+      && apt-get install -y --no-install-recommends claude-desktop \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
 
 # Official VS Code stable package from Microsoft's signed repository, using the
 # signing key installed for Azure CLI. VSCODE_VERSION pins a Debian package version.
 ARG VSCODE_VERSION
-RUN printf 'Types: deb\nURIs: https://packages.microsoft.com/repos/code\nSuites: stable\nComponents: main\nArchitectures: %s\nSigned-By: /etc/apt/keyrings/microsoft.gpg\n' "$TARGETARCH" \
-      > /etc/apt/sources.list.d/vscode.sources \
-  && apt-get update -qq \
-  && apt-get install -y --no-install-recommends "code${VSCODE_VERSION:+=$VSCODE_VERSION}" \
-  && rm -rf /var/lib/apt/lists/*
+ARG INSTALL_VSCODE=true
+RUN if [ "$INSTALL_VSCODE" = "true" ]; then \
+      printf 'Types: deb\nURIs: https://packages.microsoft.com/repos/code\nSuites: stable\nComponents: main\nArchitectures: %s\nSigned-By: /etc/apt/keyrings/microsoft.gpg\n' "$TARGETARCH" \
+        > /etc/apt/sources.list.d/vscode.sources \
+      && apt-get update -qq \
+      && apt-get install -y --no-install-recommends "code${VSCODE_VERSION:+=$VSCODE_VERSION}" \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
 
 FROM desktop-runtime AS devcontainer
 # Install Node after the desktop so Node updates do not invalidate desktop packages.
@@ -417,6 +465,32 @@ RUN sed -i 's/^WebBrowser=.*/WebBrowser=google-chrome/' /etc/xdg/xfce4/helpers.r
 COPY .devcontainer/desktop/icons/ /usr/local/share/icons/super-projects/
 COPY .devcontainer/desktop/*.desktop /usr/local/share/applications/
 COPY --chown=developer:developer --chmod=0755 .devcontainer/desktop/*.desktop /home/developer/Desktop/
+# Codex uses the ChatGPT package icon when that package is installed.
+ARG INSTALL_GEMINI_CLI=true
+ARG INSTALL_CODEX_CLI=true
+ARG INSTALL_CURSOR_CLI=true
+ARG INSTALL_CLAUDE_CLI=true
+RUN if [ ! -e /usr/share/applications/chatgpt.desktop ]; then \
+      sed -i 's/^Icon=chatgpt$/Icon=utilities-terminal/' \
+        /usr/local/share/applications/super-projects-codex.desktop \
+        /home/developer/Desktop/super-projects-codex.desktop; \
+    fi \
+    && if [ "$INSTALL_GEMINI_CLI" != "true" ]; then \
+         rm -f /usr/local/share/applications/super-projects-gemini.desktop \
+               /home/developer/Desktop/super-projects-gemini.desktop; \
+       fi \
+    && if [ "$INSTALL_CODEX_CLI" != "true" ]; then \
+         rm -f /usr/local/share/applications/super-projects-codex.desktop \
+               /home/developer/Desktop/super-projects-codex.desktop; \
+       fi \
+    && if [ "$INSTALL_CURSOR_CLI" != "true" ]; then \
+         rm -f /usr/local/share/applications/super-projects-cursor.desktop \
+               /home/developer/Desktop/super-projects-cursor.desktop; \
+       fi \
+    && if [ "$INSTALL_CLAUDE_CLI" != "true" ]; then \
+         rm -f /usr/local/share/applications/super-projects-claude.desktop \
+               /home/developer/Desktop/super-projects-claude.desktop; \
+       fi
 # Open the workspace bind mount directly from the desktop file manager.
 # Electron apps need software rendering on the virtual desktop (no GPU device).
 # Preserve vendor names, icons, actions, and URL handlers while adding this flag.
@@ -442,10 +516,12 @@ ENV DO_NOT_TRACK=1 \
     OTEL_SDK_DISABLED=true
 # Cursor shares the extension store of its remote server, so extensions installed
 # from the host editor or the desktop editor are available in both.
-RUN for desktop_entry in $(dpkg-query -L cursor | sed -n '\#^/usr/share/applications/.*\.desktop$#p') /home/developer/Desktop/cursor.desktop; do \
-      [ -f "$desktop_entry" ] || continue; \
-      sed -i 's#^Exec=/usr/share/cursor/cursor\( --disable-gpu\)\? #Exec=/usr/share/cursor/cursor --disable-gpu --disable-telemetry --disable-crash-reporter --extensions-dir /home/developer/.cursor-server/extensions #' "$desktop_entry"; \
-    done
+RUN if dpkg -s cursor >/dev/null 2>&1; then \
+      for desktop_entry in $(dpkg-query -L cursor | sed -n '\#^/usr/share/applications/.*\.desktop$#p') /home/developer/Desktop/cursor.desktop; do \
+        [ -f "$desktop_entry" ] || continue; \
+        sed -i 's#^Exec=/usr/share/cursor/cursor\( --disable-gpu\)\? #Exec=/usr/share/cursor/cursor --disable-gpu --disable-telemetry --disable-crash-reporter --extensions-dir /home/developer/.cursor-server/extensions #' "$desktop_entry"; \
+      done; \
+    fi
 
 
 # Use the package's desktop IDs (current releases use reverse-domain names).
@@ -453,13 +529,15 @@ RUN install -d -m 0700 -o developer -g developer \
       /home/developer/.config/Code /home/developer/.config/Code/User \
       /home/developer/.config/Cursor/User /home/developer/.vscode \
       /home/developer/.vscode-server /home/developer/.cursor-server \
-  && for desktop_entry in $(dpkg-query -L code | sed -n '\#^/usr/share/applications/.*\.desktop$#p'); do \
-      sed -i 's#^Exec=/usr/share/code/code #Exec=/usr/share/code/code --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 --extensions-dir /home/developer/.vscode-server/extensions #' "$desktop_entry"; \
-      if grep -q '^Type=Application' "$desktop_entry" && ! grep -q '^NoDisplay=true' "$desktop_entry"; then \
-        sed -i '0,/ %F/s# %F# --new-window /workspaces %F#' "$desktop_entry"; \
-        install -o developer -g developer -m 0755 "$desktop_entry" /home/developer/Desktop/; \
-      fi; \
-    done
+  && if dpkg -s code >/dev/null 2>&1; then \
+       for desktop_entry in $(dpkg-query -L code | sed -n '\#^/usr/share/applications/.*\.desktop$#p'); do \
+         sed -i 's#^Exec=/usr/share/code/code #Exec=/usr/share/code/code --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 --extensions-dir /home/developer/.vscode-server/extensions #' "$desktop_entry"; \
+         if grep -q '^Type=Application' "$desktop_entry" && ! grep -q '^NoDisplay=true' "$desktop_entry"; then \
+           sed -i '0,/ %F/s# %F# --new-window /workspaces %F#' "$desktop_entry"; \
+           install -o developer -g developer -m 0755 "$desktop_entry" /home/developer/Desktop/; \
+         fi; \
+       done; \
+     fi
 
 # Machine policy lives outside persisted profiles and also covers CLI launches.
 COPY .devcontainer/privacy/vscode/policy.json /etc/vscode/policy.json

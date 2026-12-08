@@ -261,7 +261,7 @@ The environment includes AI command-line tools, desktop applications, and a loca
 <details>
 <summary>AI applications and desktop shortcuts</summary>
 
-Gemini CLI, Codex CLI, Cursor CLI, and Claude Code have terminal launchers. VS Code, Cursor, ChatGPT, and Claude Desktop are installed from official Linux packages; Gemini opens its web app in Chrome. Native GUI profiles persist across rebuilds.
+Gemini CLI, Codex CLI, Cursor CLI, and Claude Code have terminal launchers and are installed by default. VS Code and Cursor are installed from official Linux packages. ChatGPT and Claude Desktop stay out of the image until `INSTALL_CHATGPT` or `INSTALL_CLAUDE_DESKTOP` is `true`. Set `INSTALL_GEMINI_CLI`, `INSTALL_CODEX_CLI`, `INSTALL_CURSOR_CLI`, or `INSTALL_CLAUDE_CLI` to `false` to skip that CLI. Gemini opens its web app in Chrome. Native GUI profiles persist across rebuilds.
 
 Cached rebuilds reuse installed tool versions; they do not automatically fetch updates. See [build cache and tool updates](.devcontainer/.directory_information.md#build-cache-and-tool-updates) for version selection and reuse across project names.
 

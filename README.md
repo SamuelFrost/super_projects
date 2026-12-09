@@ -36,7 +36,7 @@ The setup steps below use VS Code, Cursor, or the Dev Containers CLI. The [specâ
 
 </details>
 
-If you're happy to not use an IDE, or otherwise prefer a terminal based approach, you can use the Dev Containers CLI (`devcontainer`) or the plain Docker Compose option via running [`./not_devcontainer`](./not_devcontainer). You may use the CLI to run `vim` (included by default) or your preferred CLI editor. It's not recommended, but you can also interact with the desktop GUI via the VNC server at `http://localhost:6080/vnc.html`.
+If you're happy to not use an IDE, or otherwise prefer a terminal based approach, you can use the Dev Containers CLI (`devcontainer`) or the plain Docker Compose option via running [`./not_devcontainer`](./not_devcontainer). You may use the CLI to run `vim` (included by default) or your preferred CLI editor. You can also interact with the XFCE desktop through KasmVNC at `http://localhost:6080/`.
 
 ### Initial setup
 
@@ -111,7 +111,7 @@ To stop: `./not_devcontainer down` or otherwise perform a docker compose down eq
 
 ### Accessing the container's GUI and CLI
 
-- **GUI:** Open `http://localhost:6080/vnc.html` in your browser and press **Connect**.
+- **GUI:** Open `http://localhost:6080/` in your browser for the desktop.
 - **Terminal:** Run `devcontainer exec bash` or `./not_devcontainer exec devcontainer bash` to open a shell in the container.
 - **IDE remote connection:** Open the project folder and choosing **Reopen in Container**. Alternatively run `./ide code` or `./ide cursor` on the host to open the container's workspace directly.
 
@@ -147,7 +147,7 @@ The devcontainer is an **Ubuntu 24.04** image with:
 - Docker CLI + Compose (Docker outside of Docker via socket mount) + Devcontainer CLI
 - Node.js, npm, Python 3
 - [mise](https://mise.jdx.dev) â€” universal version manager for Ruby, Node, Python, Go, and more
-- Desktop GUI (XFCE + VNC + noVNC) available in your browser at `http://localhost:6080/vnc.html`
+- Desktop GUI (XFCE + KasmVNC) available in your browser at `http://localhost:6080/`
 - Google Chrome with remote debugging on `CHROME_REMOTE_DEBUGGING_PORT` (default 9223), used by MCP tools like [`chrome-devtools-mcp`](https://github.com/ChromeDevTools/chrome-devtools-mcp) and playwright.
 - [Localhost Forward Proxy](https://github.com/docker/localhost-forward-proxy) for port forwarding to your projects so they can be accessed from the container's browser at `http://localhost:<port>` in addition to the standard docker network routes.
 - AI tooling configurations for Gemini, Cursor, VS Code, Claude, and Codex.

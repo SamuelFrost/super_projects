@@ -69,7 +69,7 @@ services:
       - mise-data:/workspaces/.devcontainer/persist/mise
       # Bash history: mounts from host home directory for continuity with non-devcontainer shells
       # - ${HOST_HOME_DIR:-${HOME}}/.bash_history:/home/developer/.bash_history
-    # start-vnc + mise install run here (not in the Dockerfile) so image builds stay
+    # ensure-desktop + mise install run here (not in the Dockerfile) so image builds stay
     # fast and tool installs persist in the mise-data volume across rebuilds.
     # SSH uses the host-forwarded agent at /ssh-agent.sock (ensure-auth reports status).
     command:
@@ -80,7 +80,7 @@ services:
         ensure-auth
         print-cursor-worker-hint
         report-desktop-launcher-errors
-        start-vnc
+        ensure-desktop
         start-desktop-browser
         cd /workspaces
         mise install
@@ -91,7 +91,7 @@ services:
       SSH_AUTH_SOCK: /ssh-agent.sock
       EDITOR: code
     ports:
-      - "6080:6080"   # noVNC  — browser GUI for VNC
+      - "127.0.0.1:6080:6080"   # KasmVNC browser desktop (local access only)
     extra_hosts:
       - "host.docker.internal:host-gateway"
     # Chrome's sandbox creates user, PID, and network namespaces. Docker's

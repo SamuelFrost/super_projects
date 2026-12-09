@@ -67,6 +67,9 @@ services:
       # mise tool cache: persists downloads/installs across rebuilds
       - mise-data:/home/developer/.local/share/mise
       - mise-data:/workspaces/.devcontainer/persist/mise
+      # Encrypted desktop keyring for Cursor and VS Code. The user sets the password.
+      - gnome-keyring-state:/home/developer/.local/share/keyrings
+      - gnome-keyring-state:/workspaces/.devcontainer/persist/keyring
       # Bash history: mounts from host home directory for continuity with non-devcontainer shells
       # - ${HOST_HOME_DIR:-${HOME}}/.bash_history:/home/developer/.bash_history
     # start-vnc + mise install run here (not in the Dockerfile) so image builds stay
@@ -117,6 +120,7 @@ services:
     volumes:
       - vscode-profile-state:/profiles/vscode
       - cursor-desktop-state:/profiles/cursor
+      - gnome-keyring-state:/profiles/keyring
     command:
       - sh
       - -ec
@@ -166,3 +170,5 @@ volumes:
   vscode-profile-state: {}
   vscode-extensions-state: {}
   vscode-server-state: {}
+  # Encrypted desktop keyring. The user sets the password; it is not stored here.
+  gnome-keyring-state: {}

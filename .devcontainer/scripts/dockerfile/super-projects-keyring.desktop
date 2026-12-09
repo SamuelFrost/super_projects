@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Desktop keyring
+Comment=Start the Secret Service for Cursor and VS Code
+Exec=/usr/local/bin/start-desktop-keyring
+NoDisplay=true
+X-GNOME-Autostart=true

@@ -17,8 +17,8 @@ package_installed() {
 	dpkg -s "$1" >/dev/null 2>&1
 }
 
-cursor_desktop_command_pattern='^Exec=/usr/share/cursor/cursor --disable-gpu --disable-telemetry --disable-crash-reporter --extensions-dir /home/developer/.cursor-server/extensions '
-vscode_desktop_command_pattern='^Exec=/usr/share/code/code --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 --extensions-dir /home/developer/.vscode-server/extensions '
+cursor_desktop_command_pattern='^Exec=/usr/share/cursor/cursor --disable-gpu --disable-telemetry --disable-crash-reporter --password-store=gnome-libsecret --extensions-dir /home/developer/.cursor-server/extensions '
+vscode_desktop_command_pattern='^Exec=/usr/share/code/code --disable-gpu --disable-telemetry --disable-crash-reporter --password-store=gnome-libsecret --ozone-platform=x11 --extensions-dir /home/developer/.vscode-server/extensions '
 
 if package_installed cursor; then
 	for launcher_directory in /usr/share/applications "$HOME/Desktop"; do

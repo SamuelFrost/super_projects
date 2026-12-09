@@ -1,0 +1,17 @@
+#!/bin/bash
+# Start the Secret Service for this desktop session and leave it locked.
+# The user sets the password in the keyring prompt the first time Cursor or
+# VS Code stores a secret. Only the secrets component is started; SSH stays
+# on the host agent.
+
+case "${DBUS_SESSION_BUS_ADDRESS:-}" in
+	""|unix:path=/run/dbus/no-desktop-session-bus)
+		echo "Desktop keyring was not started: no desktop session bus." >&2
+		exit 1
+		;;
+esac
+
+# --start prints environment assignments. Discard them so this process
+# cannot replace SSH_AUTH_SOCK for the session.
+gnome-keyring-daemon --start --components=secrets >/dev/null
+echo "Desktop keyring started"

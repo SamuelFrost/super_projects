@@ -1,0 +1,27 @@
+#!/bin/bash
+# Run an agent command without the desktop Secret Service session bus.
+# Cursor and VS Code keep that bus and can prompt for the keyring password.
+# These commands, and processes they start, cannot open it.
+# A set address also stops libdbus from launching a private bus.
+
+name="$(basename "$0")"
+case "$name" in
+	agent) target=/home/developer/.local/bin/agent ;;
+	claude) target=/home/developer/.local/bin/claude ;;
+	gemini) target=/home/developer/.npm-global/bin/gemini ;;
+	codex) target=/home/developer/.npm-global/bin/codex ;;
+	lllm) target=/usr/local/bin/lllm ;;
+	*)
+		echo "usage: agent|claude|gemini|codex|lllm [arguments]" >&2
+		exit 127
+		;;
+esac
+
+if [ ! -x "$target" ]; then
+	echo "$name is not installed" >&2
+	exit 127
+fi
+
+unset GNOME_KEYRING_CONTROL GNOME_KEYRING_PID DBUS_SESSION_BUS_PID
+export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/dbus/no-desktop-session-bus"
+exec "$target" "$@"

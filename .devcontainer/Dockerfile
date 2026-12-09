@@ -237,6 +237,16 @@ RUN apt-get update -qq && apt-get install -y --no-install-recommends \
   dbus-x11 \
   && rm -rf /var/lib/apt/lists/*
 
+# Secret Service for Cursor and VS Code safe storage. The package's own
+# autostart files are limited to GNOME, Unity, and MATE, so XFCE starts the
+# daemon from start-desktop-keyring. Only the secrets component is started.
+# gcr supplies the password prompt. The collection stays locked until the
+# user sets a password there. SSH stays on the host agent.
+RUN apt-get update -qq && apt-get install -y --no-install-recommends \
+  gnome-keyring \
+  gcr \
+  && rm -rf /var/lib/apt/lists/*
+
 # ------------------------------------------------------------------------------
 # VNC server stack
 #   Xvfb:        headless virtual X display (DISPLAY=:99)
@@ -407,7 +417,7 @@ RUN ln -sf /usr/lib/node_modules/@devcontainers/cli/devcontainer.js /usr/bin/dev
   && ln -sf /opt/google-adk/bin/adk /usr/local/bin/adk \
   && printf 'prefix=/home/developer/.npm-global\n' > /home/developer/.npmrc \
   && chown developer:developer /home/developer/.npmrc
-ENV PATH="/home/developer/.npm-global/bin:/home/developer/.local/bin:${PATH}" \
+ENV PATH="/usr/local/lib/super-projects/without-desktop-session-bus:/home/developer/.npm-global/bin:/home/developer/.local/bin:${PATH}" \
     CLAUDE_CONFIG_DIR=/home/developer/.claude \
     DONT_PROMPT_WSL_INSTALL=1
 
@@ -446,6 +456,26 @@ COPY --chmod=0755 .devcontainer/scripts/dockerfile/print-cursor-worker-hint /usr
 COPY --link --from=ollama/ollama:0.40.8 /usr/bin/ollama /usr/local/bin/ollama
 COPY --chmod=0755 .devcontainer/scripts/dockerfile/lllm /usr/local/bin/lllm
 
+# Agent commands on PATH run without the desktop session bus, so they cannot
+# read the keyring Cursor and VS Code unlock. The real binaries stay behind
+# these names. A missing optional CLI gets no wrapper.
+RUN mkdir -p /usr/local/lib/super-projects/without-desktop-session-bus
+COPY --chmod=0755 .devcontainer/scripts/dockerfile/without-desktop-session-bus \
+  /usr/local/lib/super-projects/without-desktop-session-bus/without-desktop-session-bus
+RUN for command in agent claude gemini codex lllm; do \
+      case "$command" in \
+        agent) target=/home/developer/.local/bin/agent ;; \
+        claude) target=/home/developer/.local/bin/claude ;; \
+        gemini) target=/home/developer/.npm-global/bin/gemini ;; \
+        codex) target=/home/developer/.npm-global/bin/codex ;; \
+        lllm) target=/usr/local/bin/lllm ;; \
+      esac; \
+      if [ -x "$target" ]; then \
+        ln -s without-desktop-session-bus \
+          "/usr/local/lib/super-projects/without-desktop-session-bus/$command"; \
+      fi; \
+    done
+
 # Create application mount points with the developer's ownership for fresh volumes.
 RUN install -d -m 0700 -o developer -g developer \
     /home/developer/.codex \
@@ -454,7 +484,8 @@ RUN install -d -m 0700 -o developer -g developer \
     /home/developer/.config/Claude \
     /home/developer/.cursor \
     /home/developer/.config/cursor \
-    /home/developer/.config/Cursor
+    /home/developer/.config/Cursor \
+    /home/developer/.local/share/keyrings
 
 COPY .devcontainer/desktop/mimeapps.list /etc/xdg/mimeapps.list
 # XFCE browser shortcuts use the same debugging-enabled wrapper as URL handlers.
@@ -519,7 +550,7 @@ ENV DO_NOT_TRACK=1 \
 RUN if dpkg -s cursor >/dev/null 2>&1; then \
       for desktop_entry in $(dpkg-query -L cursor | sed -n '\#^/usr/share/applications/.*\.desktop$#p') /home/developer/Desktop/cursor.desktop; do \
         [ -f "$desktop_entry" ] || continue; \
-        sed -i 's#^Exec=/usr/share/cursor/cursor\( --disable-gpu\)\? #Exec=/usr/share/cursor/cursor --disable-gpu --disable-telemetry --disable-crash-reporter --extensions-dir /home/developer/.cursor-server/extensions #' "$desktop_entry"; \
+        sed -i 's#^Exec=/usr/share/cursor/cursor\( --disable-gpu\)\? #Exec=/usr/share/cursor/cursor --disable-gpu --disable-telemetry --disable-crash-reporter --password-store=gnome-libsecret --extensions-dir /home/developer/.cursor-server/extensions #' "$desktop_entry"; \
       done; \
     fi
 
@@ -531,7 +562,7 @@ RUN install -d -m 0700 -o developer -g developer \
       /home/developer/.vscode-server /home/developer/.cursor-server \
   && if dpkg -s code >/dev/null 2>&1; then \
        for desktop_entry in $(dpkg-query -L code | sed -n '\#^/usr/share/applications/.*\.desktop$#p'); do \
-         sed -i 's#^Exec=/usr/share/code/code #Exec=/usr/share/code/code --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 --extensions-dir /home/developer/.vscode-server/extensions #' "$desktop_entry"; \
+         sed -i 's#^Exec=/usr/share/code/code #Exec=/usr/share/code/code --disable-gpu --disable-telemetry --disable-crash-reporter --password-store=gnome-libsecret --ozone-platform=x11 --extensions-dir /home/developer/.vscode-server/extensions #' "$desktop_entry"; \
          if grep -q '^Type=Application' "$desktop_entry" && ! grep -q '^NoDisplay=true' "$desktop_entry"; then \
            sed -i '0,/ %F/s# %F# --new-window /workspaces %F#' "$desktop_entry"; \
            install -o developer -g developer -m 0755 "$desktop_entry" /home/developer/Desktop/; \
@@ -549,7 +580,9 @@ USER developer:developer
 # ------------------------------------------------------------------------------
 COPY --chmod=0755 .devcontainer/scripts/dockerfile/start-vnc \
     .devcontainer/scripts/dockerfile/report-desktop-launcher-errors \
-    .devcontainer/scripts/dockerfile/start-desktop-browser /usr/local/bin/
+    .devcontainer/scripts/dockerfile/start-desktop-browser \
+    .devcontainer/scripts/dockerfile/start-desktop-keyring /usr/local/bin/
+COPY .devcontainer/scripts/dockerfile/super-projects-keyring.desktop /etc/xdg/autostart/
 
 
 # dumb-init is PID 1: properly forwards signals and reaps zombie child processes.

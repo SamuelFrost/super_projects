@@ -5,14 +5,14 @@
 # The macOS leg uses an Intel runner and Docker Desktop. Apple Silicon hosted
 # runners cannot start a Linux VM. Pull requests set every optional install to
 # false. Run this workflow manually and check "install all" to build Cursor,
-# VS Code, ChatGPT, Claude Desktop, and the CLIs.
+# VS Code, Antigravity IDE, ChatGPT, Claude Desktop, and the CLIs.
 name: devcontainer up
 
 on:
   workflow_dispatch:
     inputs:
       install_all:
-        description: Install Cursor, VS Code, ChatGPT, Claude Desktop, and the CLIs
+        description: Install Cursor, VS Code, Antigravity IDE, ChatGPT, Claude Desktop, and the CLIs
         type: boolean
         default: false
   pull_request:
@@ -38,6 +38,7 @@ jobs:
     env:
       INSTALL_CURSOR: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
       INSTALL_VSCODE: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      INSTALL_ANTIGRAVITY: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
       INSTALL_CHATGPT: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
       INSTALL_CLAUDE_DESKTOP: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
       INSTALL_GEMINI_CLI: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}

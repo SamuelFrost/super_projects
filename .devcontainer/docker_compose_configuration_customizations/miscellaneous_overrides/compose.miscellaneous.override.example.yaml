@@ -5,8 +5,8 @@
 services:
   devcontainer:
     # Optional desktop apps and CLIs. Defaults live in compose.yaml.
-    # ChatGPT and Claude Desktop are off until set to true. The CLIs are on
-    # until set to false. Example:
+    # ChatGPT and Claude Desktop are off until set to true. Antigravity IDE,
+    # Cursor, VS Code, and the CLIs are on until set to false. Example:
     # build:
     #   args:
     #     INSTALL_CHATGPT: "true"
@@ -68,6 +68,7 @@ services:
     #   - vscode-profile-state:/super_projects_development/.devcontainer/persist/vscode-profile
     #   - vscode-extensions-state:/super_projects_development/.devcontainer/persist/vscode-extensions
     #   - vscode-server-state:/super_projects_development/.devcontainer/persist/vscode-server
+    #   - antigravity-ide-state:/super_projects_development/.devcontainer/persist/antigravity-ide
     # args:
     #   SUPER_PROJECTS_WORKDIR: /super_projects_development
     # environment:

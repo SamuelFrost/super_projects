@@ -17,6 +17,7 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `d
 | `vscode-profile/` | `<name>_vscode-profile-state` | `~/.config/Code` | VS Code settings, workspace state, chat history, and account profile |
 | `vscode-extensions/` | `<name>_vscode-extensions-state` | `~/.vscode` | VS Code desktop CLI state and previously installed local extensions |
 | `vscode-server/` | `<name>_vscode-server-state` | `~/.vscode-server` | VS Code remote server, extensions, settings, and remote workspace state |
+| `antigravity-ide/` | `<name>_antigravity-ide-state` | `~/.antigravity-ide` | Antigravity IDE profile, extensions, and workspace state |
 | `gemini/` | `<name>_gemini-data` | `~/.gemini` | Gemini CLI login, sessions, settings, and caches |
 | `chrome/` | `<name>_chrome-devtools-mcp-profile` | `~/chrome-profile` | Browser logins, profiles, extensions; Gemini web app; separate `pwa/` profile |
 | `gh/` | `<name>_gh-data` | `~/.config/gh` | GitHub CLI authentication |
@@ -83,7 +84,7 @@ protect credentials from processes in a running, unlocked environment.
 
 ## Host and desktop IDE boundaries
 
-Cursor and VS Code desktop launchers open `/workspaces`. Project `.vscode/`,
+Cursor, VS Code, and Antigravity IDE desktop launchers open `/workspaces`. Project `.vscode/`,
 `.cursor/`, and `.code-workspace` files are shared through the workspace bind mount.
 Open the same folder or saved workspace consistently: each has its own IDE
 workspace settings and history.

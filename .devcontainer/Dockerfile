@@ -106,6 +106,23 @@ RUN mkdir -p /opt/chatgpt-download \
        curl -fsSL "https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_${TARGETARCH}.deb" -o /opt/chatgpt-download/chatgpt.deb; \
      fi
 
+# Google publishes Antigravity IDE as a tarball, not a Debian package. The
+# version includes the upstream build id from the stable download URL.
+FROM installer-base AS antigravity-ide-download
+ARG TARGETARCH
+ARG ANTIGRAVITY_IDE_VERSION=2.10.0-5643617398816768
+ARG INSTALL_ANTIGRAVITY=true
+RUN mkdir -p /opt/antigravity-download \
+  && if [ "$INSTALL_ANTIGRAVITY" = "true" ]; then \
+       case "$TARGETARCH" in \
+         amd64) antigravity_download_architecture=x64 ;; \
+         arm64) antigravity_download_architecture=arm ;; \
+         *) echo "Unsupported target architecture: $TARGETARCH" >&2; exit 1 ;; \
+       esac; \
+       curl -fsSL "https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/${ANTIGRAVITY_IDE_VERSION}/linux-${antigravity_download_architecture}/Antigravity%20IDE.tar.gz" \
+         -o /opt/antigravity-download/antigravity-ide.tar.gz; \
+     fi
+
 # Apt installs run in the runtime filesystem to retain dependencies and package hooks.
 FROM build-toolchain AS desktop-runtime
 WORKDIR /workspaces
@@ -313,7 +330,8 @@ RUN curl -fsSL https://mise.jdx.dev/gpg-key.pub \
 
 # Official Linux desktop applications. Each install is its own layer so one
 # Compose build arg rebuilds only that application. Cursor uses its published
-# Debian package. ChatGPT and Claude Desktop are off unless their args are true.
+# Debian package. Antigravity IDE uses Google's published tarball. ChatGPT and
+# Claude Desktop are off unless their args are true.
 ARG INSTALL_CURSOR=true
 RUN --mount=from=cursor-desktop-download,source=/opt/cursor-download,target=/tmp/cursor-download \
     if [ "$INSTALL_CURSOR" = "true" ]; then \
@@ -351,6 +369,38 @@ RUN if [ "$INSTALL_VSCODE" = "true" ]; then \
       && apt-get update -qq \
       && apt-get install -y --no-install-recommends "code${VSCODE_VERSION:+=$VSCODE_VERSION}" \
       && rm -rf /var/lib/apt/lists/*; \
+    fi
+
+# Antigravity IDE's archive includes a setuid chrome-sandbox. Preserve it.
+# The desktop entry calls the Electron binary directly. The PATH command sets
+# DONT_PROMPT_WSL_INSTALL because this image is often used on WSL, where the
+# upstream shell launcher would otherwise wait for a prompt.
+ARG INSTALL_ANTIGRAVITY=true
+RUN --mount=from=antigravity-ide-download,source=/opt/antigravity-download,target=/tmp/antigravity-download \
+    if [ "$INSTALL_ANTIGRAVITY" = "true" ]; then \
+      mkdir -p /opt/antigravity-ide \
+      && tar --extract --gzip --preserve-permissions --file /tmp/antigravity-download/antigravity-ide.tar.gz \
+           --directory /opt/antigravity-ide --strip-components=1 \
+      && install -d /usr/share/icons/hicolor/512x512/apps \
+      && install -m 0644 /opt/antigravity-ide/resources/app/resources/linux/code.png \
+           /usr/share/icons/hicolor/512x512/apps/antigravity-ide.png \
+      && printf '%s\n' \
+           '[Desktop Entry]' \
+           'Name=Antigravity IDE' \
+           'Comment=Google Antigravity IDE' \
+           'Exec=/opt/antigravity-ide/antigravity-ide --disable-gpu --ozone-platform=x11 --new-window /workspaces %F' \
+           'Icon=/usr/share/icons/hicolor/512x512/apps/antigravity-ide.png' \
+           'Type=Application' \
+           'StartupWMClass=antigravity-ide' \
+           'Categories=Development;IDE;' \
+           'MimeType=x-scheme-handler/antigravity-ide;' \
+         > /usr/share/applications/antigravity-ide.desktop \
+      && printf '%s\n' \
+           '#!/bin/sh' \
+           'export DONT_PROMPT_WSL_INSTALL=1' \
+           'exec /opt/antigravity-ide/bin/antigravity-ide "$@"' \
+         > /usr/local/bin/antigravity-ide \
+      && chmod 755 /usr/local/bin/antigravity-ide; \
     fi
 
 FROM desktop-runtime AS devcontainer
@@ -494,7 +544,7 @@ RUN if [ ! -e /usr/share/applications/chatgpt.desktop ]; then \
 # Open the workspace bind mount directly from the desktop file manager.
 # Electron apps need software rendering on the virtual desktop (no GPU device).
 # Preserve vendor names, icons, actions, and URL handlers while adding this flag.
-RUN for desktop_entry in /usr/share/applications/cursor.desktop /usr/share/applications/chatgpt.desktop /usr/share/applications/com.anthropic.Claude.desktop; do \
+RUN for desktop_entry in /usr/share/applications/cursor.desktop /usr/share/applications/chatgpt.desktop /usr/share/applications/com.anthropic.Claude.desktop /usr/share/applications/antigravity-ide.desktop; do \
       [ -f "$desktop_entry" ] || continue; \
       sed -i -E 's#^Exec=(/usr/share/cursor/cursor|chatgpt|claude-desktop) #Exec=\1 --disable-gpu #' "$desktop_entry"; \
       if [ "$desktop_entry" = /usr/share/applications/cursor.desktop ]; then \
@@ -529,6 +579,7 @@ RUN install -d -m 0700 -o developer -g developer \
       /home/developer/.config/Code /home/developer/.config/Code/User \
       /home/developer/.config/Cursor/User /home/developer/.vscode \
       /home/developer/.vscode-server /home/developer/.cursor-server \
+      /home/developer/.antigravity-ide \
   && if dpkg -s code >/dev/null 2>&1; then \
        for desktop_entry in $(dpkg-query -L code | sed -n '\#^/usr/share/applications/.*\.desktop$#p'); do \
          sed -i 's#^Exec=/usr/share/code/code #Exec=/usr/share/code/code --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 --extensions-dir /home/developer/.vscode-server/extensions #' "$desktop_entry"; \

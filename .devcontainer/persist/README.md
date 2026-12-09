@@ -22,6 +22,7 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `d
 | `gh/` | `<name>_gh-data` | `~/.config/gh` | GitHub CLI authentication |
 | `git/` | `<name>_git-config` | `~/.config/git` | Git configuration |
 | `mise/` | `<name>_mise-data` | `~/.local/share/mise` | Runtime/tool installations and caches |
+| `keyring/` | `<name>_gnome-keyring-state` | `~/.local/share/keyrings` | Encrypted desktop keyring. The password is chosen by the user and is not stored in this volume |
 | No devcontainer shortcut | `<name>_local-llm` | `/root/.ollama` in `local-llm` | Ollama downloaded models and model metadata |
 
 ## Application storage
@@ -74,12 +75,18 @@ Agents running as the same user can access application state, and access to the
 host Docker socket can bypass container file permissions. Passwords entered into
 the container's agent-controlled browser may also be observed during login.
 
-Credential encryption and stronger isolation from agents are deferred work; this
-setup does not provide a shared encrypted credential store. Keep original passwords
-and SSH private keys on the host, using host SSH-agent forwarding for SSH. Host
-disk encryption (FileVault, BitLocker, or Linux LUKS) can protect Docker storage
-while offline when the volume containing that storage is encrypted; it does not
-protect credentials from processes in a running, unlocked environment.
+The desktop session starts a Secret Service (GNOME Keyring) and leaves it locked.
+The first time Cursor or VS Code stores a secret, the desktop asks you to set
+the keyring password. That password is not written into this volume, and the
+keyring file stays encrypted with it. The commands `agent`, `claude`, `gemini`,
+`codex`, and `lllm` start without the desktop session bus, so those processes
+cannot read the keyring. An agent running inside the IDE process shares that
+process's access after you unlock the keyring. A terminal opened on the desktop
+inherits the session bus. Keep original passwords and SSH private keys on the
+host, using host SSH-agent forwarding for SSH. Host disk encryption (FileVault,
+BitLocker, or Linux LUKS) can protect Docker storage while offline when the
+volume containing that storage is encrypted; it does not protect credentials
+from processes in a running, unlocked environment.
 
 ## Host and desktop IDE boundaries
 

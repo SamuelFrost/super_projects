@@ -288,6 +288,18 @@ RUN case "$TARGETARCH" in \
 COPY .devcontainer/scripts/dockerfile/kasmvnc-default-resize.js /usr/share/kasmvnc/www/kasmvnc-default-resize.js
 RUN sed -i 's|<head>|<head><script src="./kasmvnc-default-resize.js"></script>|' /usr/share/kasmvnc/www/index.html
 
+# Scaling Mode None never fills the client's screen box, so a reloaded page
+# drops framebuffer updates and stays black. See the patch script.
+COPY .devcontainer/scripts/dockerfile/patch-kasmvnc-none-scaling-bounds.py /tmp/patch-kasmvnc-none-scaling-bounds.py
+RUN python3 /tmp/patch-kasmvnc-none-scaling-bounds.py \
+  && rm /tmp/patch-kasmvnc-none-scaling-bounds.py
+
+# Pointer lock draws the cursor in canvas coordinates, so a letterboxed
+# desktop jumps on click until the next move. See the patch script.
+COPY .devcontainer/scripts/dockerfile/patch-kasmvnc-pointer-lock-cursor.py /tmp/patch-kasmvnc-pointer-lock-cursor.py
+RUN python3 /tmp/patch-kasmvnc-pointer-lock-cursor.py \
+  && rm /tmp/patch-kasmvnc-pointer-lock-cursor.py
+
 # ------------------------------------------------------------------------------
 # Google Chrome
 #   Official repository supplies amd64 and arm64 packages.

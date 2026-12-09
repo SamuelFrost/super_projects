@@ -88,7 +88,7 @@ share_preference_file() {
 	printf '%s\n' \
 		'      - type: bind' \
 		"        source: $(compose_yaml_quote "$preference_file")" \
-		"        target: /home/developer/.config/$editor_directory/User/$preference_name" \
+		"        target: $(compose_yaml_quote "/home/developer/.config/$editor_directory/User/$preference_name")" \
 		'        read_only: true' \
 		'        bind:' \
 		'          create_host_path: false' >>"$temporary_configuration"
@@ -121,4 +121,5 @@ share_editor_preferences() {
 
 share_editor_preferences Code "${SUPER_PROJECTS_VSCODE_USER_SETTINGS:-}" "${SUPER_PROJECTS_VSCODE_USER_KEYBINDINGS:-}"
 share_editor_preferences Cursor "${SUPER_PROJECTS_CURSOR_USER_SETTINGS:-}" "${SUPER_PROJECTS_CURSOR_USER_KEYBINDINGS:-}"
+share_editor_preferences "Antigravity IDE" "${SUPER_PROJECTS_ANTIGRAVITY_USER_SETTINGS:-}" "${SUPER_PROJECTS_ANTIGRAVITY_USER_KEYBINDINGS:-}"
 mv "$temporary_configuration" "$configuration"

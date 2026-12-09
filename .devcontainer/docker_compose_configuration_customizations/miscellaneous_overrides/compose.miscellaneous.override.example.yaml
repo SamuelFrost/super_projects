@@ -69,6 +69,8 @@ services:
     #   - vscode-extensions-state:/super_projects_development/.devcontainer/persist/vscode-extensions
     #   - vscode-server-state:/super_projects_development/.devcontainer/persist/vscode-server
     #   - antigravity-ide-state:/super_projects_development/.devcontainer/persist/antigravity-ide
+    #   - antigravity-ide-profile-state:/super_projects_development/.devcontainer/persist/antigravity-ide-profile
+    #   - antigravity-ide-server-state:/super_projects_development/.devcontainer/persist/antigravity-ide-server
     # args:
     #   SUPER_PROJECTS_WORKDIR: /super_projects_development
     # environment:

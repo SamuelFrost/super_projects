@@ -54,6 +54,12 @@ services:
       - vscode-server-state:/workspaces/.devcontainer/persist/vscode-server
       - antigravity-ide-state:/home/developer/.antigravity-ide
       - antigravity-ide-state:/workspaces/.devcontainer/persist/antigravity-ide
+      # Profile holds chat history. The server directory is the extension store
+      # shared with a host Antigravity IDE connected to this container.
+      - "antigravity-ide-profile-state:/home/developer/.config/Antigravity IDE"
+      - antigravity-ide-profile-state:/workspaces/.devcontainer/persist/antigravity-ide-profile
+      - antigravity-ide-server-state:/home/developer/.antigravity-ide-server
+      - antigravity-ide-server-state:/workspaces/.devcontainer/persist/antigravity-ide-server
       # Gemini CLI sessions/config
       - gemini-data:/home/developer/.gemini
       - gemini-data:/workspaces/.devcontainer/persist/gemini
@@ -120,12 +126,12 @@ services:
     volumes:
       - vscode-profile-state:/profiles/vscode
       - cursor-desktop-state:/profiles/cursor
-      - antigravity-ide-state:/profiles/antigravity-ide
+      - antigravity-ide-profile-state:/profiles/antigravity-ide
     command:
       - sh
       - -ec
       - |
-        mkdir -p /profiles/vscode/User /profiles/cursor/User /profiles/antigravity-ide
+        mkdir -p /profiles/vscode/User /profiles/cursor/User "/profiles/antigravity-ide/User"
         find /profiles ! -user "$$DEVELOPER_UID" -exec chown -h "$$DEVELOPER_UID" {} +
 
   # Mirrors published TCP ports of docker compose stacks in the workspace onto super_projects default network localhost (127.0.0.1 and ::1) so
@@ -171,3 +177,5 @@ volumes:
   vscode-extensions-state: {}
   vscode-server-state: {}
   antigravity-ide-state: {}
+  antigravity-ide-profile-state: {}
+  antigravity-ide-server-state: {}

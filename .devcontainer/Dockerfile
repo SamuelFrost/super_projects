@@ -388,7 +388,7 @@ RUN --mount=from=antigravity-ide-download,source=/opt/antigravity-download,targe
            '[Desktop Entry]' \
            'Name=Antigravity IDE' \
            'Comment=Google Antigravity IDE' \
-           'Exec=/opt/antigravity-ide/antigravity-ide --disable-gpu --ozone-platform=x11 --new-window /workspaces %F' \
+           'Exec=/opt/antigravity-ide/antigravity-ide --disable-gpu --ozone-platform=x11 --extensions-dir /home/developer/.antigravity-ide-server/extensions --new-window /workspaces %F' \
            'Icon=/usr/share/icons/hicolor/512x512/apps/antigravity-ide.png' \
            'Type=Application' \
            'StartupWMClass=antigravity-ide' \
@@ -579,7 +579,8 @@ RUN install -d -m 0700 -o developer -g developer \
       /home/developer/.config/Code /home/developer/.config/Code/User \
       /home/developer/.config/Cursor/User /home/developer/.vscode \
       /home/developer/.vscode-server /home/developer/.cursor-server \
-      /home/developer/.antigravity-ide \
+      /home/developer/.antigravity-ide /home/developer/.antigravity-ide-server \
+      "/home/developer/.config/Antigravity IDE" "/home/developer/.config/Antigravity IDE/User" \
   && if dpkg -s code >/dev/null 2>&1; then \
        for desktop_entry in $(dpkg-query -L code | sed -n '\#^/usr/share/applications/.*\.desktop$#p'); do \
          sed -i 's#^Exec=/usr/share/code/code #Exec=/usr/share/code/code --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 --extensions-dir /home/developer/.vscode-server/extensions #' "$desktop_entry"; \

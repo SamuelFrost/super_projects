@@ -3,12 +3,18 @@
 # separate workflow gets a new machine and would build the image again.
 # GitHub does not host Debian runners, so the Linux leg uses ubuntu-24.04.
 # The macOS leg uses an Intel runner and Docker Desktop. Apple Silicon hosted
-# runners cannot start a Linux VM. The Intel runner's disk is 14 GB and the
-# image is about 10 GB, so that leg removes preinstalled SDKs before building.
+# runners cannot start a Linux VM. Pull requests set every optional install to
+# false. Run this workflow manually and check "install all" to build Cursor,
+# VS Code, ChatGPT, Claude Desktop, and the CLIs.
 name: devcontainer up
 
 on:
   workflow_dispatch:
+    inputs:
+      install_all:
+        description: Install Cursor, VS Code, ChatGPT, Claude Desktop, and the CLIs
+        type: boolean
+        default: false
   pull_request:
     paths:
       - ".devcontainer/**"
@@ -21,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: devcontainer-up-${{ github.ref }}
+  group: devcontainer-up-${{ github.ref }}-${{ github.event_name }}-${{ inputs.install_all }}
   cancel-in-progress: true
 
 jobs:
@@ -29,6 +35,15 @@ jobs:
     name: devcontainer up (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
+    env:
+      INSTALL_CURSOR: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      INSTALL_VSCODE: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      INSTALL_CHATGPT: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      INSTALL_CLAUDE_DESKTOP: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      INSTALL_GEMINI_CLI: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      INSTALL_CODEX_CLI: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      INSTALL_CURSOR_CLI: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      INSTALL_CLAUDE_CLI: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -43,23 +58,6 @@ jobs:
             timeout: 120
     steps:
       - uses: actions/checkout@v4
-
-      - name: Free disk space for the image build
-        if: matrix.platform == 'macos'
-        run: |
-          set -euxo pipefail
-          df -h /
-          sudo rm -rf \
-            /Applications/Xcode*.app \
-            /Library/Developer/CoreSimulator \
-            "$HOME/Library/Developer/CoreSimulator" \
-            "$HOME/Library/Developer/Xcode/DerivedData" \
-            "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
-            "$HOME/Library/Developer/Xcode/watchOS DeviceSupport" \
-            "$HOME/Library/Developer/Xcode/tvOS DeviceSupport" \
-            /usr/local/lib/android \
-            "$HOME/Library/Android"
-          df -h /
 
       - name: Install Docker Desktop
         if: matrix.platform == 'macos'

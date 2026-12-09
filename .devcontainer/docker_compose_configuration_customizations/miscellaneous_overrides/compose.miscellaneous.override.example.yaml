@@ -4,6 +4,14 @@
 # Listed last, so these values replace compose.miscellaneous.yaml. Do not commit the copy.
 services:
   devcontainer:
+    # Optional desktop apps and CLIs. Defaults live in compose.yaml.
+    # ChatGPT and Claude Desktop are off until set to true. The CLIs are on
+    # until set to false. Example:
+    # build:
+    #   args:
+    #     INSTALL_CHATGPT: "true"
+    #     INSTALL_CLAUDE_DESKTOP: "true"
+    #     INSTALL_GEMINI_CLI: "false"
     ports: !override
       - "6080-6099:6080" # noVNC  — browser GUI for VNC
       - "5900-5919:5900" # VNC raw port (optional, for native VNC clients)

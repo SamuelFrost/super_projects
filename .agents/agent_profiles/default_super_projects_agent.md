@@ -162,7 +162,7 @@ The devcontainer installs or configures these tools through `.devcontainer/Docke
 - `gemini`: Google Gemini CLI installed globally with npm as `@google/gemini-cli`.
 - `agent`: Cursor Agent CLI installed through the official native installer.
 - `codex`: OpenAI Codex CLI installed globally with npm as `@openai/codex`.
-- Native GUI apps: VS Code (with Copilot Chat and Codex), Cursor, ChatGPT, and Claude Desktop. Gemini uses its web app. See `.devcontainer/persist/README.md` for storage and `.devcontainer/privacy/README.md` for privacy controls.
+- Native GUI apps: VS Code (with Copilot Chat) and Cursor are installed by default. ChatGPT and Claude Desktop install when `INSTALL_CHATGPT` and `INSTALL_CLAUDE_DESKTOP` are `true`. Gemini CLI, Codex CLI, Cursor CLI, and Claude Code install by default and turn off with `INSTALL_GEMINI_CLI`, `INSTALL_CODEX_CLI`, `INSTALL_CURSOR_CLI`, and `INSTALL_CLAUDE_CLI`. Gemini's web app opens in Chrome. See `.devcontainer/persist/README.md` for storage and `.devcontainer/privacy/README.md` for privacy controls.
 - `claude`: Claude Code CLI installed through the official native installer (stable channel).
 
 #### mise-managed Workspace Runtimes

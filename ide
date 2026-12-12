@@ -10,16 +10,23 @@ Usage: ./ide EDITOR [WORKSPACE.code-workspace] [-- EDITOR_ARGUMENTS...]
 Examples:
   ./ide code
   ./ide cursor
+  ./ide antigravity
   ./ide code team.code-workspace
   ./ide cursor -- --profile "Work"
   ./ide code team.code-workspace -- --reuse-window --disable-extensions
   ./ide code -- --help
   ./ide --print-uri
   ./ide --print-uri code team.code-workspace
+  ./ide --print-uri antigravity
 
 Supported editors:
-  cursor, code, and code-insiders. Each has its own Reopen in Container
-  authority. Other editor names stop here so the window keeps that editor's
+  cursor, code, code-insiders, and antigravity. cursor, code, and
+  code-insiders each have their own Reopen in Container authority.
+  antigravity starts the host Antigravity app and passes this repository
+  directory. That app does not open the path as a workspace and does not
+  use a Dev Container URI. Choose the folder with New Project.
+  --print-uri prints the repository directory.
+  Other editor names stop here so the window keeps that editor's
   agent history.
   For editors without remote support, such as Vim and Neovim, run them inside
   a running container using devcontainer exec or ./not_devcontainer:
@@ -212,14 +219,16 @@ if [ ! -f "$workspace_directory/.devcontainer/devcontainer.json" ]; then
 	exit 1
 fi
 
+is_antigravity=false
 case "${editor_command##*/}" in
 nvim | neovim | vim | vi)
 	printf 'Run this editor inside the container using devcontainer exec or ./not_devcontainer exec devcontainer. See ./ide --help.\n' >&2
 	exit 2
 	;;
+antigravity) is_antigravity=true ;;
 cursor | code | code-insiders) ;;
 *)
-	printf '%s is not supported. Use cursor, code, or code-insiders.\n' "${editor_command##*/}" >&2
+	printf '%s is not supported. Use cursor, code, code-insiders, or antigravity.\n' "${editor_command##*/}" >&2
 	exit 2
 	;;
 esac
@@ -230,6 +239,10 @@ if [ "$print_uri" != true ] && ! command -v "$editor_command" >/dev/null 2>&1; t
 fi
 
 if [ -n "$workspace_filename" ]; then
+	if [ "$is_antigravity" = true ]; then
+		printf 'Antigravity opens the repository directory. Omit the workspace filename.\n' >&2
+		exit 2
+	fi
 	# Keep the host file and container path relative to the same workspace mount.
 	case "$workspace_filename" in
 	*/*)
@@ -247,19 +260,30 @@ if [ -n "$workspace_filename" ]; then
 		exit 1
 	fi
 else
-	for workspace_candidate in "$workspace_directory"/*.code-workspace; do
-		[ -f "$workspace_candidate" ] || continue
-		if [ -n "$workspace_filename" ]; then
-			printf 'Multiple workspace files found. Use ./ide %s WORKSPACE.code-workspace\n' "$editor_command" >&2
-			exit 2
-		fi
-		workspace_filename=${workspace_candidate##*/}
-	done
+	if [ "$is_antigravity" != true ]; then
+		for workspace_candidate in "$workspace_directory"/*.code-workspace; do
+			[ -f "$workspace_candidate" ] || continue
+			if [ -n "$workspace_filename" ]; then
+				printf 'Multiple workspace files found. Use ./ide %s WORKSPACE.code-workspace\n' "$editor_command" >&2
+				exit 2
+			fi
+			workspace_filename=${workspace_candidate##*/}
+		done
+	fi
 fi
 
 windows_editor_executable=
 windows_editor_cli=
 is_vscode=false
+if [ "$is_antigravity" = true ]; then
+	# The host app opens this directory. It has no Reopen in Container URI.
+	if [ "$print_uri" = true ]; then
+		printf '%s\n' "$workspace_directory"
+		exit 0
+	fi
+	run_editor "$workspace_directory" "$@"
+	exit 0
+fi
 case "${editor_command##*/}" in
 code | code-insiders)
 	is_vscode=true

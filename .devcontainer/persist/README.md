@@ -17,6 +17,9 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `d
 | `vscode-profile/` | `<name>_vscode-profile-state` | `~/.config/Code` | VS Code settings, workspace state, chat history, and account profile |
 | `vscode-extensions/` | `<name>_vscode-extensions-state` | `~/.vscode` | VS Code desktop CLI state and previously installed local extensions |
 | `vscode-server/` | `<name>_vscode-server-state` | `~/.vscode-server` | VS Code remote server, extensions, settings, and remote workspace state |
+| `antigravity-ide-profile/` | `<name>_antigravity-ide-profile-state` | `~/.config/Antigravity IDE` | Antigravity IDE settings, workspace state, chat history, and account profile |
+| `antigravity-ide/` | `<name>_antigravity-ide-state` | `~/.antigravity-ide` | Antigravity IDE local extensions and CLI state |
+| `antigravity-ide-server/` | `<name>_antigravity-ide-server-state` | `~/.antigravity-ide-server` | Antigravity IDE remote server, extensions, settings, and remote workspace state |
 | `gemini/` | `<name>_gemini-data` | `~/.gemini` | Gemini CLI login, sessions, settings, and caches |
 | `chrome/` | `<name>_chrome-devtools-mcp-profile` | `~/chrome-profile` | Browser logins, profiles, extensions; Gemini web app; separate `pwa/` profile |
 | `gh/` | `<name>_gh-data` | `~/.config/gh` | GitHub CLI authentication |
@@ -83,7 +86,7 @@ protect credentials from processes in a running, unlocked environment.
 
 ## Host and desktop IDE boundaries
 
-Cursor and VS Code desktop launchers open `/workspaces`. Project `.vscode/`,
+Cursor, VS Code, and Antigravity IDE desktop launchers open `/workspaces`. Project `.vscode/`,
 `.cursor/`, and `.code-workspace` files are shared through the workspace bind mount.
 Open the same folder or saved workspace consistently: each has its own IDE
 workspace settings and history.
@@ -95,8 +98,8 @@ Only the preference files described below are shared from the host.
 
 ## Host user settings
 
-The host `initializeCommand` automatically detects existing stable VS Code and
-Cursor user settings and key mappings and adds a read-only bind for each existing
+The host `initializeCommand` automatically detects existing stable VS Code,
+Cursor, and Antigravity IDE user settings and key mappings and adds a read-only bind for each existing
 `settings.json` and `keybindings.json` file at
 its corresponding desktop profile path. The host is authoritative for user
 preferences; project and `.code-workspace` settings remain editable and shared
@@ -104,8 +107,8 @@ through the workspace bind mount.
 
 | Initialization environment | Settings discovery |
 | --- | --- |
-| macOS | `~/Library/Application Support/{Code,Cursor}/User/settings.json` |
-| Linux | `${XDG_CONFIG_HOME:-~/.config}/{Code,Cursor}/User/settings.json` |
+| macOS | `~/Library/Application Support/{Code,Cursor,Antigravity IDE}/User/settings.json` |
+| Linux | `${XDG_CONFIG_HOME:-~/.config}/{Code,Cursor,Antigravity IDE}/User/settings.json` |
 | Windows through WSL | Ask PowerShell for the current Windows user's AppData, convert it with `wslpath`, and use existing Windows profiles; otherwise fall back to native Linux profiles. |
 | Windows POSIX shell (MSYS/Git Bash/Cygwin) | Use `APPDATA`, converting with `cygpath` when available. The existing devcontainer host hooks still require a POSIX shell. |
 | Nested container or remote Docker endpoint | Keep the container's persisted preferences; do not guess the original host's paths. |
@@ -114,10 +117,12 @@ The generated `host_ide_settings/compose.host-ide-settings.yaml` is ignored by G
 Missing preference files leave the container’s persisted preferences in use.
 
 For custom or portable profiles, the optional host environment variables
-`SUPER_PROJECTS_VSCODE_USER_SETTINGS` and `SUPER_PROJECTS_CURSOR_USER_SETTINGS`
+`SUPER_PROJECTS_VSCODE_USER_SETTINGS`, `SUPER_PROJECTS_CURSOR_USER_SETTINGS`,
+and `SUPER_PROJECTS_ANTIGRAVITY_USER_SETTINGS`
 select explicit absolute settings-file paths. Key mappings are discovered beside
-that file; `SUPER_PROJECTS_VSCODE_USER_KEYBINDINGS` and
-`SUPER_PROJECTS_CURSOR_USER_KEYBINDINGS` can select separate absolute keybindings
+that file; `SUPER_PROJECTS_VSCODE_USER_KEYBINDINGS`,
+`SUPER_PROJECTS_CURSOR_USER_KEYBINDINGS`, and
+`SUPER_PROJECTS_ANTIGRAVITY_USER_KEYBINDINGS` can select separate absolute keybindings
 files. If only a keybindings override is supplied, settings are discovered beside
 it. Set `SUPER_PROJECTS_HOST_IDE_SETTINGS=disabled`
 to keep independent container user preferences. These variables take effect
@@ -126,8 +131,10 @@ during host initialization.
 Edit user preferences through the host IDE; container user settings are read-only
 while shared. A host editor that replaces the file atomically can leave an
 existing file mount on the old inode; recreate the container to refresh it.
-Machine-specific absolute paths are not rewritten, and host extension binaries,
-credentials, profiles, and chat history are not imported. Key mappings are shared
+Machine-specific absolute paths are not rewritten. The shared settings and
+keybindings files are mounted in full, so anything written in them, including
+credentials, is readable in the container. Host extension binaries and separate
+credential stores, profiles, and chat databases are not mounted. Key mappings are shared
 as written: macOS modifier keys and OS-specific `when` conditions are not translated. Use project
 or workspace settings for container-specific overrides. Existing privacy policies
 and desktop telemetry flags still apply.
@@ -136,16 +143,16 @@ and desktop telemetry flags still apply.
 
 Dev Containers clients install the extensions listed in
 [`devcontainer.json`](../devcontainer.json) during editor setup. The browser
-desktop launchers for VS Code and Cursor use the `extensions` directory of the
-corresponding remote server (`~/.vscode-server/extensions` and
-`~/.cursor-server/extensions`), so an extension installed or updated from the
+desktop launchers for VS Code, Cursor, and Antigravity IDE use the `extensions` directory of the
+corresponding remote server (`~/.vscode-server/extensions`,
+`~/.cursor-server/extensions`, and `~/.antigravity-ide-server/extensions`), so an extension installed or updated from the
 host editor or from the desktop editor is available in both. Restart the other
 editor to pick up changes if it's already open. Extensions that run only in
-the host editor stay on the host. The `code` and `cursor` terminal commands do
+the host editor stay on the host. The `code`, `cursor`, and `antigravity-ide` terminal commands do
 not use these stores unless given the same `--extensions-dir`.
 
-Before the desktop starts, Compose prepares the persisted VS Code and Cursor
-desktop profiles for the configured developer UID. This also repairs older
+Before the desktop starts, Compose prepares the persisted VS Code, Cursor, and
+Antigravity IDE desktop profiles for the configured developer UID. This also repairs older
 profiles created as root. Host settings and keybindings are mounted separately
 and stay read-only.
 

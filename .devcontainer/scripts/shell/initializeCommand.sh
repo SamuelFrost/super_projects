@@ -14,7 +14,9 @@ sh .devcontainer/docker_compose_configuration_customizations/host_filesystem_com
 sh .devcontainer/docker_compose_configuration_customizations/host_filesystem_compatibility/write-compose-project-directory
 sh .devcontainer/docker_compose_configuration_customizations/host_ide_settings/write-compose-host-ide-settings
 sh .devcontainer/docker_compose_configuration_customizations/ssh_known_hosts/write-compose-ssh-known-hosts
+sh .devcontainer/scripts/shell/write-host-ssh-authorized-keys
 mkdir -p \
+	.devcontainer/persist/ssh-server \
 	.devcontainer/persist/codex \
 	.devcontainer/persist/chatgpt \
 	.devcontainer/persist/claude-code \

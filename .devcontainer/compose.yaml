@@ -67,6 +67,9 @@ services:
       # mise tool cache: persists downloads/installs across rebuilds
       - mise-data:/home/developer/.local/share/mise
       - mise-data:/workspaces/.devcontainer/persist/mise
+      # SSH server state: persists host keys and optional manual authorized_keys across rebuilds
+      - ssh-server-state:/home/developer/.ssh-server
+      - ssh-server-state:/workspaces/.devcontainer/persist/ssh-server
       # Bash history: mounts from host home directory for continuity with non-devcontainer shells
       # - ${HOST_HOME_DIR:-${HOME}}/.bash_history:/home/developer/.bash_history
     # start-vnc + mise install run here (not in the Dockerfile) so image builds stay
@@ -82,6 +85,7 @@ services:
         report-desktop-launcher-errors
         start-vnc
         start-desktop-browser
+        start-ssh
         cd /workspaces
         mise install
         exec tail -f /dev/null
@@ -92,6 +96,7 @@ services:
       EDITOR: code
     ports:
       - "6080:6080"   # noVNC  — browser GUI for VNC
+      - "127.0.0.1:2222:2222" # SSH server — host loopback only (developer user)
     extra_hosts:
       - "host.docker.internal:host-gateway"
     # Chrome's sandbox creates user, PID, and network namespaces. Docker's
@@ -154,6 +159,9 @@ volumes:
   gh-data: {}
   # git XDG config (~/.config/git). Lost only on `docker volume rm ${SUPER_PROJECTS_NAME:-super_projects}_git-config`.
   git-config: {}
+  # Unprivileged SSH server host keys and optional manual authorized_keys (~/.ssh-server).
+  # Lost only on `docker volume rm ${SUPER_PROJECTS_NAME:-super_projects}_ssh-server-state`.
+  ssh-server-state: {}
   # Separate stores mounted directly at each application's normal state path.
   codex-state: {}
   chatgpt-state: {}

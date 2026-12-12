@@ -119,6 +119,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # curl:           downloading packages and general HTTP from the terminal
 # git:            version control
 # openssh-client: Git/SSH via host-forwarded ssh-agent (private keys stay on the host)
+# openssh-server: unprivileged SSH server for the developer user (host loopback port)
 # vim:            quick terminal edits when SSH'd in
 # procps:         top, free, ps — system monitoring
 # ripgrep:        fast recursive search via the `rg` command
@@ -143,6 +144,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
   git \
   openssh-client \
+  openssh-server \
   vim \
   procps \
   ripgrep \
@@ -250,6 +252,7 @@ ENV DISPLAY=:99 \
     NOVNC_PORT=6080 \
     NOVNC_RESOLUTION=1920x1080 \
     CHROME_REMOTE_DEBUGGING_PORT=9223 \
+    SSH_SERVER_PORT=2222 \
     LIBGL_ALWAYS_SOFTWARE=1
 
 # --- VNC server stack dependencies ---
@@ -434,6 +437,21 @@ RUN printf '%s\n' \
   '[ -r /workspaces/.devcontainer/scripts/shell/mise-shell-init.sh ] && . /workspaces/.devcontainer/scripts/shell/mise-shell-init.sh' \
   >> /home/developer/.bashrc
 
+# Interactive SSH logins start in /workspaces (matching `devcontainer exec bash`).
+# Non-interactive SSH commands (scp, sftp, IDE remote scripts) do not read .profile.
+RUN { \
+    printf '%s\n' \
+      'if [ -n "${SSH_CONNECTION:-}" ] && [ "$PWD" = "$HOME" ] && [ -d "${SUPER_PROJECTS_WORKDIR:-/workspaces}" ]; then' \
+      '    case $- in' \
+      '        *i*) cd "${SUPER_PROJECTS_WORKDIR:-/workspaces}" ;;' \
+      '    esac' \
+      'fi' \
+      ''; \
+    cat /home/developer/.profile; \
+  } > /home/developer/.profile.tmp \
+  && mv /home/developer/.profile.tmp /home/developer/.profile \
+  && chown developer:developer /home/developer/.profile
+
 # ensure-auth: report host-forwarded SSH agent status and GitHub login instructions.
 # Passphrase-protected keys: ssh-add once on the host against HOST_SSH_AUTH_SOCK.
 COPY --chmod=0755 .devcontainer/scripts/dockerfile/ensure-auth /usr/local/bin/
@@ -448,6 +466,7 @@ COPY --chmod=0755 .devcontainer/scripts/dockerfile/lllm /usr/local/bin/lllm
 
 # Create application mount points with the developer's ownership for fresh volumes.
 RUN install -d -m 0700 -o developer -g developer \
+    /home/developer/.ssh-server \
     /home/developer/.codex \
     /home/developer/.config/Codex \
     /home/developer/.claude \
@@ -548,6 +567,7 @@ USER developer:developer
 #   Uses nohup so background processes survive when postStartCommand's shell exits.
 # ------------------------------------------------------------------------------
 COPY --chmod=0755 .devcontainer/scripts/dockerfile/start-vnc \
+    .devcontainer/scripts/dockerfile/start-ssh \
     .devcontainer/scripts/dockerfile/report-desktop-launcher-errors \
     .devcontainer/scripts/dockerfile/start-desktop-browser /usr/local/bin/
 
@@ -555,4 +575,4 @@ COPY --chmod=0755 .devcontainer/scripts/dockerfile/start-vnc \
 # dumb-init is PID 1: properly forwards signals and reaps zombie child processes.
 # compose's `command: tail -f /dev/null` becomes `dumb-init -- tail -f /dev/null`.
 ENTRYPOINT ["/usr/bin/dumb-init", "--"]
-CMD ["bash", "-c", "report-desktop-launcher-errors; start-vnc; start-desktop-browser; exec tail -f /dev/null"]
+CMD ["bash", "-c", "report-desktop-launcher-errors; start-vnc; start-desktop-browser; start-ssh; exec tail -f /dev/null"]

@@ -1,0 +1,205 @@
+#!/bin/bash
+# Restart the unprivileged OpenSSH server for the developer user.
+# Safe to call repeatedly — stops any prior managed sshd instance first.
+set -euo pipefail
+
+workspace_dir="${SUPER_PROJECTS_WORKDIR:-/workspaces}"
+ssh_port="${SSH_SERVER_PORT:-2222}"
+state_dir="/home/developer/.ssh-server"
+runtime_dir="/tmp/super-projects-sshd"
+host_key="${state_dir}/ssh_host_ed25519_key"
+manual_authorized_keys="${state_dir}/authorized_keys"
+host_authorized_keys="${state_dir}/authorized_keys.host"
+staged_host_keys="${workspace_dir}/.devcontainer/.ssh-server-host-authorized-keys"
+config_file="${runtime_dir}/sshd_config"
+pid_file="${runtime_dir}/sshd.pid"
+log_file="${runtime_dir}/sshd.log"
+
+mkdir -p "$state_dir" "$runtime_dir"
+chmod 700 "$state_dir" "$runtime_dir"
+
+stop_existing_sshd() {
+	if [ -f "$pid_file" ]; then
+		local existing_pid
+		existing_pid=$(tr -d '[:space:]' <"$pid_file" 2>/dev/null || true)
+		if [ -n "$existing_pid" ] && [[ "$existing_pid" =~ ^[0-9]+$ ]] && kill -0 "$existing_pid" 2>/dev/null; then
+			local proc_comm
+			proc_comm=$(ps -p "$existing_pid" -o comm= 2>/dev/null | tr -d '[:space:]' || true)
+			if [ "$proc_comm" = "sshd" ]; then
+				kill "$existing_pid" 2>/dev/null || true
+				local attempt=0
+				while [ "$attempt" -lt 20 ] && kill -0 "$existing_pid" 2>/dev/null; do
+					sleep 0.1
+					attempt=$((attempt + 1))
+				done
+				if kill -0 "$existing_pid" 2>/dev/null; then
+					kill -9 "$existing_pid" 2>/dev/null || true
+				fi
+			fi
+		fi
+		rm -f "$pid_file"
+	fi
+}
+
+ensure_host_key() {
+	if [ ! -f "$host_key" ]; then
+		ssh-keygen -q -t ed25519 -N "" -f "$host_key"
+	fi
+	chmod 600 "$host_key"
+	[ -f "${host_key}.pub" ] && chmod 644 "${host_key}.pub"
+}
+
+ensure_manual_authorized_keys() {
+	if [ ! -f "$manual_authorized_keys" ]; then
+		cat >"$manual_authorized_keys" <<'EOF'
+# Optional manual SSH public keys for the developer user (persisted across rebuilds).
+# Host public keys are automatically synced into authorized_keys.host on container start.
+EOF
+	fi
+	chmod 600 "$manual_authorized_keys"
+}
+
+sync_host_authorized_keys() {
+	local raw_keys="${runtime_dir}/authorized_keys.raw"
+	: >"$raw_keys"
+
+	if [ "${SUPER_PROJECTS_SSH_HOST_KEYS:-auto}" != "disabled" ]; then
+		if [ -f "$staged_host_keys" ] && [ -r "$staged_host_keys" ]; then
+			tr -d '\r' <"$staged_host_keys" >>"$raw_keys" 2>/dev/null || true
+			printf '\n' >>"$raw_keys"
+		fi
+		local agent_socket="${SSH_AUTH_SOCK:-/ssh-agent.sock}"
+		if [ -S "$agent_socket" ]; then
+			SSH_AUTH_SOCK="$agent_socket" ssh-add -L 2>/dev/null | tr -d '\r' >>"$raw_keys" || true
+			printf '\n' >>"$raw_keys"
+		fi
+	fi
+
+	awk '
+	/^(ssh-|ecdsa-sha2-|sk-ssh-|sk-ecdsa-)[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+\/=]+([[:space:]].*)?$/ {
+		key_id = $1 " " $2
+		if (!seen[key_id]++) {
+			print $0
+		}
+	}
+	' "$raw_keys" >"${host_authorized_keys}.tmp"
+	chmod 600 "${host_authorized_keys}.tmp"
+	mv "${host_authorized_keys}.tmp" "$host_authorized_keys"
+	rm -f "$raw_keys"
+}
+
+write_sshd_config() {
+	cat >"$config_file" <<EOF
+# Managed by start-ssh. Unprivileged OpenSSH server for the developer user.
+Port ${ssh_port}
+HostKey ${host_key}
+PidFile ${pid_file}
+
+AllowUsers developer
+PermitRootLogin no
+PubkeyAuthentication yes
+AuthorizedKeysFile ${manual_authorized_keys} ${host_authorized_keys}
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+UsePAM no
+StrictModes yes
+
+AllowTcpForwarding yes
+GatewayPorts no
+AllowAgentForwarding yes
+X11Forwarding no
+PrintMotd no
+ClientAliveInterval 60
+ClientAliveCountMax 3
+LogLevel INFO
+
+Subsystem sftp internal-sftp
+EOF
+
+	# Forward the clean container startup environment (Dockerfile ENV + Compose
+	# environment) into SSH sessions so interactive and non-interactive commands
+	# match `devcontainer exec bash`.
+	python3 - "$config_file" <<'PY'
+import os
+import re
+import sys
+
+config_path = sys.argv[1]
+skip_keys = {
+    "HOME",
+    "HOSTNAME",
+    "LOGNAME",
+    "OLDPWD",
+    "PWD",
+    "SHELL",
+    "SHLVL",
+    "SSH_CLIENT",
+    "SSH_CONNECTION",
+    "SSH_TTY",
+    "TERM",
+    "UID",
+    "USER",
+    "_",
+}
+valid_key = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+env = {}
+try:
+    with open("/proc/1/environ", "rb") as f:
+        raw = f.read()
+    for entry in raw.split(b"\x00"):
+        if not entry or b"=" not in entry:
+            continue
+        k, v = entry.split(b"=", 1)
+        env[k.decode("utf-8", "surrogateescape")] = v.decode("utf-8", "surrogateescape")
+except OSError:
+    env = dict(os.environ)
+
+mise_shims = "/home/developer/.local/share/mise/shims"
+path_parts = [p for p in env.get("PATH", "/usr/local/bin:/usr/bin:/bin").split(":") if p]
+if mise_shims not in path_parts:
+    path_parts.insert(0, mise_shims)
+env["PATH"] = ":".join(path_parts)
+env.setdefault("SSH_AUTH_SOCK", "/ssh-agent.sock")
+
+tokens = []
+for key in sorted(env):
+    if key in skip_keys or not valid_key.match(key):
+        continue
+    val = env[key]
+    if "\n" in val or "\r" in val or '"' in val:
+        continue
+    tokens.append(f'"{key}={val}"')
+
+if tokens:
+    with open(config_path, "a", encoding="utf-8") as f:
+        f.write("SetEnv " + " ".join(tokens) + "\n")
+PY
+
+	chmod 600 "$config_file"
+}
+
+count_authorized_keys() {
+	awk '
+	/^(ssh-|ecdsa-sha2-|sk-ssh-|sk-ecdsa-)[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+\/=]+([[:space:]].*)?$/ {
+		key_id = $1 " " $2
+		if (!seen[key_id]++) {
+			count++
+		}
+	}
+	END { print count + 0 }
+	' "$manual_authorized_keys" "$host_authorized_keys"
+}
+
+stop_existing_sshd
+ensure_host_key
+ensure_manual_authorized_keys
+sync_host_authorized_keys
+write_sshd_config
+
+/usr/sbin/sshd -t -f "$config_file"
+/usr/sbin/sshd -f "$config_file" -E "$log_file"
+
+key_count=$(count_authorized_keys)
+echo "SSH server ready on container port ${ssh_port} (default host: 127.0.0.1:2222, user: developer, ${key_count} authorized key(s))"

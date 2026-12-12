@@ -46,6 +46,9 @@
 
 # Ignore generated/persisted files even though the parent dirs are whitelisted above
 .devcontainer/.env
+.devcontainer/.ssh-server-host-authorized-keys
+.devcontainer/.ssh-server-host-authorized-keys.*.tmp
+.devcontainer/.ssh-server-host-authorized-keys.tmp
 .devcontainer/docker_compose_configuration_customizations/architecture/compose.architecture.yaml
 .devcontainer/.env.namespace_override
 .devcontainer/.selected-ssh-agent.env

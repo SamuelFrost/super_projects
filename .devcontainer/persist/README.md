@@ -22,6 +22,7 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `d
 | `gh/` | `<name>_gh-data` | `~/.config/gh` | GitHub CLI authentication |
 | `git/` | `<name>_git-config` | `~/.config/git` | Git configuration |
 | `mise/` | `<name>_mise-data` | `~/.local/share/mise` | Runtime/tool installations and caches |
+| `ssh-server/` | `<name>_ssh-server-state` | `~/.ssh-server` | Unprivileged SSH server host keys and optional manual `authorized_keys` |
 | No devcontainer shortcut | `<name>_local-llm` | `/root/.ollama` in `local-llm` | Ollama downloaded models and model metadata |
 
 ## Application storage
@@ -173,3 +174,5 @@ Private keys are **not** mounted. Compose forwards a host `ssh-agent` socket to 
 `initializeCommand` runs `.devcontainer/scripts/shell/initializeCommand.sh` (which calls `write-compose-ssh-agent-socket`, `write-compose-user-ids`, `write-compose-project-directory`, and `write-compose-ssh-known-hosts`) to write those Compose files. The name comes from `compose.naming.yaml`, replaced by `compose.naming.override.yaml` when that file exists. Key unlock may prompt once (TTY, Keychain, or askpass). Prefer macOS `UseKeychain yes`, 1Password’s SSH agent, or `gh auth login` (HTTPS) to avoid repeated prompts. To run Compose directly, use `./not_devcontainer <command>` (for example `./not_devcontainer down`).
 
 `known_hosts` is bind-mounted read-only from the host.
+
+Inbound SSH logins use the unprivileged `sshd` server (`start-ssh`) running as `developer` on container port `2222` (published on `127.0.0.1:2222` by default). Host keys persist in the `ssh-server-state` volume (`~/.ssh-server` / `.devcontainer/persist/ssh-server`) so container rebuilds do not change the server fingerprint. Host public keys are automatically synced into `~/.ssh-server/authorized_keys.host` on startup; extra public keys can be added manually to `~/.ssh-server/authorized_keys`.

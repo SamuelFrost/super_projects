@@ -113,6 +113,7 @@ To stop: `./not_devcontainer down` or otherwise perform a docker compose down eq
 
 - **GUI:** Open `http://localhost:6080/vnc.html` in your browser and press **Connect**.
 - **Terminal:** Run `devcontainer exec bash` or `./not_devcontainer exec devcontainer bash` to open a shell in the container.
+- **SSH:** Run `ssh -p 2222 developer@127.0.0.1` from the host (or configure an SSH client / remote IDE against `127.0.0.1:2222`). The SSH server runs as the unprivileged `developer` user (no password login, no `sudo`), binds to host loopback (`127.0.0.1:2222`) by default, and uses your host SSH public keys (plus any extra public keys added to `.devcontainer/persist/ssh-server/authorized_keys`). Override the host port in `compose.miscellaneous.override.yaml` when running multiple clones.
 - **IDE remote connection:** Open the project folder and choosing **Reopen in Container**. Alternatively run `./ide code` or `./ide cursor` on the host to open the container's workspace directly.
 
 <details>
@@ -143,7 +144,7 @@ running container using `devcontainer exec vim` or
 
 The devcontainer is an **Ubuntu 24.04** image with:
 
-- `git`, `gh` (GitHub CLI), `openssh-client`
+- `git`, `gh` (GitHub CLI), `openssh-client`, `openssh-server` (unprivileged SSH server for `developer` on `127.0.0.1:2222`)
 - Docker CLI + Compose (Docker outside of Docker via socket mount) + Devcontainer CLI
 - Node.js, npm, Python 3
 - [mise](https://mise.jdx.dev) — universal version manager for Ruby, Node, Python, Go, and more
@@ -226,6 +227,12 @@ During startup, `initializeCommand` (or `./not_devcontainer`) runs [`write-compo
 3. **Nested containers:** When running inside another devcontainer, it reads `HOST_HOME_DIR` from the parent container's config so the volume mount resolves to the true host filesystem path.
 
 </details>
+
+#### SSH server authorized keys
+
+To allow host SSH clients and SSH-based remote IDEs to connect to `developer@127.0.0.1:2222` without passwords or private keys in the container, `initializeCommand` runs [`write-host-ssh-authorized-keys`](.devcontainer/scripts/shell/write-host-ssh-authorized-keys). It collects public keys from `~/.ssh/*.pub`, Windows `%USERPROFILE%\.ssh\*.pub` (when running under WSL), and the host `ssh-agent` into the ignored `.devcontainer/.ssh-server-host-authorized-keys` staging file.
+
+Inside the container, `start-ssh` syncs those keys together with `/ssh-agent.sock` (`ssh-add -L`) into `~/.ssh-server/authorized_keys.host` (`0600`, owned by `developer`) on each start, while preserving any extra manual keys placed in `.devcontainer/persist/ssh-server/authorized_keys`. Server host keys persist across rebuilds in the `ssh-server-state` volume. Set `SUPER_PROJECTS_SSH_HOST_KEYS=disabled` to skip automatic host public key discovery and use only manual `authorized_keys`.
 
 #### Docker socket access and workspace directory mounting
 

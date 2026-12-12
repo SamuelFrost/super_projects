@@ -388,13 +388,23 @@ RUN --mount=from=antigravity-ide-download,source=/opt/antigravity-download,targe
            '[Desktop Entry]' \
            'Name=Antigravity IDE' \
            'Comment=Google Antigravity IDE' \
-           'Exec=/opt/antigravity-ide/antigravity-ide --disable-gpu --ozone-platform=x11 --extensions-dir /home/developer/.antigravity-ide-server/extensions --new-window /workspaces %F' \
+           'Exec=/opt/antigravity-ide/antigravity-ide --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 --extensions-dir /home/developer/.antigravity-ide-server/extensions --new-window /workspaces %F' \
            'Icon=/usr/share/icons/hicolor/512x512/apps/antigravity-ide.png' \
            'Type=Application' \
            'StartupWMClass=antigravity-ide' \
            'Categories=Development;IDE;' \
-           'MimeType=x-scheme-handler/antigravity-ide;' \
          > /usr/share/applications/antigravity-ide.desktop \
+      && printf '%s\n' \
+           '[Desktop Entry]' \
+           'Name=Antigravity IDE URL Handler' \
+           'Comment=Open antigravity-ide links' \
+           'Exec=/opt/antigravity-ide/antigravity-ide --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 --extensions-dir /home/developer/.antigravity-ide-server/extensions --open-url %U' \
+           'Icon=/usr/share/icons/hicolor/512x512/apps/antigravity-ide.png' \
+           'Type=Application' \
+           'NoDisplay=true' \
+           'StartupNotify=true' \
+           'MimeType=x-scheme-handler/antigravity-ide;' \
+         > /usr/share/applications/antigravity-ide-url-handler.desktop \
       && printf '%s\n' \
            '#!/bin/sh' \
            'export DONT_PROMPT_WSL_INSTALL=1' \

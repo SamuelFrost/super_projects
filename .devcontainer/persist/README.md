@@ -131,8 +131,10 @@ during host initialization.
 Edit user preferences through the host IDE; container user settings are read-only
 while shared. A host editor that replaces the file atomically can leave an
 existing file mount on the old inode; recreate the container to refresh it.
-Machine-specific absolute paths are not rewritten, and host extension binaries,
-credentials, profiles, and chat history are not imported. Key mappings are shared
+Machine-specific absolute paths are not rewritten. The shared settings and
+keybindings files are mounted in full, so anything written in them, including
+credentials, is readable in the container. Host extension binaries and separate
+credential stores, profiles, and chat databases are not mounted. Key mappings are shared
 as written: macOS modifier keys and OS-specific `when` conditions are not translated. Use project
 or workspace settings for container-specific overrides. Existing privacy policies
 and desktop telemetry flags still apply.

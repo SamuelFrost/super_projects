@@ -113,7 +113,7 @@ To stop: `./not_devcontainer down` or otherwise perform a docker compose down eq
 
 - **GUI:** Open `http://localhost:6080/vnc.html` in your browser and press **Connect**.
 - **Terminal:** Run `devcontainer exec bash` or `./not_devcontainer exec devcontainer bash` to open a shell in the container.
-- **IDE remote connection:** Open the project folder and choosing **Reopen in Container**. Alternatively run `./ide code` or `./ide cursor` on the host to open the container's workspace directly.
+- **IDE remote connection:** Open the project folder and choosing **Reopen in Container**. Alternatively run `./ide code` or `./ide cursor` on the host to open the container's workspace directly. `./ide antigravity` starts the host Antigravity app and passes this repository directory. That app does not open the path as a workspace and does not attach the Dev Container. Choose the folder with New Project.
 
 <details>
 <summary>Shotrcut to open the remote workspace directly from the CLI </summary>
@@ -121,14 +121,19 @@ To stop: `./not_devcontainer down` or otherwise perform a docker compose down eq
 Run these commands from within the `super_projects` directory (use WSL on Windows):
 
 ```sh
-./ide cursor  # Cursor
-./ide code    # VS Code
+./ide cursor       # Cursor, inside the Dev Container
+./ide code         # VS Code, inside the Dev Container
+./ide antigravity  # host Antigravity, this repository directory
 ```
 
-`./ide` opens your workspace directly inside the container. It opens the
-`.code-workspace` file in this directory, or the `/workspaces/` folder if there
-isn't one. If there are several workspace files, choose one with
-`./ide code team.code-workspace`.
+`./ide code` and `./ide cursor` open your workspace directly inside the
+container. They open the `.code-workspace` file in this directory, or the
+`/workspaces/` folder if there isn't one. If there are several workspace files,
+choose one with `./ide code team.code-workspace`. `./ide antigravity` passes
+this repository directory to the host `antigravity` command. The app does not
+open that path as a workspace. From the Windows app, open the project with
+New Project and select this folder. `antigravity .` from this directory starts
+or focuses the same host app and leaves the current project selection as it is.
 
 Pass editor options after `--`, for example `./ide cursor -- --reuse-window`.
 See `./ide --help` for more options.
@@ -265,7 +270,7 @@ Gemini CLI, Codex CLI, Cursor CLI, and Claude Code have terminal launchers and a
 
 Cached rebuilds reuse installed tool versions; they do not automatically fetch updates. See [build cache and tool updates](.devcontainer/.directory_information.md#build-cache-and-tool-updates) for version selection and reuse across project names.
 
-VS Code opens `/workspaces` with Copilot Chat available. Dev Containers clients install the configured extensions during editor setup. VS Code and Cursor on the browser desktop share one extension store each with their respective host editor connections, so an extension installed from either side is available in both. The desktop's `workspaces` folder shortcut also opens `/workspaces`. See [editor extension persistence](.devcontainer/persist/README.md#editor-extensions).
+VS Code opens `/workspaces` with Copilot Chat available. Dev Containers clients install the configured extensions during editor setup. VS Code and Cursor on the browser desktop share one extension store each with their respective host editor connections. Antigravity IDE on the browser desktop uses `~/.antigravity-ide-server/extensions`, the same directory a host Antigravity IDE connection uses. An extension installed from either side of a shared store is available in both. The desktop's `workspaces` folder shortcut also opens `/workspaces`. See [editor extension persistence](.devcontainer/persist/README.md#editor-extensions).
 
 </details>
 

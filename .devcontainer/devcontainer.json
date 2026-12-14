@@ -54,6 +54,7 @@
       "extensions": [
         "GitHub.copilot-chat",
         "openai.chatgpt",
+        "google.google-antigravity",
         "Shopify.ruby-lsp",
         "streetsidesoftware.code-spell-checker",
         "eamodio.gitlens",

@@ -126,8 +126,9 @@ Run these commands from within the `super_projects` directory (use WSL on Window
 ./ide antigravity-ide # Antigravity IDE, inside the Dev Container
 ```
 
-`./ide code`, `./ide cursor`, and `./ide antigravity-ide` open your workspace
-directly inside the container. They open the `.code-workspace` file in this
+Run `devcontainer up` before these commands. `./ide code`, `./ide cursor`, and
+`./ide antigravity-ide` attach to that running devcontainer and do not run
+its initialize command. They open the `.code-workspace` file in this
 directory, or the `/workspaces/` folder if there isn't one. If there are
 several workspace files, choose one with `./ide code team.code-workspace`.
 

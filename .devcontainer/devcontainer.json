@@ -28,7 +28,10 @@
   "updateRemoteUserUID": false,
 
   // initializeCommand.sh (host): ssh-agent + key unlock, generated Compose files, persist dirs.
-  "initializeCommand": "sh .devcontainer/scripts/shell/initializeCommand.sh",
+  // Linux and macOS run the shell script. The Windows Antigravity IDE CLI runs this
+  // through cmd.exe and cannot keep a \\wsl.localhost\... directory, so that case
+  // re-enters the same folder through WSL.
+  "initializeCommand": "sh .devcontainer/scripts/shell/initializeCommand.sh || call \"${localWorkspaceFolder}/.devcontainer/scripts/shell/initializeCommand.cmd\"",
 
   "postStartCommand": "ensure-auth && print-cursor-worker-hint",
 

@@ -38,17 +38,10 @@ Editor arguments:
   ./ide --help shows this launcher's help. --print-uri accepts no flags after
   the optional editor and workspace names.
 
-The URI uses that editor's Reopen in Container authority, so agent history
-stays with the window opened from the command palette. cursor records the
-workspace directory and devcontainer.json, including settingType. From WSL
-it nests that authority under the lowercase wsl+ distro name. Antigravity
-IDE records the same two paths and omits settingType. It does not nest a
-wsl+ authority. VS Code records the host path, local Docker, and the
-devcontainer file, with no nested wsl+ authority. From WSL the host path is
-the Windows share from wslpath and the config scheme is vscode-fileHost. On
-Linux and macOS the config scheme is file. The workspace filename is only
-the path inside the container. The host path stays the repository directory,
-matching a folder reopen followed by opening that workspace file.
+The container must already be running. Run devcontainer up first. ./ide
+attaches to that container and does not run initializeCommand. Cursor
+reuses the container when its workspace and devcontainer.json labels match.
+Antigravity IDE attaches by container id. VS Code attaches by container name.
 
 The single .code-workspace file in the repository root is opened by default.
 If there is no workspace file, the container's /workspaces folder is opened.
@@ -152,9 +145,14 @@ json_escape() {
 		}'
 }
 
-# Windows file URI path for a drive path from wslpath -w: C:\foo\bar -> /C:/foo/bar.
-windows_file_uri_path() {
-	printf '%s' "$1" | sed 's|\\|/|g; s|^\([A-Za-z]:\)|/\1|'
+normalize_devcontainer_path() {
+	printf '%s' "$1" | tr '\\' '/'
+}
+
+devcontainer_paths_match() {
+	left=$(normalize_devcontainer_path "$1")
+	right=$(normalize_devcontainer_path "$2")
+	[ -n "$left" ] && [ "$left" = "$right" ]
 }
 
 case "${1:-}" in
@@ -289,96 +287,78 @@ code | code-insiders)
 	;;
 esac
 
-# Match Reopen in Container. A plain host-path authority is a different
-# workspace id, so agent history opened from the command palette stays hidden.
+# Attach to the container devcontainer up already started. A config URI makes
+# Antigravity IDE and VS Code run devcontainer up, and that always runs
+# initializeCommand. Cursor skips up only when these labels match.
 devcontainer_config_path="$workspace_directory/.devcontainer/devcontainer.json"
-if [ "$is_vscode" = true ]; then
-	# hostPath stays the repository directory. Opening the .code-workspace
-	# file after a folder reopen keeps that authority and only changes the
-	# container path, which remote_path handles below. A WSL UNC share keeps
-	# the Linux config path and vscode-fileHost. A drive path (for example
-	# /mnt/c) and native Linux/macOS use scheme file. There is no @wsl+
-	# suffix. Cursor reopen passes dockerContext undefined, so that key stays
-	# omitted on the cursor branch below.
-	vscode_host_target=$workspace_directory
-	config_file_path=$devcontainer_config_path
-	config_scheme=file
-	if [ -n "${WSL_DISTRO_NAME:-}" ]; then
-		vscode_host_path=$(wslpath -w "$vscode_host_target")
-		case "$vscode_host_path" in
-		\\* | //*)
-			config_scheme=vscode-fileHost
-			;;
-		*)
-			config_file_path=$(windows_file_uri_path "$(wslpath -w "$devcontainer_config_path")")
-			;;
-		esac
-	else
-		vscode_host_path=$vscode_host_target
+recorded_host_workspace=
+project_directory_compose="$workspace_directory/.devcontainer/docker_compose_configuration_customizations/host_filesystem_compatibility/compose.project-directory.yaml"
+if [ -f "$project_directory_compose" ]; then
+	recorded_host_workspace=$(sed -n 's/^[[:space:]]*HOST_WORKSPACE_DIR:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' "$project_directory_compose" | head -n 1)
+fi
+windows_workspace=
+if [ -n "${WSL_DISTRO_NAME:-}" ] && command -v wslpath >/dev/null 2>&1; then
+	windows_workspace=$(wslpath -w "$workspace_directory")
+fi
+if ! command -v docker >/dev/null 2>&1; then
+	printf 'Docker is required to attach ./ide to the running devcontainer.\n' >&2
+	exit 1
+fi
+devcontainer_container_id=
+devcontainer_container_name=
+devcontainer_label_folder=
+devcontainer_label_config=
+devcontainer_match_count=0
+container_ids=$(docker ps -q --filter label=devcontainer.local_folder) || {
+	printf 'Could not query Docker for the running devcontainer.\n' >&2
+	exit 1
+}
+for container_id in $container_ids; do
+	label_folder=$(docker inspect -f '{{index .Config.Labels "devcontainer.local_folder"}}' "$container_id" 2>/dev/null || true)
+	label_config=$(docker inspect -f '{{index .Config.Labels "devcontainer.config_file"}}' "$container_id" 2>/dev/null || true)
+	matched=false
+	for candidate in "$workspace_directory" "$recorded_host_workspace" "$windows_workspace"; do
+		[ -n "$candidate" ] || continue
+		if devcontainer_paths_match "$label_folder" "$candidate" \
+			|| devcontainer_paths_match "$label_config" "$candidate/.devcontainer/devcontainer.json"; then
+			matched=true
+		fi
+	done
+	if [ "$matched" = true ]; then
+		devcontainer_match_count=$((devcontainer_match_count + 1))
+		devcontainer_container_id=$(docker inspect -f '{{.Id}}' "$container_id")
+		devcontainer_container_name=$(docker inspect -f '{{.Name}}' "$container_id")
+		devcontainer_label_folder=$label_folder
+		devcontainer_label_config=$label_config
 	fi
-	vscode_local_docker=false
-	vscode_settings_json=
-	if [ -n "${DOCKER_CONTEXT:-}" ] && [ "$DOCKER_CONTEXT" != default ]; then
-		vscode_settings_json=$(printf '{"context":"%s"}' "$(json_escape "$DOCKER_CONTEXT")")
-	else
-		docker_host=${VSCODE_DOCKER_HOST:-${DOCKER_HOST-}}
-		settings_body=
-		if [ -n "$docker_host" ]; then
-			settings_body=$(printf '"host":"%s"' "$(json_escape "$docker_host")")
-			case "$docker_host" in
-			ssh://*) vscode_local_docker=true ;;
-			esac
-		fi
-		if [ -n "${DOCKER_CERT_PATH:-}" ]; then
-			settings_pair=$(printf '"certPath":"%s"' "$(json_escape "$DOCKER_CERT_PATH")")
-			if [ -n "$settings_body" ]; then
-				settings_body="$settings_body,$settings_pair"
-			else
-				settings_body=$settings_pair
-			fi
-		fi
-		if [ -n "${DOCKER_TLS_VERIFY:-}" ]; then
-			settings_pair=$(printf '"tlsVerify":"%s"' "$(json_escape "$DOCKER_TLS_VERIFY")")
-			if [ -n "$settings_body" ]; then
-				settings_body="$settings_body,$settings_pair"
-			else
-				settings_body=$settings_pair
-			fi
-		fi
-		if [ -n "$settings_body" ]; then
-			vscode_settings_json="{$settings_body}"
-		fi
-	fi
-	escaped_host_path=$(json_escape "$vscode_host_path")
-	escaped_config_file_path=$(json_escape "$config_file_path")
-	if [ -n "$vscode_settings_json" ]; then
-		authority_json=$(printf '{"hostPath":"%s","localDocker":%s,"settings":%s,"configFile":{"$mid":1,"path":"%s","scheme":"%s"}}' \
-			"$escaped_host_path" "$vscode_local_docker" "$vscode_settings_json" "$escaped_config_file_path" "$config_scheme")
-	else
-		authority_json=$(printf '{"hostPath":"%s","localDocker":false,"configFile":{"$mid":1,"path":"%s","scheme":"%s"}}' \
-			"$escaped_host_path" "$escaped_config_file_path" "$config_scheme")
-	fi
-elif [ "$is_antigravity_ide" = true ]; then
-	# Antigravity IDE's Reopen in Container stringifies workspacePath and
-	# devcontainerPath only. settingType stays off the authority.
-	escaped_workspace_directory=$(json_escape "$workspace_directory")
-	escaped_devcontainer_config_path=$(json_escape "$devcontainer_config_path")
-	authority_json=$(printf '{"workspacePath":"%s","devcontainerPath":"%s"}' \
-		"$escaped_workspace_directory" "$escaped_devcontainer_config_path")
+done
+if [ "$devcontainer_match_count" -gt 1 ]; then
+	printf 'More than one running devcontainer matches this repository.\n' >&2
+	exit 1
+fi
+if [ "$devcontainer_match_count" -eq 0 ]; then
+	printf 'No running devcontainer for this repository. Run devcontainer up before ./ide.\n' >&2
+	exit 1
+fi
+if [ "$is_antigravity_ide" = true ]; then
+	# Attaching by id does not call devcontainer up.
+	authority_json=$(printf '{"containerId":"%s"}' "$(json_escape "$devcontainer_container_id")")
+	remote_authority="dev-container+$(printf '%s' "$authority_json" | od -An -v -tx1 | tr -d ' \n')"
+elif [ "$is_vscode" = true ]; then
+	# Attach to Running Container. devcontainer up is not called.
+	authority_json=$(printf '{"containerName":"%s"}' "$(json_escape "$devcontainer_container_name")")
+	remote_authority="attached-container+$(printf '%s' "$authority_json" | od -An -v -tx1 | tr -d ' \n')"
 else
-	# Cursor stores the devcontainer config. Reopen passes dockerContext
-	# undefined, so JSON.stringify omits it. From WSL the authority is nested
-	# under the lowercase distro name used by webview resource URLs.
-	escaped_workspace_directory=$(json_escape "$workspace_directory")
-	escaped_devcontainer_config_path=$(json_escape "$devcontainer_config_path")
+	# Cursor skips devcontainer up when these labels already belong to a running container.
+	escaped_workspace_directory=$(json_escape "$devcontainer_label_folder")
+	escaped_devcontainer_config_path=$(json_escape "$devcontainer_label_config")
 	authority_json=$(printf '{"settingType":"config","workspacePath":"%s","devcontainerPath":"%s"}' \
 		"$escaped_workspace_directory" "$escaped_devcontainer_config_path")
-fi
-encoded_authority=$(printf '%s' "$authority_json" | od -An -v -tx1 | tr -d ' \n')
-remote_authority="dev-container+$encoded_authority"
-if [ "$is_vscode" != true ] && [ "$is_antigravity_ide" != true ] && [ -n "${WSL_DISTRO_NAME:-}" ]; then
-	wsl_distribution_name=$(printf '%s' "$WSL_DISTRO_NAME" | LC_ALL=C tr '[:upper:]' '[:lower:]')
-	remote_authority="$remote_authority@wsl+$wsl_distribution_name"
+	remote_authority="dev-container+$(printf '%s' "$authority_json" | od -An -v -tx1 | tr -d ' \n')"
+	if [ -n "${WSL_DISTRO_NAME:-}" ]; then
+		wsl_distribution_name=$(printf '%s' "$WSL_DISTRO_NAME" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+		remote_authority="$remote_authority@wsl+$wsl_distribution_name"
+	fi
 fi
 
 remote_path=/workspaces/

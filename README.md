@@ -113,7 +113,7 @@ To stop: `./not_devcontainer down` or otherwise perform a docker compose down eq
 
 - **GUI:** Open `http://localhost:6080/vnc.html` in your browser and press **Connect**.
 - **Terminal:** Run `devcontainer exec bash` or `./not_devcontainer exec devcontainer bash` to open a shell in the container.
-- **IDE remote connection:** Open the project folder and choosing **Reopen in Container**. Alternatively run `./ide code` or `./ide cursor` on the host to open the container's workspace directly. `./ide antigravity` starts the host Antigravity app and passes this repository directory. That app does not open the path as a workspace and does not attach the Dev Container. Choose the folder with New Project.
+- **IDE remote connection:** Open the project folder and choosing **Reopen in Container**. Alternatively run `./ide code`, `./ide cursor`, or `./ide antigravity-ide` on the host to open the container's workspace directly.
 
 <details>
 <summary>Shotrcut to open the remote workspace directly from the CLI </summary>
@@ -121,19 +121,15 @@ To stop: `./not_devcontainer down` or otherwise perform a docker compose down eq
 Run these commands from within the `super_projects` directory (use WSL on Windows):
 
 ```sh
-./ide cursor       # Cursor, inside the Dev Container
-./ide code         # VS Code, inside the Dev Container
-./ide antigravity  # host Antigravity, this repository directory
+./ide cursor          # Cursor, inside the Dev Container
+./ide code            # VS Code, inside the Dev Container
+./ide antigravity-ide # Antigravity IDE, inside the Dev Container
 ```
 
-`./ide code` and `./ide cursor` open your workspace directly inside the
-container. They open the `.code-workspace` file in this directory, or the
-`/workspaces/` folder if there isn't one. If there are several workspace files,
-choose one with `./ide code team.code-workspace`. `./ide antigravity` passes
-this repository directory to the host `antigravity` command. The app does not
-open that path as a workspace. From the Windows app, open the project with
-New Project and select this folder. `antigravity .` from this directory starts
-or focuses the same host app and leaves the current project selection as it is.
+`./ide code`, `./ide cursor`, and `./ide antigravity-ide` open your workspace
+directly inside the container. They open the `.code-workspace` file in this
+directory, or the `/workspaces/` folder if there isn't one. If there are
+several workspace files, choose one with `./ide code team.code-workspace`.
 
 Pass editor options after `--`, for example `./ide cursor -- --reuse-window`.
 See `./ide --help` for more options.

@@ -27,5 +27,19 @@ else
 	fi
 fi
 
+# Ensure XDG git config exists so `git config --global` writes into the
+# persisted git-config volume instead of an ephemeral ~/.gitconfig.
+if [ -d "$HOME/.config/git" ] && [ ! -e "$HOME/.config/git/config" ]; then
+	touch "$HOME/.config/git/config" 2>/dev/null || true
+fi
+
+git_user_name=$(git config --get user.name 2>/dev/null || true)
+git_user_email=$(git config --get user.email 2>/dev/null || true)
+if [ -z "$git_user_name" ] || [ -z "$git_user_email" ]; then
+	echo "Git identity: not set. Configure once (persisted in ~/.config/git/config):" >&2
+	echo '  git config --global user.name "Your Name"' >&2
+	echo '  git config --global user.email "you@example.com"' >&2
+fi
+
 # Authentication checks are explicit to keep startup noninteractive.
 echo "GitHub CLI: check authentication with gh auth status."

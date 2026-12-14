@@ -446,6 +446,8 @@ RUN groupadd --system developer && \
 # Pre-create directories that will be backed by named volumes so Docker
 # initialises those volumes with developer ownership rather than root
 # (Docker creates missing mount-point directories as root if they don't exist).
+# Pre-creating ~/.config/git/config makes `git config --global` write into the
+# persisted git-config volume instead of an ephemeral ~/.gitconfig.
 # ~/.ssh holds only known_hosts (host file bind); private keys are not mounted.
 RUN mkdir -p /home/developer/chrome-profile \
              /home/developer/.local/share/mise \
@@ -454,7 +456,8 @@ RUN mkdir -p /home/developer/chrome-profile \
              /home/developer/.config/git \
              /home/developer/.gemini \
              /home/developer/.ssh && \
-    touch /home/developer/.ssh/known_hosts && \
+    touch /home/developer/.config/git/config \
+          /home/developer/.ssh/known_hosts && \
     chmod 700 /home/developer/.ssh && \
     chown -R developer:developer /home/developer
 

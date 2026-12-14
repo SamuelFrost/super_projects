@@ -39,6 +39,8 @@ and may require separate logins.
 
 Opening a terminal and container startup diagnostics do not access GitHub credentials; use `gh auth status` explicitly to check them.
 
+`~/.config/git/config` is pre-created inside the `git-config` volume so `git config --global` writes there instead of an ephemeral `~/.gitconfig`. This keeps your Git `user.name` and `user.email` across container rebuilds even for editors like Antigravity IDE that do not copy host `~/.gitconfig` on attach.
+
 Gemini's GUI uses the shared Chrome profile rather than a separate native desktop store. Host IDE installations have their own profiles. The local `lllm` database and transcripts remain on the workspace bind mount under `.devcontainer/lllm/.adk/` and `.devcontainer/lllm/.local_only/`; Ollama models and metadata persist in the separate `local-llm` service’s volume across service recreation and image rebuilds. Changing `GEMMA_MODEL` retains previously downloaded models; use `ollama rm` in that service to remove models no longer needed.
 
 Changing `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `CURSOR_CONFIG_DIR`, `GEMINI_CLI_HOME`, or XDG paths requires corresponding storage changes. Environment-provided API keys must still be supplied after rebuilding. Apps can expire logins or prune old sessions according to their retention settings. Volumes persist on the selected Docker daemon; they do not automatically synchronize between machines.

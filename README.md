@@ -113,7 +113,7 @@ To stop: `./not_devcontainer down` or otherwise perform a docker compose down eq
 
 - **GUI:** Open `http://localhost:6080/vnc.html` in your browser and press **Connect**.
 - **Terminal:** Run `devcontainer exec bash` or `./not_devcontainer exec devcontainer bash` to open a shell in the container.
-- **SSH:** Run `ssh -p 2222 developer@127.0.0.1` from the host (or configure an SSH client / remote IDE against `127.0.0.1:2222`). The SSH server runs as the unprivileged `developer` user (no password login, no `sudo`), binds to host loopback (`127.0.0.1:2222`) by default, and uses your host SSH public keys (plus any extra public keys added to `.devcontainer/persist/ssh-server/authorized_keys`). Override the host port in `compose.miscellaneous.override.yaml` when running multiple clones.
+- **SSH:** Run `ssh -p 2222 developer@127.0.0.1` from the host (or point an SSH-based remote IDE at `127.0.0.1:2222`). Login is SSH key only (no password, no `sudo`): your host's SSH keys (`~/.ssh/*.pub`, Windows `%USERPROFILE%\.ssh\*.pub` on WSL, and `ssh-agent`) are authorized automatically; to connect from another machine, add its public key to `.devcontainer/persist/ssh-server/authorized_keys` inside the container. The published port is `127.0.0.1:2222:2222` (this machine only). Use `0.0.0.0:2222:2222` to publish SSH on the LAN. Copy `.devcontainer/docker_compose_configuration_customizations/ssh_server/compose.ssh-server.override.example.yaml` to `compose.ssh-server.override.yaml` to change startup mode or that port.
 - **IDE remote connection:** Open the project folder and choosing **Reopen in Container**. Alternatively run `./ide code` or `./ide cursor` on the host to open the container's workspace directly.
 
 <details>
@@ -228,11 +228,19 @@ During startup, `initializeCommand` (or `./not_devcontainer`) runs [`write-compo
 
 </details>
 
-#### SSH server authorized keys
+#### SSH server configuration and authorized keys
 
-To allow host SSH clients and SSH-based remote IDEs to connect to `developer@127.0.0.1:2222` without passwords or private keys in the container, `initializeCommand` runs [`write-host-ssh-authorized-keys`](.devcontainer/scripts/shell/write-host-ssh-authorized-keys). It collects public keys from `~/.ssh/*.pub`, Windows `%USERPROFILE%\.ssh\*.pub` (when running under WSL), and the host `ssh-agent` into the ignored `.devcontainer/.ssh-server-host-authorized-keys` staging file.
+The SSH server is configured in [`compose.ssh-server.yaml`](.devcontainer/docker_compose_configuration_customizations/ssh_server/compose.ssh-server.yaml) (override locally by copying [`compose.ssh-server.override.example.yaml`](.devcontainer/docker_compose_configuration_customizations/ssh_server/compose.ssh-server.override.example.yaml) to `compose.ssh-server.override.yaml`):
 
-Inside the container, `start-ssh` syncs those keys together with `/ssh-agent.sock` (`ssh-add -L`) into `~/.ssh-server/authorized_keys.host` (`0600`, owned by `developer`) on each start, while preserving any extra manual keys placed in `.devcontainer/persist/ssh-server/authorized_keys`. Server host keys persist across rebuilds in the `ssh-server-state` volume. Set `SUPER_PROJECTS_SSH_HOST_KEYS=disabled` to skip automatic host public key discovery and use only manual `authorized_keys`.
+- `SSH_SERVER_STARTUP`: `start-on-startup` (default) or `manual-startup` (leave `sshd` stopped on boot; run `start-ssh` / `stop-ssh` inside the container on demand).
+- Published port: `127.0.0.1:2222:2222` (this machine only). `0.0.0.0:2222:2222` also publishes SSH on the LAN. That is not an internet tunnel. A `ports: !override` later in the Compose chain replaces the whole port list, so include the SSH mapping there.
+
+**What a client needs to connect (SSH keys only — no passwords):**
+
+- **Same host machine:** Have an SSH keypair in `~/.ssh/` (Windows `C:\Users\<user>\.ssh\` on WSL) or loaded in `ssh-agent` (or pass `-i /path/to/key`). Its public key is authorized automatically on container start via [`write-host-ssh-authorized-keys`](.devcontainer/docker_compose_configuration_customizations/ssh_server/write-host-ssh-authorized-keys) and `start-ssh` (set `SUPER_PROJECTS_SSH_HOST_KEYS=disabled` to opt out).
+- **Another machine on the LAN:** Other machines are not authorized automatically. Paste the client's public key (`*.pub`) into `.devcontainer/persist/ssh-server/authorized_keys` inside the container (`~/.ssh-server/authorized_keys`, mode `600`).
+
+Server host keys persist across rebuilds in the `ssh-server-state` volume so host clients do not get changed-fingerprint warnings.
 
 #### Docker socket access and workspace directory mounting
 

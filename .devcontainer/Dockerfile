@@ -106,8 +106,7 @@ RUN mkdir -p /opt/chatgpt-download \
        curl -fsSL "https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_${TARGETARCH}.deb" -o /opt/chatgpt-download/chatgpt.deb; \
      fi
 
-# Google publishes Antigravity IDE as a tarball, not a Debian package. The
-# version includes the upstream build id from the stable download URL.
+# Antigravity IDE is published as a tarball; the version includes Google's build id.
 FROM installer-base AS antigravity-ide-download
 ARG TARGETARCH
 ARG ANTIGRAVITY_IDE_VERSION=2.10.0-5643617398816768
@@ -371,16 +370,18 @@ RUN if [ "$INSTALL_VSCODE" = "true" ]; then \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 
-# Antigravity IDE's archive includes a setuid chrome-sandbox. Preserve it.
-# The desktop entry calls the Electron binary directly. The PATH command sets
-# DONT_PROMPT_WSL_INSTALL because this image is often used on WSL, where the
-# upstream shell launcher would otherwise wait for a prompt.
+# Extract Antigravity IDE, allowing setuid only on chrome-sandbox.
+# The desktop entry runs the Electron binary directly; the PATH wrapper sets
+# DONT_PROMPT_WSL_INSTALL so it does not prompt on WSL.
 ARG INSTALL_ANTIGRAVITY=true
 RUN --mount=from=antigravity-ide-download,source=/opt/antigravity-download,target=/tmp/antigravity-download \
     if [ "$INSTALL_ANTIGRAVITY" = "true" ]; then \
       mkdir -p /opt/antigravity-ide \
-      && tar --extract --gzip --preserve-permissions --file /tmp/antigravity-download/antigravity-ide.tar.gz \
+      && tar --extract --gzip --no-same-owner --file /tmp/antigravity-download/antigravity-ide.tar.gz \
            --directory /opt/antigravity-ide --strip-components=1 \
+      && chmod -R u-s,g-s /opt/antigravity-ide \
+      && chown root:root /opt/antigravity-ide/chrome-sandbox \
+      && chmod 4755 /opt/antigravity-ide/chrome-sandbox \
       && install -d /usr/share/icons/hicolor/512x512/apps \
       && install -m 0644 /opt/antigravity-ide/resources/app/resources/linux/code.png \
            /usr/share/icons/hicolor/512x512/apps/antigravity-ide.png \
@@ -405,6 +406,7 @@ RUN --mount=from=antigravity-ide-download,source=/opt/antigravity-download,targe
            'StartupNotify=true' \
            'MimeType=x-scheme-handler/antigravity-ide;' \
          > /usr/share/applications/antigravity-ide-url-handler.desktop \
+      && update-desktop-database /usr/share/applications \
       && printf '%s\n' \
            '#!/bin/sh' \
            'export DONT_PROMPT_WSL_INSTALL=1' \

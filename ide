@@ -20,10 +20,8 @@ Examples:
   ./ide --print-uri antigravity-ide
 
 Supported editors:
-  cursor, code, code-insiders, and antigravity-ide. Each opens a Dev
-  Container URI with that editor's Reopen in Container authority.
-  Other editor names stop here so the window keeps that editor's
-  agent history.
+  cursor, code, code-insiders, and antigravity-ide.
+  Other editor names are rejected to avoid opening a mismatched remote window.
   For editors without remote support, such as Vim and Neovim, run them inside
   a running container using devcontainer exec or ./not_devcontainer:
     devcontainer exec vim
@@ -38,10 +36,8 @@ Editor arguments:
   ./ide --help shows this launcher's help. --print-uri accepts no flags after
   the optional editor and workspace names.
 
-The container must already be running. Run devcontainer up first. ./ide
-attaches to that container and does not run initializeCommand. Cursor
-reuses the container when its workspace and devcontainer.json labels match.
-Antigravity IDE attaches by container id. VS Code attaches by container name.
+Start the container with devcontainer up first. ./ide attaches to the
+running container without re-running initializeCommand.
 
 The single .code-workspace file in the repository root is opened by default.
 If there is no workspace file, the container's /workspaces folder is opened.
@@ -287,10 +283,22 @@ code | code-insiders)
 	;;
 esac
 
-# Attach to the container devcontainer up already started. A config URI makes
-# Antigravity IDE and VS Code run devcontainer up, and that always runs
-# initializeCommand. Cursor skips up only when these labels match.
-devcontainer_config_path="$workspace_directory/.devcontainer/devcontainer.json"
+# Find the running devcontainer for this repository so editors attach directly
+# without re-running devcontainer up / initializeCommand.
+run_docker() {
+	if [ "$is_vscode" = true ]; then
+		if [ -n "${DOCKER_CONTEXT:-}" ] && [ "$DOCKER_CONTEXT" != default ]; then
+			DOCKER_HOST='' docker "$@"
+			return
+		fi
+		if [ -n "${VSCODE_DOCKER_HOST:-}" ]; then
+			DOCKER_HOST=$VSCODE_DOCKER_HOST docker "$@"
+			return
+		fi
+	fi
+	docker "$@"
+}
+
 recorded_host_workspace=
 project_directory_compose="$workspace_directory/.devcontainer/docker_compose_configuration_customizations/host_filesystem_compatibility/compose.project-directory.yaml"
 if [ -f "$project_directory_compose" ]; then
@@ -309,13 +317,13 @@ devcontainer_container_name=
 devcontainer_label_folder=
 devcontainer_label_config=
 devcontainer_match_count=0
-container_ids=$(docker ps -q --filter label=devcontainer.local_folder) || {
+container_ids=$(run_docker ps -q --filter label=devcontainer.local_folder) || {
 	printf 'Could not query Docker for the running devcontainer.\n' >&2
 	exit 1
 }
 for container_id in $container_ids; do
-	label_folder=$(docker inspect -f '{{index .Config.Labels "devcontainer.local_folder"}}' "$container_id" 2>/dev/null || true)
-	label_config=$(docker inspect -f '{{index .Config.Labels "devcontainer.config_file"}}' "$container_id" 2>/dev/null || true)
+	label_folder=$(run_docker inspect -f '{{index .Config.Labels "devcontainer.local_folder"}}' "$container_id" 2>/dev/null || true)
+	label_config=$(run_docker inspect -f '{{index .Config.Labels "devcontainer.config_file"}}' "$container_id" 2>/dev/null || true)
 	matched=false
 	for candidate in "$workspace_directory" "$recorded_host_workspace" "$windows_workspace"; do
 		[ -n "$candidate" ] || continue
@@ -326,8 +334,8 @@ for container_id in $container_ids; do
 	done
 	if [ "$matched" = true ]; then
 		devcontainer_match_count=$((devcontainer_match_count + 1))
-		devcontainer_container_id=$(docker inspect -f '{{.Id}}' "$container_id")
-		devcontainer_container_name=$(docker inspect -f '{{.Name}}' "$container_id")
+		devcontainer_container_id=$(run_docker inspect -f '{{.Id}}' "$container_id")
+		devcontainer_container_name=$(run_docker inspect -f '{{.Name}}' "$container_id")
 		devcontainer_label_folder=$label_folder
 		devcontainer_label_config=$label_config
 	fi
@@ -341,17 +349,43 @@ if [ "$devcontainer_match_count" -eq 0 ]; then
 	exit 1
 fi
 if [ "$is_antigravity_ide" = true ]; then
-	# Attaching by id does not call devcontainer up.
+	# Attaching by container id skips devcontainer up.
 	authority_json=$(printf '{"containerId":"%s"}' "$(json_escape "$devcontainer_container_id")")
 	remote_authority="dev-container+$(printf '%s' "$authority_json" | od -An -v -tx1 | tr -d ' \n')"
 elif [ "$is_vscode" = true ]; then
-	# Attach to Running Container. devcontainer up is not called.
-	authority_json=$(printf '{"containerName":"%s"}' "$(json_escape "$devcontainer_container_name")")
+	# Attach to Running Container (skips devcontainer up) and preserve Docker endpoint settings.
+	vscode_settings_json=
+	if [ -n "${DOCKER_CONTEXT:-}" ] && [ "$DOCKER_CONTEXT" != default ]; then
+		vscode_settings_json=$(printf '{"context":"%s"}' "$(json_escape "$DOCKER_CONTEXT")")
+	else
+		docker_host=${VSCODE_DOCKER_HOST:-${DOCKER_HOST-}}
+		settings_body=
+		if [ -n "$docker_host" ]; then
+			settings_body=$(printf '"host":"%s"' "$(json_escape "$docker_host")")
+		fi
+		if [ -n "${DOCKER_CERT_PATH:-}" ]; then
+			settings_pair=$(printf '"certPath":"%s"' "$(json_escape "$DOCKER_CERT_PATH")")
+			settings_body="${settings_body:+$settings_body,}$settings_pair"
+		fi
+		if [ -n "${DOCKER_TLS_VERIFY:-}" ]; then
+			settings_pair=$(printf '"tlsVerify":"%s"' "$(json_escape "$DOCKER_TLS_VERIFY")")
+			settings_body="${settings_body:+$settings_body,}$settings_pair"
+		fi
+		if [ -n "$settings_body" ]; then
+			vscode_settings_json="{$settings_body}"
+		fi
+	fi
+	if [ -n "$vscode_settings_json" ]; then
+		authority_json=$(printf '{"containerName":"%s","settings":%s}' \
+			"$(json_escape "$devcontainer_container_name")" "$vscode_settings_json")
+	else
+		authority_json=$(printf '{"containerName":"%s"}' "$(json_escape "$devcontainer_container_name")")
+	fi
 	remote_authority="attached-container+$(printf '%s' "$authority_json" | od -An -v -tx1 | tr -d ' \n')"
 else
-	# Cursor skips devcontainer up when these labels already belong to a running container.
+	# Cursor skips devcontainer up when these labels match a running container.
 	escaped_workspace_directory=$(json_escape "$devcontainer_label_folder")
-	escaped_devcontainer_config_path=$(json_escape "$devcontainer_label_config")
+	escaped_devcontainer_config_path=$(json_escape "${devcontainer_label_config:-$devcontainer_label_folder/.devcontainer/devcontainer.json}")
 	authority_json=$(printf '{"settingType":"config","workspacePath":"%s","devcontainerPath":"%s"}' \
 		"$escaped_workspace_directory" "$escaped_devcontainer_config_path")
 	remote_authority="dev-container+$(printf '%s' "$authority_json" | od -An -v -tx1 | tr -d ' \n')"

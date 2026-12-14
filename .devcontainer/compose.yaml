@@ -131,7 +131,7 @@ services:
       - sh
       - -ec
       - |
-        mkdir -p /profiles/vscode/User /profiles/cursor/User "/profiles/antigravity-ide/User"
+        mkdir -p /profiles/vscode/User /profiles/cursor/User /profiles/antigravity-ide/User
         find /profiles ! -user "$$DEVELOPER_UID" -exec chown -h "$$DEVELOPER_UID" {} +
 
   # Mirrors published TCP ports of docker compose stacks in the workspace onto super_projects default network localhost (127.0.0.1 and ::1) so

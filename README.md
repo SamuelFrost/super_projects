@@ -113,6 +113,7 @@ To stop: `./not_devcontainer down` or otherwise perform a docker compose down eq
 
 - **GUI:** Open `http://localhost:6080/vnc.html` in your browser and press **Connect**.
 - **Terminal:** Run `devcontainer exec bash` or `./not_devcontainer exec devcontainer bash` to open a shell in the container.
+- **SSH:** Run `ssh -p 2222 developer@127.0.0.1` from the host (or point an SSH-based remote IDE at `127.0.0.1:2222`). Login is SSH key only (no password, no `sudo`): your host's SSH keys (`~/.ssh/*.pub`, Windows `%USERPROFILE%\.ssh\*.pub` on WSL, and `ssh-agent`) are authorized automatically; to connect from another machine, add its public key to `.devcontainer/persist/ssh-server/authorized_keys` inside the container. The published port is `127.0.0.1:2222:2222` (this machine only). Use `0.0.0.0:2222:2222` to publish SSH on the LAN. Copy `.devcontainer/docker_compose_configuration_customizations/ssh_server/compose.ssh-server.override.example.yaml` to `compose.ssh-server.override.yaml` to change startup mode or that port.
 - **IDE remote connection:** Open the project folder and choosing **Reopen in Container**. Alternatively run `./ide code` or `./ide cursor` on the host to open the container's workspace directly.
 
 <details>
@@ -143,7 +144,7 @@ running container using `devcontainer exec vim` or
 
 The devcontainer is an **Ubuntu 24.04** image with:
 
-- `git`, `gh` (GitHub CLI), `openssh-client`
+- `git`, `gh` (GitHub CLI), `openssh-client`, `openssh-server` (unprivileged SSH server for `developer` on `127.0.0.1:2222`)
 - Docker CLI + Compose (Docker outside of Docker via socket mount) + Devcontainer CLI
 - Node.js, npm, Python 3
 - [mise](https://mise.jdx.dev) — universal version manager for Ruby, Node, Python, Go, and more
@@ -226,6 +227,20 @@ During startup, `initializeCommand` (or `./not_devcontainer`) runs [`write-compo
 3. **Nested containers:** When running inside another devcontainer, it reads `HOST_HOME_DIR` from the parent container's config so the volume mount resolves to the true host filesystem path.
 
 </details>
+
+#### SSH server configuration and authorized keys
+
+The SSH server is configured in [`compose.ssh-server.yaml`](.devcontainer/docker_compose_configuration_customizations/ssh_server/compose.ssh-server.yaml) (override locally by copying [`compose.ssh-server.override.example.yaml`](.devcontainer/docker_compose_configuration_customizations/ssh_server/compose.ssh-server.override.example.yaml) to `compose.ssh-server.override.yaml`):
+
+- `SSH_SERVER_STARTUP`: `start-on-startup` (default) or `manual-startup` (leave `sshd` stopped on boot; run `start-ssh` / `stop-ssh` inside the container on demand).
+- Published port: `127.0.0.1:2222:2222` (this machine only). `0.0.0.0:2222:2222` also publishes SSH on the LAN. That is not an internet tunnel. A `ports: !override` later in the Compose chain replaces the whole port list, so include the SSH mapping there.
+
+**What a client needs to connect (SSH keys only — no passwords):**
+
+- **Same host machine:** Have an SSH keypair in `~/.ssh/` (Windows `C:\Users\<user>\.ssh\` on WSL) or loaded in `ssh-agent` (or pass `-i /path/to/key`). Its public key is authorized automatically on container start via [`write-host-ssh-authorized-keys`](.devcontainer/docker_compose_configuration_customizations/ssh_server/write-host-ssh-authorized-keys) and `start-ssh` (set `SUPER_PROJECTS_SSH_HOST_KEYS=disabled` to opt out).
+- **Another machine on the LAN:** Other machines are not authorized automatically. Paste the client's public key (`*.pub`) into `.devcontainer/persist/ssh-server/authorized_keys` inside the container (`~/.ssh-server/authorized_keys`, mode `600`).
+
+Server host keys persist across rebuilds in the `ssh-server-state` volume so host clients do not get changed-fingerprint warnings.
 
 #### Docker socket access and workspace directory mounting
 

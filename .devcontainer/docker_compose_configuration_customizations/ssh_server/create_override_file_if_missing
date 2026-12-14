@@ -1,0 +1,9 @@
+#!/bin/sh
+# Compose fails if compose.ssh-server.override.yaml is listed in devcontainer.json and is missing.
+set -eu
+
+cd "$(dirname "$0")"
+
+if [ ! -f "./compose.ssh-server.override.yaml" ]; then
+	touch "./compose.ssh-server.override.yaml"
+fi

@@ -1,0 +1,26 @@
+#!/bin/bash
+# Stop the managed unprivileged OpenSSH server if it is running.
+set -euo pipefail
+
+pid_file="/tmp/super-projects-sshd/sshd.pid"
+
+if [ -f "$pid_file" ]; then
+	existing_pid=$(tr -d '[:space:]' <"$pid_file" 2>/dev/null || true)
+	if [ -n "$existing_pid" ] && [[ "$existing_pid" =~ ^[0-9]+$ ]] && kill -0 "$existing_pid" 2>/dev/null; then
+		proc_comm=$(ps -p "$existing_pid" -o comm= 2>/dev/null | tr -d '[:space:]' || true)
+		if [ "$proc_comm" = "sshd" ]; then
+			kill "$existing_pid" 2>/dev/null || true
+			attempt=0
+			while [ "$attempt" -lt 20 ] && kill -0 "$existing_pid" 2>/dev/null; do
+				sleep 0.1
+				attempt=$((attempt + 1))
+			done
+			if kill -0 "$existing_pid" 2>/dev/null; then
+				kill -9 "$existing_pid" 2>/dev/null || true
+			fi
+		fi
+	fi
+	rm -f "$pid_file"
+fi
+
+echo "SSH server stopped"

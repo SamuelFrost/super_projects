@@ -82,6 +82,9 @@ services:
         report-desktop-launcher-errors
         start-vnc
         start-desktop-browser
+        if [ "$${SSH_SERVER_STARTUP:-start-on-startup}" = "start-on-startup" ]; then
+          start-ssh
+        fi
         cd /workspaces
         mise install
         exec tail -f /dev/null

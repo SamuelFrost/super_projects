@@ -1,0 +1,102 @@
+#!/bin/sh
+# Host-side initializeCommand hook. Collects SSH public keys from the host
+# (never private keys) into a gitignored staging file under .devcontainer/
+# so start-ssh inside the container can authorize developer logins.
+set -eu
+
+cd "$(dirname "$0")/../../.."
+
+output_file=.devcontainer/.ssh-server-host-authorized-keys
+temporary_output="${output_file}.tmp"
+collected_keys="${output_file}.raw.tmp"
+trap 'rm -f "$temporary_output" "$collected_keys"' EXIT HUP INT TERM
+
+: >"$collected_keys"
+
+append_public_keys_from_file() {
+	source_file=$1
+	[ -f "$source_file" ] && [ -r "$source_file" ] || return 0
+	tr -d '\r' <"$source_file" >>"$collected_keys" 2>/dev/null || true
+	printf '\n' >>"$collected_keys"
+}
+
+append_public_keys_from_directory() {
+	ssh_directory=$1
+	[ -d "$ssh_directory" ] || return 0
+	for public_key_file in "$ssh_directory"/*.pub; do
+		[ -f "$public_key_file" ] || continue
+		append_public_keys_from_file "$public_key_file"
+	done
+}
+
+append_public_keys_from_agent() {
+	agent_socket=$1
+	[ -n "$agent_socket" ] && [ -S "$agent_socket" ] || return 0
+	if command -v ssh-add >/dev/null 2>&1; then
+		SSH_AUTH_SOCK="$agent_socket" ssh-add -L 2>/dev/null | tr -d '\r' >>"$collected_keys" || true
+		printf '\n' >>"$collected_keys"
+	fi
+}
+
+if [ "${SUPER_PROJECTS_SSH_HOST_KEYS:-auto}" = disabled ]; then
+	: >"$temporary_output"
+	chmod 600 "$temporary_output"
+	mv "$temporary_output" "$output_file"
+	echo "SSH server: host public key discovery disabled" >&2
+	exit 0
+fi
+
+if [ -f /.dockerenv ]; then
+	# Inside an enclosing devcontainer, reuse any host public keys staged for
+	# the enclosing workspace and keys exposed by the forwarded agent.
+	append_public_keys_from_file ../.devcontainer/.ssh-server-host-authorized-keys
+	append_public_keys_from_agent "${SSH_AUTH_SOCK:-}"
+	append_public_keys_from_agent /ssh-agent.sock
+	append_public_keys_from_directory "${HOME:-}/.ssh"
+else
+	append_public_keys_from_directory "${HOME:-}/.ssh"
+	append_public_keys_from_agent "${SSH_AUTH_SOCK:-}"
+
+	host_platform=$(uname -s)
+	case "$host_platform" in
+	Darwin)
+		if command -v launchctl >/dev/null 2>&1; then
+			macos_agent_socket=$(launchctl getenv SSH_AUTH_SOCK 2>/dev/null) || macos_agent_socket=
+			append_public_keys_from_agent "$macos_agent_socket"
+		fi
+		;;
+	Linux)
+		case "$(uname -r)" in
+		*microsoft* | *Microsoft* | *WSL*)
+			# Windows SSH clients (for example Windows OpenSSH or Antigravity) use
+			# %USERPROFILE%\.ssh rather than the WSL home directory.
+			if command -v powershell.exe >/dev/null 2>&1 && command -v wslpath >/dev/null 2>&1; then
+				windows_user_profile=$(powershell.exe -NoProfile -NonInteractive -Command '[Environment]::GetFolderPath("UserProfile")' 2>/dev/null | tr -d '\r\n') || windows_user_profile=
+				if [ -n "$windows_user_profile" ]; then
+					windows_user_profile_posix=$(wslpath -u "$windows_user_profile" 2>/dev/null) || windows_user_profile_posix=
+					if [ -n "$windows_user_profile_posix" ]; then
+						append_public_keys_from_directory "$windows_user_profile_posix/.ssh"
+					fi
+				fi
+			fi
+			;;
+		esac
+		;;
+	esac
+fi
+
+# Keep only standard OpenSSH public key lines and deduplicate by key type + blob.
+awk '
+/^(ssh-|ecdsa-sha2-|sk-ssh-|sk-ecdsa-)[A-Za-z0-9@._-]+[[:space:]]+[A-Za-z0-9+\/=]+([[:space:]].*)?$/ {
+	key_id = $1 " " $2
+	if (!seen[key_id]++) {
+		print $0
+	}
+}
+' "$collected_keys" >"$temporary_output"
+
+chmod 600 "$temporary_output"
+mv "$temporary_output" "$output_file"
+
+key_count=$(wc -l <"$output_file" | tr -d ' ')
+echo "SSH server: staged ${key_count} host public key(s)" >&2

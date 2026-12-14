@@ -1,0 +1,20 @@
+# Copy this file to compose.ssh-server.override.yaml:
+#   cp .devcontainer/docker_compose_configuration_customizations/ssh_server/compose.ssh-server.override.example.yaml .devcontainer/docker_compose_configuration_customizations/ssh_server/compose.ssh-server.override.yaml
+#
+# Listed after compose.ssh-server.yaml. Do not commit the copy.
+# Recreate the container (`devcontainer up` or `./not_devcontainer up -d`) after editing.
+#
+# SSH_SERVER_STARTUP: start-on-startup, or manual-startup (`start-ssh` / `stop-ssh` on demand).
+#
+# The published port is the ports entry in compose.ssh-server.yaml:
+#   "127.0.0.1:2222:2222" — this machine only.
+#   "0.0.0.0:2222:2222" — also reachable on the LAN (not an internet tunnel).
+# ports: !override replaces every published port, including noVNC, so list the ones you still want.
+
+services:
+  devcontainer:
+    environment:
+      SSH_SERVER_STARTUP: start-on-startup
+    # ports: !override
+    #   - "127.0.0.1:6080:6080" # noVNC — this machine only
+    #   - "0.0.0.0:2222:2222"   # SSH — LAN

@@ -12,10 +12,24 @@ services:
     #     INSTALL_CHATGPT: "true"
     #     INSTALL_CLAUDE_DESKTOP: "true"
     #     INSTALL_GEMINI_CLI: "false"
+    # ports: !override replaces the whole published port list.
+    # Prefix a host port with 127.0.0.1: to keep it on this machine.
+    # Omitting 127.0.0.1: binds 0.0.0.0 and publishes that port on the LAN.
+    # "0.0.0.0:2222:2222" makes SSH reachable on the LAN. It is not an internet tunnel.
+    #
+    # Example 1 (this machine only — recommended):
     ports: !override
-      - "6080-6099:6080" # noVNC  — browser GUI for VNC
-      - "5900-5919:5900" # VNC raw port (optional, for native VNC clients)
-      - "9223-9242:9223"  # Chrome remote debugging — (optional for host-side npx chrome-devtools-mcp to connect)
+      - "127.0.0.1:6080-6099:6080" # noVNC  — browser GUI for VNC
+      - "127.0.0.1:2222:2222" # SSH — this machine only
+      - "127.0.0.1:5900-5919:5900" # VNC raw port (optional, for native VNC clients)
+      - "127.0.0.1:9223-9242:9223" # Chrome remote debugging — (optional for host-side npx chrome-devtools-mcp to connect)
+    #
+    # Example 2 (LAN — omitting 127.0.0.1: binds 0.0.0.0):
+    # ports: !override
+    #   - "6080-6099:6080" # noVNC  — browser GUI for VNC
+    #   - "2222:2222" # SSH — LAN
+    #   - "5900-5919:5900" # VNC raw port (optional, for native VNC clients)
+    #   - "9223-9242:9223" # Chrome remote debugging — (optional for host-side npx chrome-devtools-mcp to connect)
     shm_size: '4gb'
     # GPU: uncomment the block for this machine. Leave all of them commented on a Mac.
     # Docker Desktop's Linux VM does not receive the Apple GPU.
@@ -48,6 +62,7 @@ services:
     #     ensure-auth
     #     print-cursor-worker-hint
     #     start-vnc
+    #     if [ "$${SSH_SERVER_STARTUP:-start-on-startup}" = "start-on-startup" ]; then start-ssh; fi
     #     cd /super_projects_development
     #     mise install
     #     exec tail -f /dev/null
@@ -57,6 +72,7 @@ services:
     #   - git-config:/super_projects_development/.devcontainer/persist/git
     #   - chrome-devtools-mcp-profile:/super_projects_development/.devcontainer/persist/chrome
     #   - mise-data:/super_projects_development/.devcontainer/persist/mise
+    #   - ssh-server-state:/super_projects_development/.devcontainer/persist/ssh-server
     #   - codex-state:/super_projects_development/.devcontainer/persist/codex
     #   - chatgpt-state:/super_projects_development/.devcontainer/persist/chatgpt
     #   - claude-code-state:/super_projects_development/.devcontainer/persist/claude-code

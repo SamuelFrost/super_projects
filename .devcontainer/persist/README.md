@@ -22,6 +22,7 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `d
 | `gh/` | `<name>_gh-data` | `~/.config/gh` | GitHub CLI authentication |
 | `git/` | `<name>_git-config` | `~/.config/git` | Git configuration |
 | `mise/` | `<name>_mise-data` | `~/.local/share/mise` | Runtime/tool installations and caches |
+| `ssh-server/` | `<name>_ssh-server-state` | `~/.ssh-server` | Unprivileged SSH server host keys and optional manual `authorized_keys` |
 | No devcontainer shortcut | `<name>_local-llm` | `/root/.ollama` in `local-llm` | Ollama downloaded models and model metadata |
 
 ## Application storage
@@ -173,3 +174,5 @@ Private keys are **not** mounted. Compose forwards a host `ssh-agent` socket to 
 `initializeCommand` runs `.devcontainer/scripts/shell/initializeCommand.sh` (which calls `write-compose-ssh-agent-socket`, `write-compose-user-ids`, `write-compose-project-directory`, and `write-compose-ssh-known-hosts`) to write those Compose files. The name comes from `compose.naming.yaml`, replaced by `compose.naming.override.yaml` when that file exists. Key unlock may prompt once (TTY, Keychain, or askpass). Prefer macOS `UseKeychain yes`, 1Password’s SSH agent, or `gh auth login` (HTTPS) to avoid repeated prompts. To run Compose directly, use `./not_devcontainer <command>` (for example `./not_devcontainer down`).
 
 `known_hosts` is bind-mounted read-only from the host.
+
+Inbound SSH logins use the unprivileged `sshd` server (`start-ssh` / `stop-ssh`) as `developer` on container port `2222`. `compose.ssh-server.yaml` publishes `127.0.0.1:2222:2222` (this machine only); `0.0.0.0:2222:2222` also publishes it on the LAN. Login is SSH key only (no passwords): host public keys (`~/.ssh/*.pub`, Windows `%USERPROFILE%\.ssh\*.pub` on WSL, and `ssh-agent`) are synced into `~/.ssh-server/authorized_keys.host` automatically on startup; to allow another machine, add its public key (`*.pub`) to `~/.ssh-server/authorized_keys` (`.devcontainer/persist/ssh-server/authorized_keys`, mode `600`). Server host keys persist across rebuilds in the `ssh-server-state` volume.

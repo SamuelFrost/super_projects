@@ -1,5 +1,5 @@
 #!/bin/bash
-# Restart the unprivileged OpenSSH server for the developer user.
+# Start or restart the unprivileged OpenSSH server for the developer user.
 # Safe to call repeatedly — stops any prior managed sshd instance first.
 set -euo pipefail
 
@@ -18,28 +18,7 @@ log_file="${runtime_dir}/sshd.log"
 mkdir -p "$state_dir" "$runtime_dir"
 chmod 700 "$state_dir" "$runtime_dir"
 
-stop_existing_sshd() {
-	if [ -f "$pid_file" ]; then
-		local existing_pid
-		existing_pid=$(tr -d '[:space:]' <"$pid_file" 2>/dev/null || true)
-		if [ -n "$existing_pid" ] && [[ "$existing_pid" =~ ^[0-9]+$ ]] && kill -0 "$existing_pid" 2>/dev/null; then
-			local proc_comm
-			proc_comm=$(ps -p "$existing_pid" -o comm= 2>/dev/null | tr -d '[:space:]' || true)
-			if [ "$proc_comm" = "sshd" ]; then
-				kill "$existing_pid" 2>/dev/null || true
-				local attempt=0
-				while [ "$attempt" -lt 20 ] && kill -0 "$existing_pid" 2>/dev/null; do
-					sleep 0.1
-					attempt=$((attempt + 1))
-				done
-				if kill -0 "$existing_pid" 2>/dev/null; then
-					kill -9 "$existing_pid" 2>/dev/null || true
-				fi
-			fi
-		fi
-		rm -f "$pid_file"
-	fi
-}
+stop-ssh >/dev/null
 
 ensure_host_key() {
 	if [ ! -f "$host_key" ]; then
@@ -192,7 +171,6 @@ count_authorized_keys() {
 	' "$manual_authorized_keys" "$host_authorized_keys"
 }
 
-stop_existing_sshd
 ensure_host_key
 ensure_manual_authorized_keys
 sync_host_authorized_keys
@@ -202,4 +180,4 @@ write_sshd_config
 /usr/sbin/sshd -f "$config_file" -E "$log_file"
 
 key_count=$(count_authorized_keys)
-echo "SSH server ready on container port ${ssh_port} (default host: 127.0.0.1:2222, user: developer, ${key_count} authorized key(s))"
+echo "SSH server ready on container port ${ssh_port} (user: developer, ${key_count} authorized key(s))"

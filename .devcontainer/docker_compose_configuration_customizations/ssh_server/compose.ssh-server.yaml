@@ -1,0 +1,41 @@
+# Unprivileged OpenSSH server inside the devcontainer (developer user, container port 2222).
+#
+# Copy compose.ssh-server.override.example.yaml to compose.ssh-server.override.yaml
+# for local changes. Recreate the container after editing (`devcontainer up` or
+# `./not_devcontainer up -d`).
+#
+# Startup (SSH_SERVER_STARTUP):
+#   start-on-startup (default) — start sshd when the container boots.
+#   manual-startup — leave sshd stopped. Run `start-ssh` or `stop-ssh` inside the container.
+#
+# Published port:
+#   "127.0.0.1:2222:2222" is this machine only (127.0.0.1 / localhost).
+#   "0.0.0.0:2222:2222" is also reachable from other machines on the LAN.
+#   That is not an internet tunnel. `developer` has the Docker socket, so publish
+#   0.0.0.0 only on a trusted network.
+#   A later `ports: !override` replaces this list. Include the SSH mapping there
+#   if you replace the published ports (see compose.miscellaneous.override.example.yaml).
+#   Container port 2222 is reachable from other containers on shared Docker networks
+#   while sshd is running.
+#
+# Authentication is SSH keys only (no password):
+#   This machine: ~/.ssh/*.pub (Windows %USERPROFILE%\.ssh\*.pub on WSL) and ssh-agent
+#   are authorized automatically.
+#   Another machine: add its public key (*.pub) to
+#   .devcontainer/persist/ssh-server/authorized_keys inside the container (mode 600).
+
+services:
+  devcontainer:
+    environment:
+      SSH_SERVER_STARTUP: start-on-startup
+    ports:
+      - "127.0.0.1:2222:2222" # SSH — this machine only. Use "0.0.0.0:2222:2222" for the LAN.
+    volumes:
+      # SSH server state: persists host keys and optional manual authorized_keys across rebuilds.
+      - ssh-server-state:/home/developer/.ssh-server
+      - ssh-server-state:/workspaces/.devcontainer/persist/ssh-server
+
+volumes:
+  # Unprivileged SSH server host keys and optional manual authorized_keys (~/.ssh-server).
+  # Lost only on `docker volume rm ${SUPER_PROJECTS_NAME:-super_projects}_ssh-server-state`.
+  ssh-server-state: {}

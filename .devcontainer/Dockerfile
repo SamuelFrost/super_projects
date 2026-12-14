@@ -568,6 +568,7 @@ USER developer:developer
 # ------------------------------------------------------------------------------
 COPY --chmod=0755 .devcontainer/scripts/dockerfile/start-vnc \
     .devcontainer/scripts/dockerfile/start-ssh \
+    .devcontainer/scripts/dockerfile/stop-ssh \
     .devcontainer/scripts/dockerfile/report-desktop-launcher-errors \
     .devcontainer/scripts/dockerfile/start-desktop-browser /usr/local/bin/
 
@@ -575,4 +576,4 @@ COPY --chmod=0755 .devcontainer/scripts/dockerfile/start-vnc \
 # dumb-init is PID 1: properly forwards signals and reaps zombie child processes.
 # compose's `command: tail -f /dev/null` becomes `dumb-init -- tail -f /dev/null`.
 ENTRYPOINT ["/usr/bin/dumb-init", "--"]
-CMD ["bash", "-c", "report-desktop-launcher-errors; start-vnc; start-desktop-browser; start-ssh; exec tail -f /dev/null"]
+CMD ["bash", "-c", "report-desktop-launcher-errors; start-vnc; start-desktop-browser; if [ \"${SSH_SERVER_STARTUP:-start-on-startup}\" = start-on-startup ]; then start-ssh; fi; exec tail -f /dev/null"]

@@ -8,13 +8,14 @@ cd "$(dirname "$0")/../../.."
 sh .devcontainer/docker_compose_configuration_customizations/naming/create_override_file_if_missing
 sh .devcontainer/docker_compose_configuration_customizations/miscellaneous_overrides/create_override_file_if_missing
 sh .devcontainer/docker_compose_configuration_customizations/lllm/create_override_file_if_missing
+sh .devcontainer/docker_compose_configuration_customizations/ssh_server/create_override_file_if_missing
 sh .devcontainer/docker_compose_configuration_customizations/ssh_agent_socket/write-compose-ssh-agent-socket
 sh .devcontainer/docker_compose_configuration_customizations/architecture/write-compose-architecture
 sh .devcontainer/docker_compose_configuration_customizations/host_filesystem_compatibility/write-compose-user-ids
 sh .devcontainer/docker_compose_configuration_customizations/host_filesystem_compatibility/write-compose-project-directory
 sh .devcontainer/docker_compose_configuration_customizations/host_ide_settings/write-compose-host-ide-settings
 sh .devcontainer/docker_compose_configuration_customizations/ssh_known_hosts/write-compose-ssh-known-hosts
-sh .devcontainer/scripts/shell/write-host-ssh-authorized-keys
+sh .devcontainer/docker_compose_configuration_customizations/ssh_server/write-host-ssh-authorized-keys
 mkdir -p \
 	.devcontainer/persist/ssh-server \
 	.devcontainer/persist/codex \

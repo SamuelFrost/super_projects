@@ -106,7 +106,7 @@ services:
     # Chrome's sandbox creates user, PID, and network namespaces. Docker's
     # built-in seccomp profile blocks those unless the container has CAP_SYS_ADMIN.
     # Base profile: moby/profiles seccomp/default.json @ 6fe7deb1b9fb7c0397a4593480d7d22b9ee8caef (2026-09-17), 
-    # plus Chrome, Cursor, and VS Code terminal sandbox namespace/filesystem rules.
+    # plus Chrome, Cursor, VS Code, and Antigravity terminal sandbox namespace/filesystem rules.
     # See seccomp/README.md for scope and verification.
     security_opt:
       - seccomp=seccomp/desktop-sandboxes.json

@@ -1,5 +1,6 @@
 {
   "name": "figma-mcp",
   "displayName": "Figma MCP",
-  "description": "Connect to Figma's remote Streamable HTTP MCP server."
+  "description": "Connect to Figma's remote Streamable HTTP MCP server.",
+  "disabled": true
 }

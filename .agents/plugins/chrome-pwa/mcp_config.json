@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "insecure": {
+    "cdp": {
       "command": "/workspaces/.devcontainer/scripts/shell/chrome-devtools-mcp",
-      "args": ["development"]
+      "args": ["pwa"]
     }
   }
 }

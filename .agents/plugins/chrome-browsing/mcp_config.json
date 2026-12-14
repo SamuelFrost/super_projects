@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "chrome": {
+    "cdp": {
       "command": "/workspaces/.devcontainer/scripts/shell/chrome-devtools-mcp",
-      "args": ["pwa"]
+      "args": ["browsing"]
     }
   }
 }

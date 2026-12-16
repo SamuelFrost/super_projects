@@ -5,14 +5,14 @@
 
 # Off unless this Chrome is being used to test the app. Leaving it enabled
 # attaches the insecure tool set to the same browser used for ordinary sites.
-[mcp_servers."chrome-devtools-development(insecure)"]
+[mcp_servers.chrome-devtools-dev]
 command = ".devcontainer/scripts/shell/chrome-devtools-mcp"
 args = ["development"]
 enabled = false
 startup_timeout_sec = 60
 tool_timeout_sec = 120
 
-[mcp_servers.chrome-devtools-webBrowsing]
+[mcp_servers.chrome-devtools-web]
 command = ".devcontainer/scripts/shell/chrome-devtools-mcp"
 args = ["browsing"]
 enabled = true

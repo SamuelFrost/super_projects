@@ -18,24 +18,19 @@
     "docker_compose_configuration_customizations/miscellaneous_overrides/compose.miscellaneous.override.yaml"
   ],
   "service": "devcontainer",
-
   // devcontainer.json customization for workspaceFolder is pending for devcontainer extends feature (see status: https://github.com/devcontainers/spec/issues/22)
   "workspaceFolder": "/workspaces/",
   "shutdownAction": "none",
-
   // "remoteUser": "developer",
   // initializeCommand supplies the host UID to the image build.
   "updateRemoteUserUID": false,
-
-  // initializeCommand.sh (host): ssh-agent + key unlock, generated Compose files, persist dirs.
-  "initializeCommand": "sh .devcontainer/scripts/shell/initializeCommand.sh",
-
+  // Host setup: ssh-agent, generated Compose files, and persist dirs.
+  // Falls back to initializeCommand.cmd when Windows runs this via cmd.exe to support WSL.
+  "initializeCommand": "sh .devcontainer/scripts/shell/initializeCommand.sh || call \"${localWorkspaceFolder}/.devcontainer/scripts/shell/initializeCommand.cmd\"",
   "postStartCommand": "ensure-auth && print-cursor-worker-hint",
-
   "otherPortsAttributes": {
     "onAutoForward": "ignore"
   },
-
   // Features are largely handled by the Dockerfile directly for finer control,
   // but the equivalent devcontainer features are listed here for reference.
   "features": {
@@ -45,12 +40,12 @@
     //   "dockerDashComposeVersion": "v2"
     // }
   },
-
   "customizations": {
     "vscode": {
       "extensions": [
         "GitHub.copilot-chat",
         "openai.chatgpt",
+        "google.google-antigravity",
         "Shopify.ruby-lsp",
         "streetsidesoftware.code-spell-checker",
         "eamodio.gitlens",

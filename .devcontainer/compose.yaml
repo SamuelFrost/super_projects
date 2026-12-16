@@ -6,6 +6,7 @@ services:
       args:
         INSTALL_CURSOR: ${INSTALL_CURSOR:-true}
         INSTALL_VSCODE: ${INSTALL_VSCODE:-true}
+        INSTALL_ANTIGRAVITY: ${INSTALL_ANTIGRAVITY:-true}
         INSTALL_CHATGPT: ${INSTALL_CHATGPT:-false}
         INSTALL_CLAUDE_DESKTOP: ${INSTALL_CLAUDE_DESKTOP:-false}
         INSTALL_GEMINI_CLI: ${INSTALL_GEMINI_CLI:-true}
@@ -51,6 +52,14 @@ services:
       - vscode-extensions-state:/workspaces/.devcontainer/persist/vscode-extensions
       - vscode-server-state:/home/developer/.vscode-server
       - vscode-server-state:/workspaces/.devcontainer/persist/vscode-server
+      - antigravity-ide-state:/home/developer/.antigravity-ide
+      - antigravity-ide-state:/workspaces/.devcontainer/persist/antigravity-ide
+      # Profile holds chat history. The server directory is the extension store
+      # shared with a host Antigravity IDE connected to this container.
+      - "antigravity-ide-profile-state:/home/developer/.config/Antigravity IDE"
+      - antigravity-ide-profile-state:/workspaces/.devcontainer/persist/antigravity-ide-profile
+      - antigravity-ide-server-state:/home/developer/.antigravity-ide-server
+      - antigravity-ide-server-state:/workspaces/.devcontainer/persist/antigravity-ide-server
       # Gemini CLI sessions/config
       - gemini-data:/home/developer/.gemini
       - gemini-data:/workspaces/.devcontainer/persist/gemini
@@ -97,7 +106,7 @@ services:
     # Chrome's sandbox creates user, PID, and network namespaces. Docker's
     # built-in seccomp profile blocks those unless the container has CAP_SYS_ADMIN.
     # Base profile: moby/profiles seccomp/default.json @ 6fe7deb1b9fb7c0397a4593480d7d22b9ee8caef (2026-09-17), 
-    # plus Chrome, Cursor, and VS Code terminal sandbox namespace/filesystem rules.
+    # plus Chrome, Cursor, VS Code, and Antigravity terminal sandbox namespace/filesystem rules.
     # See seccomp/README.md for scope and verification.
     security_opt:
       - seccomp=seccomp/desktop-sandboxes.json
@@ -117,11 +126,12 @@ services:
     volumes:
       - vscode-profile-state:/profiles/vscode
       - cursor-desktop-state:/profiles/cursor
+      - antigravity-ide-profile-state:/profiles/antigravity-ide
     command:
       - sh
       - -ec
       - |
-        mkdir -p /profiles/vscode/User /profiles/cursor/User
+        mkdir -p /profiles/vscode/User /profiles/cursor/User /profiles/antigravity-ide/User
         find /profiles ! -user "$$DEVELOPER_UID" -exec chown -h "$$DEVELOPER_UID" {} +
 
   # Mirrors published TCP ports of docker compose stacks in the workspace onto super_projects default network localhost (127.0.0.1 and ::1) so
@@ -166,3 +176,6 @@ volumes:
   vscode-profile-state: {}
   vscode-extensions-state: {}
   vscode-server-state: {}
+  antigravity-ide-state: {}
+  antigravity-ide-profile-state: {}
+  antigravity-ide-server-state: {}

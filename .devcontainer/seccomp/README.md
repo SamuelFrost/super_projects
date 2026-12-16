@@ -1,7 +1,8 @@
 # Desktop application sandboxes
 
 `desktop-sandboxes.json` is a vendored copy of Docker's default seccomp profile
-with eight additional syscall rules for Chrome, Cursor, and VS Code terminal sandboxes.
+with nine additional syscall rules for Chrome, Cursor, VS Code, and Antigravity
+terminal sandboxes.
 Compose applies it to the devcontainer through
 `seccomp=seccomp/desktop-sandboxes.json`, which makes the Compose client read and
 inline the profile.
@@ -21,7 +22,7 @@ requirements and the architecture-specific argument positions used below.
 
 ## Added rules and their goals
 
-All eight rules use `SCMP_ACT_ALLOW` and exclude containers that already hold
+All nine rules use `SCMP_ACT_ALLOW` and exclude containers that already hold
 `CAP_SYS_ADMIN`; those containers retain Docker's broader upstream rules.
 The `comment` fields explain the application-specific intent. Application names
 identify why each exception exists; the rules apply to all processes in the container.
@@ -36,14 +37,16 @@ identify why each exception exists; the rules apply to all processes in the cont
 | VS Code `clone` | Argument index `0`, mask `301989888` (`0x12000000`), expected value `268435456` (`CLONE_NEWUSER`), `SCMP_CMP_MASKED_EQ`; excludes s390/s390x | Let Bubblewrap create its mount, UTS, IPC, PID, and network namespaces alongside a new user namespace; reject cgroup creation. |
 | VS Code `clone` on s390/s390x | Same mask and comparison, argument index `1`; `includes.arches` selects s390/s390x | Apply the same allowance with the architecture's syscall argument order. |
 | VS Code `pivot_root`, `umount2` | No argument filter; Linux capability checks still apply | Switch to the sandbox filesystem root and detach setup mounts inside the isolated namespace. |
+| Antigravity `sethostname`, `mount_setattr` | No argument filter; Linux capability checks still apply | Set the isolated hostname and apply recursive read-only mount attributes inside the new user/UTS/mount namespace. |
 
 The container keeps its default capabilities: neither `CAP_SYS_ADMIN` nor
-privileged mode is required. Linux denies mounts in the container's user
-namespace without the corresponding capability. The sandbox obtains capabilities
-inside its own new user namespace. Seccomp cannot inspect the caller's current
-namespace, so allowing `mount`, `pivot_root`, and `umount2` increases the available syscall surface without
-granting container-wide mount capabilities. No host sysctl or AppArmor policy
-changes are configured; additional host restrictions may need separate analysis.
+privileged mode is required. Linux denies mounts and hostname changes in the
+container's namespaces without `CAP_SYS_ADMIN`. Each sandbox gets capabilities
+only inside its own new user namespace. Seccomp cannot inspect the caller's
+current namespace, so allowing `mount`, `mount_setattr`, `pivot_root`, `umount2`,
+and `sethostname` widens the available syscall surface without granting
+container-wide privileges. No host sysctl or AppArmor policy changes are
+configured; additional host restrictions may need separate analysis.
 
 ## Applying changes
 

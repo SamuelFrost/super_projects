@@ -39,6 +39,14 @@ if package_installed claude-desktop; then
 	done
 fi
 
+if [ -x /opt/antigravity-ide/antigravity-ide ]; then
+	antigravity_desktop_command_pattern='^Exec=/opt/antigravity-ide/antigravity-ide --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 --extensions-dir /home/developer/.antigravity-ide-server/extensions '
+	for launcher_directory in /usr/share/applications "$HOME/Desktop"; do
+		check_desktop_launcher "$launcher_directory/antigravity-ide.desktop" "$antigravity_desktop_command_pattern" '^Exec=/opt/antigravity-ide/antigravity-ide .* --new-window /workspaces %F$'
+	done
+	check_desktop_launcher /usr/share/applications/antigravity-ide-url-handler.desktop "$antigravity_desktop_command_pattern"
+fi
+
 if package_installed code; then
 	vscode_launcher_found=false
 	while IFS= read -r desktop_entry; do

@@ -26,6 +26,9 @@ mkdir -p \
 	.devcontainer/persist/vscode-profile \
 	.devcontainer/persist/vscode-extensions \
 	.devcontainer/persist/vscode-server \
+	.devcontainer/persist/antigravity-ide \
+	.devcontainer/persist/antigravity-ide-profile \
+	.devcontainer/persist/antigravity-ide-server \
 	.devcontainer/persist/gemini \
 	.devcontainer/persist/gh \
 	.devcontainer/persist/git \

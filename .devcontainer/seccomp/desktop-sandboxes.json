@@ -1386,6 +1386,19 @@
 					"CAP_SYS_ADMIN"
 				]
 			}
+		},
+		{
+			"names": [
+				"sethostname",
+				"mount_setattr"
+			],
+			"action": "SCMP_ACT_ALLOW",
+			"comment": "Antigravity terminal sandbox: set the isolated hostname and apply recursive read-only mount attributes inside a new user/UTS/mount namespace. Linux capability checks still apply in the caller namespace.",
+			"excludes": {
+				"caps": [
+					"CAP_SYS_ADMIN"
+				]
+			}
 		}
 	]
 }

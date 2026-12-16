@@ -113,21 +113,23 @@ To stop: `./not_devcontainer down` or otherwise perform a docker compose down eq
 
 - **GUI:** Open `http://localhost:6080/vnc.html` in your browser and press **Connect**.
 - **Terminal:** Run `devcontainer exec bash` or `./not_devcontainer exec devcontainer bash` to open a shell in the container.
-- **IDE remote connection:** Open the project folder and choosing **Reopen in Container**. Alternatively run `./ide code` or `./ide cursor` on the host to open the container's workspace directly.
+- **IDE remote connection:** Open the project folder and choosing **Reopen in Container**. Alternatively run `./ide code`, `./ide cursor`, or `./ide antigravity-ide` on the host to open the container's workspace directly.
 
 <details>
-<summary>Shotrcut to open the remote workspace directly from the CLI </summary>
+<summary>Shortcut to open the remote workspace directly from the CLI</summary>
 
 Run these commands from within the `super_projects` directory (use WSL on Windows):
 
 ```sh
-./ide cursor  # Cursor
-./ide code    # VS Code
+./ide cursor          # Cursor, inside the Dev Container
+./ide code            # VS Code, inside the Dev Container
+./ide antigravity-ide # Antigravity IDE, inside the Dev Container
 ```
 
-`./ide` opens your workspace directly inside the container. It opens the
-`.code-workspace` file in this directory, or the `/workspaces/` folder if there
-isn't one. If there are several workspace files, choose one with
+Start the container with `devcontainer up` first. `./ide` attaches to the
+running container without re-running `initializeCommand`, opening the
+`.code-workspace` file in this directory (or `/workspaces/` if there isn't
+one). If there are multiple workspace files, specify one:
 `./ide code team.code-workspace`.
 
 Pass editor options after `--`, for example `./ide cursor -- --reuse-window`.
@@ -261,11 +263,11 @@ The environment includes AI command-line tools, desktop applications, and a loca
 <details>
 <summary>AI applications and desktop shortcuts</summary>
 
-Gemini CLI, Codex CLI, Cursor CLI, and Claude Code have terminal launchers and are installed by default. VS Code and Cursor are installed from official Linux packages. ChatGPT and Claude Desktop stay out of the image until `INSTALL_CHATGPT` or `INSTALL_CLAUDE_DESKTOP` is `true`. Set `INSTALL_GEMINI_CLI`, `INSTALL_CODEX_CLI`, `INSTALL_CURSOR_CLI`, or `INSTALL_CLAUDE_CLI` to `false` to skip that CLI. Gemini opens its web app in Chrome. Native GUI profiles persist across rebuilds.
+Gemini CLI, Codex CLI, Cursor CLI, and Claude Code have terminal launchers and are installed by default. VS Code, Cursor, and Antigravity IDE are also installed by default; ChatGPT and Claude Desktop stay out unless `INSTALL_CHATGPT` or `INSTALL_CLAUDE_DESKTOP` is `true`. Any default app or CLI can be skipped by setting its `INSTALL_*` build argument to `false`. Gemini opens its web app in Chrome. Native GUI profiles persist across rebuilds.
 
 Cached rebuilds reuse installed tool versions; they do not automatically fetch updates. See [build cache and tool updates](.devcontainer/.directory_information.md#build-cache-and-tool-updates) for version selection and reuse across project names.
 
-VS Code opens `/workspaces` with Copilot Chat available. Dev Containers clients install the configured extensions during editor setup. VS Code and Cursor on the browser desktop share one extension store each with their respective host editor connections, so an extension installed from either side is available in both. The desktop's `workspaces` folder shortcut also opens `/workspaces`. See [editor extension persistence](.devcontainer/persist/README.md#editor-extensions).
+VS Code, Cursor, and Antigravity IDE on the browser desktop each share an extension store with their host remote connection, so extensions installed from either side appear in both. Dev Containers clients install the configured extensions during setup. The desktop's `workspaces` shortcut opens `/workspaces`. See [editor extension persistence](.devcontainer/persist/README.md#editor-extensions).
 
 </details>
 

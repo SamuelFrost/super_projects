@@ -1,5 +1,5 @@
 #!/bin/sh
-# Shared Chrome DevTools MCP launcher for Cursor, VS Code, Codex, and Gemini.
+# Shared Chrome DevTools MCP launcher for Cursor, VS Code, Codex, Gemini, and Antigravity.
 # development and browsing attach to the desktop Chrome started by /usr/local/bin/chrome.
 # The port is CHROME_REMOTE_DEBUGGING_PORT (default 9223).
 #

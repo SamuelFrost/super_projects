@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "chrome": {
-      "command": "/workspaces/.devcontainer/scripts/shell/chrome-devtools-mcp",
-      "args": ["browsing"]
-    }
-  }
-}

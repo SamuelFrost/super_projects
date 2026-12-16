@@ -1,0 +1,5 @@
+{
+  "name": "chrome-devtools-mcp",
+  "displayName": "Chrome DevTools MCP",
+  "description": "Attach Chrome DevTools MCP to the devcontainer desktop Chrome (web browsing enabled by default; experimental development and PWA modes ship disabled)."
+}

@@ -1,6 +1,0 @@
-{
-  "name": "chrome-devtools-pwa",
-  "displayName": "Chrome DevTools (PWA)",
-  "description": "Launch a separate pipe-controlled Chrome via Chrome DevTools MCP for installing and running Progressive Web Apps.",
-  "disabled": true
-}

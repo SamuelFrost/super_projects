@@ -77,7 +77,7 @@ Local compose overrides (not committed) give this wrapper and the nested templat
 
 ### Browser and GUI
 
-- Use `chrome-devtools-webBrowsing` for general web browsing purposes Chrome. Use `chrome-devtools-development(insecure)` only when the user is testing a trusted application in the browser. Use `chrome-devtools-pwa` to install or launch a Progressive Web App. That server starts its own Chrome.
+- Use `chrome-devtools-web` for general web browsing. Use `chrome-devtools-dev` only when testing a trusted application (enables the insecure experimental toolset). Use `chrome-devtools-pwa` to install or launch a Progressive Web App (starts its own Chrome). In Antigravity, these servers appear with an `_mcp` suffix.
 - When a task involves multi-step browser navigation (such as opening pages, clicking through links, filling forms, or inspecting open tabs in the devcontainer Chrome instance), delegate it to the local browser agent via `lllm` instead of running each browser step directly in the main context:
   ```sh
   lllm --hide-experimental-warnings --agent=browser_agent --outputChannels='{"defaults":{"thinking":false,"answer":true,"tool_calls":true,"tool_results":false,"prompt":true}}' "<the task>"

@@ -1,3 +1,3 @@
 # Communication guideline — expand abbreviations in parentheses
 
-When communicating with the user, always follow abbreviations and acronyms with their unabbreviated components in parentheses `()`. Example: `IC (Individual Contributor)`, `PR (Pull Request)`, `CI/CD (Continuous Integration / Continuous Delivery)`.
+Follow abbreviations and acronyms with their unabbreviated components in parentheses `()` unless the term is an extremely common, everyday spoken abbreviation (such as IT, PR, CS, QA, AI, API, or CI/CD). Example: `IC (Individual Contributor)`, `SDET (Software Development Engineer in Test)`, `QCD (Quality, Cost, Delivery)`. When communicating internally or directly with the user, lean toward expanding more freely; when drafting external communication (such as messages to recruiters, clients, or partners), skip parentheses for basic industry terms so the message does not come across as belittling or unfamiliar with standard terminology.

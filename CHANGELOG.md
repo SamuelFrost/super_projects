@@ -7,7 +7,7 @@ Follows [Semantic Versioning](https://semver.org/) and [Keep a Changelog](https:
 ### Breaking Changes
 
 - **Config directory moved:** `.devcontainer/docker_compose_configuration_customizations/` → `.devcontainer/config/`, with scripts and generated files under `automated_configuration_processes/`.
-- **Opt-in features:** IDEs, remote IDE volumes, AI CLIs/apps, `azure_cli`, `localhost_forward_proxy`, and `local_llm` now default to `false` in `.devcontainer/config/feature_config/feature_config.yaml`. Enable what you need in `feature_config.override.yaml`.
+- **Opt-in features:** Desktop IDEs, AI CLIs/apps, `azure_cli`, `localhost_forward_proxy`, and `local_llm` now default to `false` in `.devcontainer/config/feature_config/feature_config.yaml` (remote IDE state volumes `vscode_remote`, `cursor_remote`, and `antigravity_remote` stay `true` by default). Enable what you need in `feature_config.override.yaml`.
 - **Lazy installs:** Startup no longer runs `mise install` or pulls `GEMMA_MODEL` (`OLLAMA_PULL_ON_START=false`); both install on first use.
 
 ### Upgrade Guide (from `0.1.0`)
@@ -28,7 +28,7 @@ Local overrides are not migrated automatically. Run these steps **before** rebui
 3. **Update moved overrides if needed:**
    - `compose.lllm.override.yaml`: remove any `profiles:` line (it overrides `compose.features.yaml`).
    - `compose.naming.override.yaml`: keep the `super_projects_default` key and change only its `name`, or use `networks: !override` to replace networks (mirror on `local-llm` if enabled).
-4. **Enable opt-in features** in `.devcontainer/config/feature_config/feature_config.override.yaml` (copy from `feature_config.override.example.yaml`; see [`feature_information.md`](.devcontainer/config/feature_config/feature_information.md)). For host-attached remote IDEs without installing desktop binaries, enable `vscode_remote`, `cursor_remote`, or `antigravity_remote` (each also mounts its shared agent/conversation state volumes). To restore all `0.1.0` defaults:
+4. **Enable opt-in features** in `.devcontainer/config/feature_config/feature_config.override.yaml` (copy from `feature_config.override.example.yaml`; see [`feature_information.md`](.devcontainer/config/feature_config/feature_information.md)). To restore all `0.1.0` defaults:
    ```yaml
    azure_cli: true
    localhost_forward_proxy: true

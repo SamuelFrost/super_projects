@@ -53,9 +53,9 @@ vim: true
 vscode: false
 cursor: false
 antigravity: false
-vscode_remote: false
-cursor_remote: false
-antigravity_remote: false
+vscode_remote: true
+cursor_remote: true
+antigravity_remote: true
 
 # AI CLIs and desktop apps (opt-in)
 gemini_cli: false

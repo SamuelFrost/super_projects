@@ -147,7 +147,7 @@ The devcontainer is a modular **Ubuntu 24.04** image configured in one place und
 
 Every Dockerfile installation, sidecar service, and named volume is controlled by that flat single-level `feature: true|false` YAML file. Any key omitted from both files is `false`.
 
-- **Tracked [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml)** — keeps small installations and non-IDE, non-AI tools (`git`, `gh`, `openssh-client`, Docker CLI + Compose + Buildx, Node.js 24, Python 3, `mise` in lazy on-demand mode, XFCE + VNC + noVNC, Google Chrome, and Chrome DevTools MCP server configs). Desktop IDEs, AI CLIs/apps, `azure_cli`, `localhost_forward_proxy`, and `local-llm` stay `false` until enabled.
+- **Tracked [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml)** — keeps small installations, non-AI tools (`git`, `gh`, `openssh-client`, Docker CLI + Compose + Buildx, Node.js 24, Python 3, `mise` in lazy on-demand mode, XFCE + VNC + noVNC, Google Chrome, and Chrome DevTools MCP server configs), and 0 B remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`). Desktop IDEs, AI CLIs/apps, `azure_cli`, `localhost_forward_proxy`, and `local-llm` stay `false` until enabled.
 - **Minimal (all features `false`)** — targets an Ubuntu 24.04 minimal stage with zero `apt-get` runs, zero named volumes, and zero sidecars (~78 MB unpacked image on Linux `overlay2`; ~118 MB reported on Docker Desktop's containerd image store, which retains both the unpacked snapshot and compressed `ubuntu:24.04` OCI blob).
 
 With the tracked [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml), the container includes:
@@ -264,12 +264,12 @@ The selection is written to the ignored `config/automated_configuration_processe
 
 ### AI tools and IDEs (opt-in)
 
-IDEs, AI command-line tools, AI desktop applications, and the local LLM service are all **off by default** so fresh builds stay small and fast. Enable only what you use in `.devcontainer/config/feature_config/feature_config.override.yaml` (or set team settings in [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml)).
+Desktop IDEs, AI command-line tools, AI desktop applications, and the local LLM service are **off by default** so fresh builds stay small and fast; remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`) stay **on by default** (0 B image overhead). Enable what you use in `.devcontainer/config/feature_config/feature_config.override.yaml` (or set team settings in [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml)).
 
 <details>
 <summary>AI applications, IDEs, and desktop shortcuts</summary>
 
-Enable desktop IDEs (`vscode`, `cursor`, `antigravity`), remote-only IDE support (`vscode_remote`, `cursor_remote`, `antigravity_remote` — persists remote server volumes without installing the ~1 GB Linux desktop app), AI CLIs (`gemini_cli`, `codex_cli`, `cursor_cli`, `claude_cli`), or AI desktop apps (`chatgpt_desktop`, `claude_desktop`) in `feature_config/feature_config.override.yaml`. See [`feature_information.md`](.devcontainer/config/feature_config/feature_information.md) for sizes, references, and effects.
+Enable desktop IDEs (`vscode`, `cursor`, `antigravity`), AI CLIs (`gemini_cli`, `codex_cli`, `cursor_cli`, `claude_cli`), or AI desktop apps (`chatgpt_desktop`, `claude_desktop`) in `feature_config/feature_config.override.yaml`. Remote IDE volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`) are enabled by default and can be set to `false` if unused. See [`feature_information.md`](.devcontainer/config/feature_config/feature_information.md) for sizes, references, and effects.
 
 Cached rebuilds reuse installed tool versions; they do not automatically fetch updates. See [build cache and tool updates](.devcontainer/.directory_information.md#build-cache-and-tool-updates) for version selection and reuse across project names.
 

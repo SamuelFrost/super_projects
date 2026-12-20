@@ -6,8 +6,7 @@
 # Flat single-level key: true|false YAML; each uncommented line overrides the
 # matching key in feature_config.yaml. See feature_information.md for sizes, references, and effects.
 
-# --- Example: enable specific IDEs, sidecars, or AI tools ---
-# vscode_remote: true
+# --- Example: enable specific desktop IDEs, sidecars, or AI tools ---
 # vscode: true
 # cursor: true
 # antigravity: true

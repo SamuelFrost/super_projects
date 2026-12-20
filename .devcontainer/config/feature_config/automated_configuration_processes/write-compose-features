@@ -10,7 +10,9 @@
 #   - feature_config/automated_configuration_processes/resolved-features.env
 #   - feature_config/automated_configuration_processes/compose.features.yaml
 # Pure POSIX sh so host machines need no YAML parser or extra runtime installed.
-set -eu
+set -euf
+LC_ALL=C
+export LC_ALL
 
 cd "$(dirname "$0")/../../../.."
 
@@ -19,9 +21,19 @@ automation_directory="${features_directory}/automated_configuration_processes"
 catalog_file="${automation_directory}/supported_features.tsv"
 compose_output="${automation_directory}/compose.features.yaml"
 env_output="${automation_directory}/resolved-features.env"
-compose_tmp="${compose_output}.tmp"
-env_tmp="${env_output}.tmp"
-trap 'rm -f "$compose_tmp" "$env_tmp"' EXIT HUP INT TERM
+compose_tmp=""
+env_tmp=""
+cleanup_tmp_files() {
+  [ -n "$compose_tmp" ] && rm -f "$compose_tmp"
+  [ -n "$env_tmp" ] && rm -f "$env_tmp"
+  return 0
+}
+trap cleanup_tmp_files EXIT HUP INT TERM
+
+if [ -L "$features_directory" ] || [ -L "$automation_directory" ]; then
+  printf 'feature_config: refusing to operate through symlinked configuration directory\n' >&2
+  exit 1
+fi
 
 ALL_FEATURES=""
 BUILD_TIME_FEATURES=""
@@ -72,12 +84,35 @@ load_feature_catalog() {
       is_header=false
       continue
     fi
+    case "$clean_line" in
+      *"$tab"*"$tab"*)
+        printf 'feature_config: unexpected extra column in %s: %s\n' "$catalog_file" "$clean_line" >&2
+        exit 1
+        ;;
+      *"$tab"*) ;;
+      *)
+        printf 'feature_config: missing tab delimiter in %s: %s\n' "$catalog_file" "$clean_line" >&2
+        exit 1
+        ;;
+    esac
     feature_key=${clean_line%%"$tab"*}
-    rest=${clean_line#*"$tab"}
-    arg_name=${rest%%"$tab"*}
+    arg_name=${clean_line#*"$tab"}
+    case "$feature_key" in
+      '' | [!a-z]* | *[!a-z0-9_]*)
+        printf 'feature_config: invalid feature key "%s" in %s\n' "$feature_key" "$catalog_file" >&2
+        exit 1
+        ;;
+    esac
+    case "$arg_name" in
+      -) ;;
+      '' | [!A-Z]* | *[!A-Z0-9_]*)
+        printf 'feature_config: invalid build arg "%s" for %s in %s\n' "$arg_name" "$feature_key" "$catalog_file" >&2
+        exit 1
+        ;;
+    esac
     ALL_FEATURES="${ALL_FEATURES} ${feature_key}"
     eval "feature_${feature_key}=false"
-    if [ "$arg_name" != "-" ] && [ -n "$arg_name" ]; then
+    if [ "$arg_name" != "-" ]; then
       BUILD_TIME_FEATURES="${BUILD_TIME_FEATURES} ${feature_key}"
       eval "build_arg_${feature_key}=${arg_name}"
     fi
@@ -233,6 +268,7 @@ for build_feature in $BUILD_TIME_FEATURES; do
 done
 
 # 3. Write resolved-features.env for sibling initializeCommand hooks.
+env_tmp=$(mktemp "${automation_directory}/.resolved-features.XXXXXX")
 {
   printf '%s\n' '# Written by write-compose-features. Do not edit.'
   for feature_name in $ALL_FEATURES; do
@@ -314,6 +350,7 @@ if [ "$(get_feature antigravity_remote)" = true ]; then
 fi
 
 # 5. Write compose.features.yaml.
+compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
 {
   printf '%s\n' '# Written by write-compose-features. Do not edit.'
   printf '%s\n' 'services:'
@@ -386,5 +423,7 @@ fi
   fi
 } >"$compose_tmp"
 
-mv "$env_tmp" "$env_output"
-mv "$compose_tmp" "$compose_output"
+mv -f "$env_tmp" "$env_output"
+env_tmp=""
+mv -f "$compose_tmp" "$compose_output"
+compose_tmp=""

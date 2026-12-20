@@ -8,9 +8,15 @@ cd "$(dirname "$0")/../../../.."
 
 COMPOSE_USER_IDS_FILE=.devcontainer/config/automated_configuration_processes/host_filesystem_compatibility/compose.user-ids.yaml
 RESOLVED_FEATURES_FILE=.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
-if [ -r "$RESOLVED_FEATURES_FILE" ]; then
-  # shellcheck disable=SC1090,SC1091
-  . "$RESOLVED_FEATURES_FILE"
+FEATURE_DOCKER_CLI=true
+if [ -r "$RESOLVED_FEATURES_FILE" ] && [ ! -L "$RESOLVED_FEATURES_FILE" ]; then
+  while IFS='=' read -r _feature_key _feature_value || [ -n "$_feature_key" ]; do
+    if [ "$_feature_key" = FEATURE_DOCKER_CLI ]; then
+      case "$_feature_value" in
+        true | false) FEATURE_DOCKER_CLI=$_feature_value ;;
+      esac
+    fi
+  done <"$RESOLVED_FEATURES_FILE"
 fi
 
 compose_yaml_quote() {

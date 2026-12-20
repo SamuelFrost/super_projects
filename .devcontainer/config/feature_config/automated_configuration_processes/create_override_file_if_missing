@@ -4,7 +4,11 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
-if [ ! -f "./feature_config.override.yaml" ]; then
+if [ -L "./feature_config.override.yaml" ]; then
+  printf 'feature_config: refusing to write through symlink ./feature_config.override.yaml\n' >&2
+  exit 1
+fi
+if [ ! -e "./feature_config.override.yaml" ]; then
   cat <<'EOF' >"./feature_config.override.yaml"
 # Local feature overrides for this checkout (gitignored).
 # Flat single-level key: true|false YAML. See feature_config.override.example.yaml and feature_information.md.

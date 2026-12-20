@@ -6,9 +6,31 @@ set -eu
 platform=${1:?platform}
 
 resolved_features=.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
-if [ -r "$resolved_features" ]; then
-  # shellcheck disable=SC1090,SC1091
-  . "$resolved_features"
+if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
+  while IFS='=' read -r _feature_key _feature_value || [ -n "$_feature_key" ]; do
+    if [ "$_feature_key" = FEATURE_BUILD_TARGET ]; then
+      case "$_feature_value" in
+        minimal | devcontainer) FEATURE_BUILD_TARGET=$_feature_value ;;
+      esac
+      continue
+    fi
+    case "$_feature_value" in
+      true | false) ;;
+      *) continue ;;
+    esac
+    case "$_feature_key" in
+      FEATURE_DOCKER_CLI) FEATURE_DOCKER_CLI=$_feature_value ;;
+      FEATURE_OPENSSH_CLIENT) FEATURE_OPENSSH_CLIENT=$_feature_value ;;
+      FEATURE_DESKTOP_GUI) FEATURE_DESKTOP_GUI=$_feature_value ;;
+      FEATURE_MISE) FEATURE_MISE=$_feature_value ;;
+      FEATURE_CHROME) FEATURE_CHROME=$_feature_value ;;
+      FEATURE_AUTO_START_CHROME) FEATURE_AUTO_START_CHROME=$_feature_value ;;
+      FEATURE_LOCAL_LLM) FEATURE_LOCAL_LLM=$_feature_value ;;
+      FEATURE_VSCODE_REMOTE) FEATURE_VSCODE_REMOTE=$_feature_value ;;
+      FEATURE_CURSOR_REMOTE) FEATURE_CURSOR_REMOTE=$_feature_value ;;
+      FEATURE_ANTIGRAVITY_REMOTE) FEATURE_ANTIGRAVITY_REMOTE=$_feature_value ;;
+    esac
+  done <"$resolved_features"
 fi
 
 # Always verify core container identity, workspace mount, and SSH socket bind.

@@ -19,9 +19,21 @@ if [ "${SUPER_PROJECTS_HOST_IDE_SETTINGS:-auto}" = disabled ]; then
 	finish_without_bindings 'sharing disabled'
 fi
 resolved_features_file=.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
-if [ -r "$resolved_features_file" ]; then
-	# shellcheck disable=SC1090,SC1091
-	. "$resolved_features_file"
+FEATURE_VSCODE=true
+FEATURE_CURSOR=true
+FEATURE_ANTIGRAVITY=true
+if [ -r "$resolved_features_file" ] && [ ! -L "$resolved_features_file" ]; then
+	while IFS='=' read -r _feature_key _feature_value || [ -n "$_feature_key" ]; do
+		case "$_feature_value" in
+		true | false) ;;
+		*) continue ;;
+		esac
+		case "$_feature_key" in
+		FEATURE_VSCODE) FEATURE_VSCODE=$_feature_value ;;
+		FEATURE_CURSOR) FEATURE_CURSOR=$_feature_value ;;
+		FEATURE_ANTIGRAVITY) FEATURE_ANTIGRAVITY=$_feature_value ;;
+		esac
+	done <"$resolved_features_file"
 fi
 if [ "${FEATURE_VSCODE:-true}" != true ] && [ "${FEATURE_CURSOR:-true}" != true ] && [ "${FEATURE_ANTIGRAVITY:-true}" != true ]; then
 	finish_without_bindings 'no desktop IDEs enabled'

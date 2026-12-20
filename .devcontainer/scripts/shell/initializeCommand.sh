@@ -23,6 +23,7 @@ if [ -r "$resolved_features_file" ] && [ ! -L "$resolved_features_file" ]; then
       FEATURE_MISE) FEATURE_MISE=$_feature_value ;;
       FEATURE_CHROME) FEATURE_CHROME=$_feature_value ;;
       FEATURE_GEMINI_CLI) FEATURE_GEMINI_CLI=$_feature_value ;;
+      FEATURE_ANTIGRAVITY_CLI) FEATURE_ANTIGRAVITY_CLI=$_feature_value ;;
       FEATURE_CODEX_CLI) FEATURE_CODEX_CLI=$_feature_value ;;
       FEATURE_CHATGPT_DESKTOP) FEATURE_CHATGPT_DESKTOP=$_feature_value ;;
       FEATURE_CLAUDE_CLI) FEATURE_CLAUDE_CLI=$_feature_value ;;
@@ -65,7 +66,7 @@ create_persist_dir() {
 [ "${FEATURE_GITHUB_CLI:-false}" = true ] && create_persist_dir gh
 [ "${FEATURE_MISE:-false}" = true ] && create_persist_dir mise
 [ "${FEATURE_CHROME:-false}" = true ] && create_persist_dir chrome
-if [ "${FEATURE_GEMINI_CLI:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY_REMOTE:-false}" = true ]; then
+if [ "${FEATURE_GEMINI_CLI:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY_CLI:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY_REMOTE:-false}" = true ]; then
   create_persist_dir gemini
 fi
 if [ "${FEATURE_CODEX_CLI:-false}" = true ] || [ "${FEATURE_CHATGPT_DESKTOP:-false}" = true ] ||

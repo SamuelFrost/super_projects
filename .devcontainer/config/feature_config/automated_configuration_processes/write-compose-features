@@ -221,6 +221,9 @@ fi
 if [ "$(get_feature gemini_cli)" = true ]; then
   enable_dependency nodejs gemini_cli
 fi
+if [ "$(get_feature antigravity_cli)" = true ]; then
+  enable_dependency curl antigravity_cli
+fi
 if [ "$(get_feature codex_cli)" = true ]; then
   enable_dependency nodejs codex_cli
 fi
@@ -309,7 +312,7 @@ fi
 if [ "$(get_feature chrome)" = true ]; then
   add_dual_volume chrome-devtools-mcp-profile /home/developer/chrome-profile chrome
 fi
-if [ "$(get_feature gemini_cli)" = true ] || [ "$(get_feature antigravity)" = true ] || [ "$(get_feature antigravity_remote)" = true ]; then
+if [ "$(get_feature gemini_cli)" = true ] || [ "$(get_feature antigravity_cli)" = true ] || [ "$(get_feature antigravity)" = true ] || [ "$(get_feature antigravity_remote)" = true ]; then
   add_dual_volume gemini-data /home/developer/.gemini gemini
 fi
 if [ "$(get_feature codex_cli)" = true ] || [ "$(get_feature chatgpt_desktop)" = true ] ||

@@ -12,6 +12,7 @@
 # antigravity: true
 # localhost_forward_proxy: true
 # local_llm: true
+# antigravity_cli: true
 # claude_cli: true
 # codex_cli: true
 # cursor_cli: true
@@ -50,6 +51,7 @@
 # cursor_remote: false
 # antigravity_remote: false
 # gemini_cli: false
+# antigravity_cli: false
 # codex_cli: false
 # cursor_cli: false
 # claude_cli: false

@@ -59,6 +59,7 @@ antigravity_remote: true
 
 # AI CLIs and desktop apps (opt-in)
 gemini_cli: false
+antigravity_cli: false
 codex_cli: false
 cursor_cli: false
 claude_cli: false

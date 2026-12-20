@@ -1,0 +1,50 @@
+# Gemma 4 via Ollama, on this checkout's Compose project and network.
+# Opt-in sidecar: disabled by default via `profiles: ["local-llm"]`.
+# Enable the full local LLM setup (`ollama` CLI, `lllm`, and this sidecar) by setting
+# `local_llm: true` in feature_config/feature_config.override.yaml and recreating the container.
+# `COMPOSE_PROFILES=local-llm` starts only this Ollama sidecar without `INSTALL_LOCAL_LLM` / `lllm`.
+# Model weights live in the project-scoped local-llm volume and download lazily on
+# first `lllm` invocation (set OLLAMA_PULL_ON_START=true to pre-pull at startup).
+# Defaults are the smallest CPU setup from local_llm_spec_guideline.md: gemma4:e2b and a 12g RAM cap.
+# compose.lllm.override.yaml replaces these when a bigger model or a GPU needs a different cap.
+
+services:
+  local-llm:
+    image: ollama/ollama:0.40.8
+    profiles: ["local-llm"]
+    restart: unless-stopped
+    mem_limit: 12g
+    volumes:
+      - local-llm:/root/.ollama
+    networks:
+      - super_projects_default
+    environment:
+      # Listen address inside this container. Clients use http://local-llm:11434.
+      OLLAMA_HOST: 0.0.0.0:11434
+      # Keep inference local; model downloads remain available.
+      OLLAMA_NO_CLOUD: "1"
+      GEMMA_MODEL: gemma4:e2b
+      # Set to "true" to pre-pull GEMMA_MODEL on container start; otherwise `lllm` pulls lazily on first use.
+      OLLAMA_PULL_ON_START: "false"
+      # How long the model stays loaded after the last request. 5m is the Ollama default.
+      # An override can set a duration, such as 20m, or -1 to keep it until the container stops.
+      OLLAMA_KEEP_ALIVE: "60m"
+      OLLAMA_CONTEXT_LENGTH: "8192"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        ollama serve &
+        ollama_server_pid=$$!
+        if [ "$${OLLAMA_PULL_ON_START:-false}" = "true" ] && [ -n "$${GEMMA_MODEL:-}" ]; then
+          startup_wait_seconds=0
+          while [ "$$startup_wait_seconds" -lt 60 ]; do
+            ollama list >/dev/null 2>&1 && break
+            startup_wait_seconds=$$((startup_wait_seconds + 1))
+            sleep 1
+          done
+          ollama pull "$$GEMMA_MODEL" || echo "lllm: pull of $$GEMMA_MODEL failed" >&2
+        fi
+        wait "$$ollama_server_pid"
+
+volumes:
+  local-llm: {}

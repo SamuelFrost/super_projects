@@ -6,7 +6,7 @@ set -eu
 
 if [ -z "${OLLAMA_HOST:-}" ] || [ -z "${GEMMA_MODEL:-}" ]; then
   echo "lllm: the local model is not configured." >&2
-  echo "Set mem_limit and GEMMA_MODEL in .devcontainer/docker_compose_configuration_customizations/lllm/compose.lllm.override.yaml, then run devcontainer up." >&2
+  echo "Set mem_limit and GEMMA_MODEL in .devcontainer/config/lllm/compose.lllm.override.yaml, then run devcontainer up." >&2
   exit 1
 fi
 

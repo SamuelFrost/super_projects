@@ -1,0 +1,27 @@
+#!/bin/bash
+# Container startup entrypoint invoked by Compose `command:`.
+# Runs only the startup steps for features that are installed and enabled.
+# mise tools install lazily on first use instead of eagerly at startup.
+export SSH_AUTH_SOCK="${SSH_AUTH_SOCK:-/ssh-agent.sock}"
+
+if command -v ensure-auth >/dev/null 2>&1; then
+  ensure-auth
+fi
+
+if command -v print-cursor-worker-hint >/dev/null 2>&1; then
+  print-cursor-worker-hint
+fi
+
+if command -v report-desktop-launcher-errors >/dev/null 2>&1; then
+  report-desktop-launcher-errors
+fi
+
+if [ "${SUPER_PROJECTS_START_VNC:-false}" = "true" ] && command -v start-vnc >/dev/null 2>&1; then
+  start-vnc
+fi
+
+if [ "${SUPER_PROJECTS_AUTO_START_CHROME:-false}" = "true" ] && command -v start-desktop-browser >/dev/null 2>&1; then
+  start-desktop-browser
+fi
+
+exec tail -f /dev/null

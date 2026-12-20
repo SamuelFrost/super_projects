@@ -1,11 +1,11 @@
 # Domain context — available tools installed by the devcontainer
 
-The devcontainer installs or configures these tools through `.devcontainer/Dockerfile`, `.devcontainer/compose.yaml`, `.devcontainer/devcontainer.json`, and workspace mise config.
+The devcontainer installs or configures tools through `.devcontainer/config/feature_config/feature_config.yaml` (and gitignored `feature_config.override.yaml`; see `feature_information.md` and `automated_configuration_processes/supported_features.tsv`), `.devcontainer/Dockerfile`, `.devcontainer/compose.yaml`, `.devcontainer/devcontainer.json`, and workspace mise config.
 
 #### Docker Compose
 
-- One service (`devcontainer`) built from `.devcontainer/Dockerfile`; workspace at `/workspaces`, Docker socket mounted for docker-outside-of-docker.
-- Host `initializeCommand` (`scripts/shell/initializeCommand.sh`) writes `.env` (`DEVELOPER_UID`, `DOCKER_GID`, `HOST_HOME_DIR`, `HOST_SSH_AUTH_SOCK`, `HOST_WORKSPACE_DIR`, `SUPER_PROJECTS_NAME`, mirrored `COMPOSE_PROJECT_NAME`) and may unlock SSH keys; startup then runs `ensure-auth`, VNC, and `mise install`; noVNC on host port `6080`.
+- Core service (`devcontainer`) built from `.devcontainer/Dockerfile` (`minimal` or `devcontainer` target); workspace at `/workspaces`. Optional sidecars (`localhost_forward_proxy`, `local-llm`, `editor-profile-init`) stay inactive unless enabled in `feature_config/feature_config.yaml` / `feature_config/feature_config.override.yaml`.
+- Host `initializeCommand` (`scripts/shell/initializeCommand.sh`) resolves feature flags into `feature_config/automated_configuration_processes/compose.features.yaml` and `feature_config/automated_configuration_processes/resolved-features.env`, writes host/SSH/architecture Compose files, and may unlock SSH keys; container startup runs `super-projects-startup` (which skips eager `mise install` and starts Chrome lazily on demand unless `auto_start_chrome: true`).
 - Do not mount whole `/home/developer` — that freezes image-owned installs after the first named-volume create.
 
 #### Persisted files
@@ -61,19 +61,17 @@ The devcontainer installs or configures these tools through `.devcontainer/Docke
 - `az`: Azure CLI.
 - `node`: Node.js 24 LTS from NodeSource in the base image.
 - `npm`: bundled with the NodeSource Node.js install.
-- `mise`: system-installed runtime/version manager; interactive terminals use mise shims.
-- `gemini`: Google Gemini CLI installed globally with npm as `@google/gemini-cli`.
-- `agent`: Cursor Agent CLI installed through the official native installer.
-- `codex`: OpenAI Codex CLI installed globally with npm as `@openai/codex`.
-- Native GUI apps: VS Code (with Copilot Chat), Cursor, and Antigravity IDE are installed by default (disable with `INSTALL_VSCODE`, `INSTALL_CURSOR`, or `INSTALL_ANTIGRAVITY`). ChatGPT and Claude Desktop install when `INSTALL_CHATGPT` or `INSTALL_CLAUDE_DESKTOP` is `true`. Gemini CLI, Codex CLI, Cursor CLI, and Claude Code install by default (disable with `INSTALL_GEMINI_CLI`, `INSTALL_CODEX_CLI`, `INSTALL_CURSOR_CLI`, or `INSTALL_CLAUDE_CLI`). Gemini's web app opens in Chrome. See `.devcontainer/persist/README.md` for storage and `.devcontainer/privacy/README.md` for privacy controls.
-- `claude`: Claude Code CLI installed through the official native installer (stable channel).
+- `mise`: system-installed runtime/version manager (`mise`); interactive terminals use mise shims and install tools lazily on first invocation.
+- Remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`) are enabled by default (0 B image overhead). Optional desktop IDEs and AI tools (off by default; enable in `feature_config/feature_config.override.yaml`): `vscode`, `cursor`, `antigravity`, `chatgpt_desktop`, `claude_desktop`, `gemini_cli`, `codex_cli`, `cursor_cli`, `claude_cli`, and `local_llm`. See `.devcontainer/persist/README.md` for storage and `.devcontainer/privacy/README.md` for privacy controls.
 
-#### mise-managed Workspace Runtimes
+#### mise-managed Workspace Runtimes (installed lazily on first use)
 
 - `ruby`: workspace fallback version `4.0` from `.mise.toml`.
-- `node`: workspace fallback version `24` from `.mise.toml`, installed into the persisted `mise-data` volume.
-- `npm:chrome-devtools-mcp`: version `1.12.0` from `.mise.toml` (pinned for agent MCP configs).
+- `npm:chrome-devtools-mcp`: version `1.12.0` from `.mise.toml` (pinned for agent MCP configs; invoked via `mise exec -C <root> npm:chrome-devtools-mcp -- ...` so only this tool installs on first use).
+- `npm:playwright`: version `1.64.0` from `.mise.toml`.
+- `biome`: version `2.6.8` from `.mise.toml`.
 - `conda:tesseract`: version `5.5.3` from `.mise.toml` (Tesseract OCR for virtual-desktop labels; conda-forge package name is `tesseract`).
+- `node`: provided by the image when `nodejs` is `true` (subrepositories pin their own versions via `.mise.toml` / `.tool-versions`).
 - `python`: supported by the image build dependencies and mise, but currently commented out in `.mise.toml`.
 - `go`: supported by mise, but currently commented out in `.mise.toml`.
 - `java`: supported by mise, but currently commented out in `.mise.toml`.

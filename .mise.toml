@@ -6,24 +6,34 @@
 #   /workspaces/project-a/.mise.toml  →  ruby = "3.4"
 #   /workspaces/project-b/.mise.toml  →  ruby = "4.0"
 #
-# mise picks up the nearest config file when you cd into a directory and
-# switches tool versions automatically. Multiple versions of the same tool
-# can be installed side-by-side — mise manages them all.
+# Tools listed here are installed lazily on first use (not eagerly on container
+# startup). Standard registry tools (such as `ruby` and `biome`) auto-install in
+# interactive shells via `not_found_auto_install`. Backend-qualified tools
+# (`npm:*`, `conda:*`) cannot be discovered by `not_found_auto_install` until
+# installed; invoke them via scoped `mise exec` so only that tool installs:
+#
+#   mise exec npm:playwright -- playwright --version
+#   mise exec conda:tesseract -- tesseract --version
 #
 # Full list of supported plugins: https://mise.jdx.dev/plugins.html
 
 [settings]
-# Automatically install tools listed in .mise.toml when entering a directory.
+# Install tools lazily when invoked, without retaining large download archives.
 auto_install = true
+not_found_auto_install = true
+exec_auto_install = true
+download_cache = false
 # Use pre-built Ruby binaries instead of compiling from source.
 # Becomes the default in mise 2026.8; set to true only if you need custom build flags.
 ruby.compile = false
 
 [tools]
 # Fallback when no nearer .tool-versions exists (e.g. workspace root scripts).
-# Subrepositories pin node via their own .tool-versions.
-ruby    = "4.0"
-node    = "24"
+# Subrepositories pin their own language versions via their own .mise.toml / .tool-versions.
+ruby = "4.0"
+# Node.js 24 LTS is already provided by the image when `nodejs` is true;
+# uncomment below only if you disable `nodejs` and want mise to manage Node.
+# node = "24"
 # chrome-devtools MCP server (pinned version for agent configs: .cursor/, .vscode/, .mcp.json, .codex/, .gemini/, .agents/plugins/).
 "npm:chrome-devtools-mcp" = "1.12.0"
 # Playwright (CDP attach to devcontainer Chrome; no extra browser binary)

@@ -1,0 +1,15 @@
+# Copy to compose.naming.override.yaml to override project name, hostname, and network:
+#   cp .devcontainer/config/naming/compose.naming.override.example.yaml .devcontainer/config/naming/compose.naming.override.yaml
+#
+# Keep the `super_projects_default` network key and change only its `name` so `local-llm` shares it.
+# To replace networks instead of merging, use `networks: !override` (mirror on `local-llm` if enabled).
+
+name: "super_projects"
+services:
+  devcontainer:
+    hostname: "super_projects"
+    networks:
+      - super_projects_default
+networks:
+  super_projects_default:
+    name: "super_projects_default"

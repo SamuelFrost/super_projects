@@ -1,17 +1,17 @@
 # Persisted tool state (named volumes)
 
-Docker-managed named volumes preserve tool state across container recreation on macOS Docker Desktop, WSL2, and Linux. Devcontainer tool-state volumes have shortcuts under `.devcontainer/persist/` for browsing **inside the container**. These shortcuts are not host bind mounts and can look empty on the host.
+Docker-managed named volumes preserve tool state across container recreation on macOS Docker Desktop, WSL2, and Linux. Only volumes for features enabled in `.devcontainer/config/feature_config/feature_config.yaml` / `feature_config.override.yaml` are declared and mounted (setting all features to `false` creates zero named volumes). Devcontainer tool-state volumes have shortcuts under `.devcontainer/persist/` for browsing **inside the container**. These shortcuts are not host bind mounts and can look empty on the host.
 
-Volume names are prefixed by the Compose project name. Set a distinct name in `docker_compose_configuration_customizations/naming/compose.naming.override.yaml` for each clone so separate environments do not share credentials and histories. Changing the project name does not move existing data.
+Volume names are prefixed by the Compose project name. Set a distinct name in `config/naming/compose.naming.override.yaml` for each clone so separate environments do not share credentials and histories. Changing the project name does not move existing data.
 
 | Shortcut | Docker volume | Container mount | Contents |
 |----------|---------------|-----------------|----------|
-| `codex/` | `<name>_codex-state` | `~/.codex` | Codex login, settings, and sessions |
+| `codex/` | `<name>_codex-state` | `~/.codex` | Codex CLI, ChatGPT desktop, and IDE `openai.chatgpt` extension state and sessions |
 | `chatgpt/` | `<name>_chatgpt-state` | `~/.config/Codex` | ChatGPT desktop profile |
-| `claude-code/` | `<name>_claude-code-state` | `~/.claude` | Claude Code login, settings, and sessions |
+| `claude-code/` | `<name>_claude-code-state` | `~/.claude` | Claude Code CLI and Claude Desktop shared config and sessions |
 | `claude-desktop/` | `<name>_claude-desktop-state` | `~/.config/Claude` | Claude Desktop profile |
-| `cursor/` | `<name>_cursor-data` | `~/.cursor` | Cursor Agent state and sessions |
-| `cursor-config/` | `<name>_cursor-config-state` | `~/.config/cursor` | Cursor Agent Linux login and configuration |
+| `cursor/` | `<name>_cursor-data` | `~/.cursor` | Cursor Agent, desktop, and remote IDE state, plans, and sessions |
+| `cursor-config/` | `<name>_cursor-config-state` | `~/.config/cursor` | Cursor Agent, desktop, and remote IDE Linux login and configuration |
 | `cursor-desktop/` | `<name>_cursor-desktop-state` | `~/.config/Cursor` | Cursor IDE profile |
 | `cursor-server/` | `<name>_cursor-server-state` | `~/.cursor-server` | Cursor remote server, extensions, settings, and remote workspace state |
 | `vscode-profile/` | `<name>_vscode-profile-state` | `~/.config/Code` | VS Code settings, workspace state, chat history, and account profile |
@@ -20,7 +20,7 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `d
 | `antigravity-ide-profile/` | `<name>_antigravity-ide-profile-state` | `~/.config/Antigravity IDE` | Antigravity IDE settings, workspace state, chat history, and account profile |
 | `antigravity-ide/` | `<name>_antigravity-ide-state` | `~/.antigravity-ide` | Antigravity IDE local extensions and CLI state |
 | `antigravity-ide-server/` | `<name>_antigravity-ide-server-state` | `~/.antigravity-ide-server` | Antigravity IDE remote server, extensions, settings, and remote workspace state |
-| `gemini/` | `<name>_gemini-data` | `~/.gemini` | Gemini CLI login, sessions, settings, and caches |
+| `gemini/` | `<name>_gemini-data` | `~/.gemini` | Gemini CLI and Antigravity IDE conversations, sessions, settings, and caches |
 | `chrome/` | `<name>_chrome-devtools-mcp-profile` | `~/chrome-profile` | Browser logins, profiles, extensions; Gemini web app; separate `pwa/` profile |
 | `gh/` | `<name>_gh-data` | `~/.config/gh` | GitHub CLI authentication |
 | `git/` | `<name>_git-config` | `~/.config/git` | Git configuration |
@@ -115,7 +115,7 @@ through the workspace bind mount.
 | Windows POSIX shell (MSYS/Git Bash/Cygwin) | Use `APPDATA`, converting with `cygpath` when available. The existing devcontainer host hooks still require a POSIX shell. |
 | Nested container or remote Docker endpoint | Keep the container's persisted preferences; do not guess the original host's paths. |
 
-The generated `host_ide_settings/compose.host-ide-settings.yaml` is ignored by Git.
+The generated `automated_configuration_processes/host_ide_settings/compose.host-ide-settings.yaml` is ignored by Git.
 Missing preference files leave the container’s persisted preferences in use.
 
 For custom or portable profiles, the optional host environment variables
@@ -145,18 +145,19 @@ and desktop telemetry flags still apply.
 
 Dev Containers clients install the extensions listed in
 [`devcontainer.json`](../devcontainer.json) during editor setup. The browser
-desktop launchers for VS Code, Cursor, and Antigravity IDE use the `extensions` directory of the
-corresponding remote server (`~/.vscode-server/extensions`,
-`~/.cursor-server/extensions`, and `~/.antigravity-ide-server/extensions`), so an extension installed or updated from the
-host editor or from the desktop editor is available in both. Restart the other
-editor to pick up changes if it's already open. Extensions that run only in
-the host editor stay on the host. The `code`, `cursor`, and `antigravity-ide` terminal commands do
-not use these stores unless given the same `--extensions-dir`.
+desktop launchers for VS Code, Cursor, and Antigravity IDE use the `extensions`
+directory of the corresponding remote server (`~/.vscode-server/extensions`,
+`~/.cursor-server/extensions`, and `~/.antigravity-ide-server/extensions`), so an
+extension installed or updated from the host editor or from the desktop editor is
+available in both. Restart the other editor to pick up changes if it's already
+open. Extensions that run only in the host editor stay on the host. The `code`,
+`cursor`, and `antigravity-ide` terminal commands do not use these stores unless
+given the same `--extensions-dir`.
 
-Before the desktop starts, Compose prepares the persisted VS Code, Cursor, and
-Antigravity IDE desktop profiles for the configured developer UID. This also repairs older
-profiles created as root. Host settings and keybindings are mounted separately
-and stay read-only.
+Before the desktop starts, Compose runs `editor-profile-init` (only when one or
+more desktop IDEs are enabled) to prepare the persisted desktop profiles for the
+configured developer UID. Host settings and keybindings are mounted read-only
+only for enabled desktop IDEs.
 
 Editor profiles and remote extension stores persist across rebuilds. The
 browser desktop launchers use the server stores in place of any extensions

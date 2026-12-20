@@ -3,109 +3,22 @@ services:
     build:
       context: ..
       dockerfile: .devcontainer/Dockerfile
-      args:
-        INSTALL_CURSOR: ${INSTALL_CURSOR:-true}
-        INSTALL_VSCODE: ${INSTALL_VSCODE:-true}
-        INSTALL_ANTIGRAVITY: ${INSTALL_ANTIGRAVITY:-true}
-        INSTALL_CHATGPT: ${INSTALL_CHATGPT:-false}
-        INSTALL_CLAUDE_DESKTOP: ${INSTALL_CLAUDE_DESKTOP:-false}
-        INSTALL_GEMINI_CLI: ${INSTALL_GEMINI_CLI:-true}
-        INSTALL_CODEX_CLI: ${INSTALL_CODEX_CLI:-true}
-        INSTALL_CURSOR_CLI: ${INSTALL_CURSOR_CLI:-true}
-        INSTALL_CLAUDE_CLI: ${INSTALL_CLAUDE_CLI:-true}
     pull_policy: never
-    depends_on:
-      editor-profile-init:
-        condition: service_completed_successfully
-    volumes:
-      # - ${HOST_WORKSPACE_DIR:-../}:/workspaces:cached # WSL requires route specified, override file provides
-      # Reuse host Docker daemon (achieves similar effect to devcontainer feature "docker-outside-of-docker")
-      - /var/run/docker.sock:/var/run/docker.sock
-
-      # Named volumes for tool state (macOS-friendly I/O). Each volume is mounted twice:
-      # once at the conventional home path, once under .devcontainer/persist/ for discoverability.
-      # See .devcontainer/persist/README.md. Do not mount whole /home/developer — that freezes
-      # image-owned installs (Gemini, agent, .bashrc) after the first volume create.
-
-      # Mount each application state directory directly; binaries stay in the image.
-      - codex-state:/home/developer/.codex
-      - codex-state:/workspaces/.devcontainer/persist/codex
-      - chatgpt-state:/home/developer/.config/Codex
-      - chatgpt-state:/workspaces/.devcontainer/persist/chatgpt
-      - claude-code-state:/home/developer/.claude
-      - claude-code-state:/workspaces/.devcontainer/persist/claude-code
-      - claude-desktop-state:/home/developer/.config/Claude
-      - claude-desktop-state:/workspaces/.devcontainer/persist/claude-desktop
-      - cursor-data:/home/developer/.cursor
-      - cursor-data:/workspaces/.devcontainer/persist/cursor
-      - cursor-config-state:/home/developer/.config/cursor
-      - cursor-config-state:/workspaces/.devcontainer/persist/cursor-config
-      - cursor-desktop-state:/home/developer/.config/Cursor
-      - cursor-desktop-state:/workspaces/.devcontainer/persist/cursor-desktop
-      # Remote Cursor settings/extensions/session state are separate from its GUI profile.
-      - cursor-server-state:/home/developer/.cursor-server
-      - cursor-server-state:/workspaces/.devcontainer/persist/cursor-server
-      # VS Code desktop profile, local extensions/CLI state, and remote IDE state.
-      - vscode-profile-state:/home/developer/.config/Code
-      - vscode-profile-state:/workspaces/.devcontainer/persist/vscode-profile
-      - vscode-extensions-state:/home/developer/.vscode
-      - vscode-extensions-state:/workspaces/.devcontainer/persist/vscode-extensions
-      - vscode-server-state:/home/developer/.vscode-server
-      - vscode-server-state:/workspaces/.devcontainer/persist/vscode-server
-      - antigravity-ide-state:/home/developer/.antigravity-ide
-      - antigravity-ide-state:/workspaces/.devcontainer/persist/antigravity-ide
-      # Profile holds chat history. The server directory is the extension store
-      # shared with a host Antigravity IDE connected to this container.
-      - "antigravity-ide-profile-state:/home/developer/.config/Antigravity IDE"
-      - antigravity-ide-profile-state:/workspaces/.devcontainer/persist/antigravity-ide-profile
-      - antigravity-ide-server-state:/home/developer/.antigravity-ide-server
-      - antigravity-ide-server-state:/workspaces/.devcontainer/persist/antigravity-ide-server
-      # Gemini CLI sessions/config
-      - gemini-data:/home/developer/.gemini
-      - gemini-data:/workspaces/.devcontainer/persist/gemini
-      # GitHub CLI auth tokens (gh auth login)
-      - gh-data:/home/developer/.config/gh
-      - gh-data:/workspaces/.devcontainer/persist/gh
-      # Git XDG config (~/.config/git/config)
-      - git-config:/home/developer/.config/git
-      - git-config:/workspaces/.devcontainer/persist/git
-      # Chrome profile: named volume so Docker initialises it from the image
-      # (a bind-mount would create the parent dir as root, crashing Chrome).
-      - chrome-devtools-mcp-profile:/home/developer/chrome-profile
-      - chrome-devtools-mcp-profile:/workspaces/.devcontainer/persist/chrome
-      # mise tool cache: persists downloads/installs across rebuilds
-      - mise-data:/home/developer/.local/share/mise
-      - mise-data:/workspaces/.devcontainer/persist/mise
-      # Bash history: mounts from host home directory for continuity with non-devcontainer shells
-      # - ${HOST_HOME_DIR:-${HOME}}/.bash_history:/home/developer/.bash_history
-    # start-vnc + mise install run here (not in the Dockerfile) so image builds stay
-    # fast and tool installs persist in the mise-data volume across rebuilds.
-    # SSH uses the host-forwarded agent at /ssh-agent.sock (ensure-auth reports status).
-    command:
-      - bash
-      - -c
-      - |
-        export SSH_AUTH_SOCK=/ssh-agent.sock
-        ensure-auth
-        print-cursor-worker-hint
-        report-desktop-launcher-errors
-        start-vnc
-        start-desktop-browser
-        cd /workspaces
-        mise install
-        exec tail -f /dev/null
+    init: true
+    # Startup helper runs only features enabled in feature_config/feature_config.yaml.
+    # mise tools install lazily on first invocation instead of eagerly on container boot.
+    command: ["super-projects-startup"]
     working_dir: /workspaces
     user: developer
     environment:
       SSH_AUTH_SOCK: /ssh-agent.sock
-      EDITOR: code
     ports:
       - "6080:6080"   # noVNC  — browser GUI for VNC
     extra_hosts:
       - "host.docker.internal:host-gateway"
     # Chrome's sandbox creates user, PID, and network namespaces. Docker's
     # built-in seccomp profile blocks those unless the container has CAP_SYS_ADMIN.
-    # Base profile: moby/profiles seccomp/default.json @ 6fe7deb1b9fb7c0397a4593480d7d22b9ee8caef (2026-09-17), 
+    # Base profile: moby/profiles seccomp/default.json @ 6fe7deb1b9fb7c0397a4593480d7d22b9ee8caef (2026-09-17),
     # plus Chrome, Cursor, VS Code, and Antigravity terminal sandbox namespace/filesystem rules.
     # See seccomp/README.md for scope and verification.
     security_opt:
@@ -113,32 +26,38 @@ services:
     # Chrome requires more shared memory than Docker's default 64 MB.
     shm_size: '3gb'
 
-  # Docker creates the mount points of the host preference files as root inside
-  # the desktop profile volumes. Hand those, and profiles from older images,
-  # to the developer before the editors use them.
+  # Docker creates the mount points of host IDE preference files as root inside
+  # desktop profile volumes. Enabled automatically by compose.features.yaml only
+  # when one or more desktop IDEs (vscode, cursor, antigravity) are enabled.
   editor-profile-init:
     image: alpine
+    profiles: ["editor-profile-init"]
     user: "0:0"
     network_mode: none
     environment:
       # Same default as the Dockerfile. write-compose-user-ids sets both to the host UID.
       DEVELOPER_UID: "501"
-    volumes:
-      - vscode-profile-state:/profiles/vscode
-      - cursor-desktop-state:/profiles/cursor
-      - antigravity-ide-profile-state:/profiles/antigravity-ide
     command:
       - sh
       - -ec
       - |
-        mkdir -p /profiles/vscode/User /profiles/cursor/User /profiles/antigravity-ide/User
-        find /profiles ! -user "$$DEVELOPER_UID" -exec chown -h "$$DEVELOPER_UID" {} +
+        for profile_dir in /profiles/*; do
+          [ -d "$$profile_dir" ] || continue
+          mkdir -p "$$profile_dir/User"
+        done
+        if [ -d /profiles ]; then
+          find /profiles ! -user "$$DEVELOPER_UID" -exec chown -h "$$DEVELOPER_UID" {} +
+        fi
 
-  # Mirrors published TCP ports of docker compose stacks in the workspace onto super_projects default network localhost (127.0.0.1 and ::1) so
-  # Chrome / chrome-devtools-mcp in the devcontainer can use http://localhost:<port> like on the host (see scripts/localhost_forward_proxy/.directory_information.md).
-  # Stop or start it on its own: ./not_devcontainer stop localhost_forward_proxy
+  # Optional sidecar: mirrors published TCP ports of docker compose stacks in the workspace
+  # onto super_projects default network localhost (127.0.0.1 and ::1) so Chrome /
+  # chrome-devtools-mcp in the devcontainer can use http://localhost:<port> like on the host
+  # (see scripts/localhost_forward_proxy/.directory_information.md).
+  # Enable via `localhost_forward_proxy: true` in feature_config/feature_config.override.yaml
+  # or ad-hoc via `COMPOSE_PROFILES=localhost-forward-proxy`.
   localhost_forward_proxy:
     build: scripts/localhost_forward_proxy
+    profiles: ["localhost-forward-proxy"]
     init: true
     restart: unless-stopped
     depends_on:
@@ -148,34 +67,3 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     command: ruby /opt/localhost_forward_proxy/bin/localhost_forward_proxy
-
-volumes:
-  # Gemini CLI sessions/config. Lost only on `docker volume rm ${SUPER_PROJECTS_NAME:-super_projects}_gemini-data`.
-  gemini-data: {}
-  # Chrome profile data: logins, cookies, extensions, history.
-  # pwa/ is the separate profile used by the PWA launcher.
-  # Survives container stop/start and rebuilds; lost only on `docker volume rm ${SUPER_PROJECTS_NAME:-super_projects}_chrome-devtools-mcp-profile`.
-  chrome-devtools-mcp-profile: {}
-  # mise downloads and installs (~/.local/share/mise).
-  # Survives rebuilds so tool versions don't need to be re-downloaded or recompiled.
-  # Lost only on `docker volume rm ${SUPER_PROJECTS_NAME:-super_projects}_mise-data`.
-  mise-data: {}
-  # GitHub CLI auth (gh auth login). Lost only on `docker volume rm ${SUPER_PROJECTS_NAME:-super_projects}_gh-data`.
-  gh-data: {}
-  # git XDG config (~/.config/git). Lost only on `docker volume rm ${SUPER_PROJECTS_NAME:-super_projects}_git-config`.
-  git-config: {}
-  # Separate stores mounted directly at each application's normal state path.
-  codex-state: {}
-  chatgpt-state: {}
-  claude-code-state: {}
-  claude-desktop-state: {}
-  cursor-data: {}
-  cursor-config-state: {}
-  cursor-desktop-state: {}
-  cursor-server-state: {}
-  vscode-profile-state: {}
-  vscode-extensions-state: {}
-  vscode-server-state: {}
-  antigravity-ide-state: {}
-  antigravity-ide-profile-state: {}
-  antigravity-ide-server-state: {}

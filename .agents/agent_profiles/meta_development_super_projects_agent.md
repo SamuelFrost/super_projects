@@ -22,11 +22,11 @@ The workspace root is the standard `/workspaces` path, and this environment is i
 Local compose overrides (not committed) give this wrapper and the nested template their own container names and host ports. Copy each example, then set the name and the noVNC host port. Recreate the container after changing them.
 
 - **Wrapper** (`/workspaces`):
-  - `.devcontainer/docker_compose_configuration_customizations/naming/compose.naming.override.yaml` — name, hostname, and network `super_projects_development`.
-  - `.devcontainer/docker_compose_configuration_customizations/miscellaneous_overrides/compose.miscellaneous.override.yaml` — noVNC `6081:6080`.
+  - `.devcontainer/config/naming/compose.naming.override.yaml` — name, hostname, and network `super_projects_development`.
+  - `.devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.yaml` — noVNC `6081:6080`.
 - **Nested template** (`/workspaces/super_projects/`):
-  - `.devcontainer/docker_compose_configuration_customizations/naming/compose.naming.override.yaml` — name, hostname, and network `super_projects_test_environment`.
-  - `.devcontainer/docker_compose_configuration_customizations/miscellaneous_overrides/compose.miscellaneous.override.yaml` — noVNC `6082:6080`.
+  - `.devcontainer/config/naming/compose.naming.override.yaml` — name, hostname, and network `super_projects_test_environment`.
+  - `.devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.yaml` — noVNC `6082:6080`.
 
 ## Strong rules
 

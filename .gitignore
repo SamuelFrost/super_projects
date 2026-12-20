@@ -18,6 +18,8 @@
 !.vscode/**
 !.mcp.json
 !README.md
+!CHANGELOG.md
+!VERSION
 !AGENTS.md
 !LICENSE
 !.mise.toml
@@ -46,17 +48,20 @@
 
 # Ignore generated/persisted files even though the parent dirs are whitelisted above
 .devcontainer/.env
-.devcontainer/docker_compose_configuration_customizations/architecture/compose.architecture.yaml
+.devcontainer/config/automated_configuration_processes/architecture/compose.architecture.yaml
 .devcontainer/.env.namespace_override
 .devcontainer/.selected-ssh-agent.env
 .devcontainer/compose.generated.yaml
-.devcontainer/docker_compose_configuration_customizations/naming/compose.naming.override.yaml
-.devcontainer/docker_compose_configuration_customizations/host_filesystem_compatibility/compose.user-ids.yaml
-.devcontainer/docker_compose_configuration_customizations/host_filesystem_compatibility/compose.project-directory.yaml
-.devcontainer/docker_compose_configuration_customizations/ssh_agent_socket/compose.ssh-agent-socket.yaml
-.devcontainer/docker_compose_configuration_customizations/ssh_known_hosts/compose.ssh-known-hosts.yaml
-.devcontainer/docker_compose_configuration_customizations/miscellaneous_overrides/compose.miscellaneous.override.yaml
-.devcontainer/docker_compose_configuration_customizations/lllm/compose.lllm.override.yaml
+.devcontainer/config/naming/compose.naming.override.yaml
+.devcontainer/config/automated_configuration_processes/host_filesystem_compatibility/compose.user-ids.yaml
+.devcontainer/config/automated_configuration_processes/host_filesystem_compatibility/compose.project-directory.yaml
+.devcontainer/config/automated_configuration_processes/ssh_agent_socket/compose.ssh-agent-socket.yaml
+.devcontainer/config/automated_configuration_processes/ssh_known_hosts/compose.ssh-known-hosts.yaml
+.devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.yaml
+.devcontainer/config/lllm/compose.lllm.override.yaml
+.devcontainer/config/feature_config/feature_config.override.yaml
+.devcontainer/config/feature_config/automated_configuration_processes/compose.features.yaml
+.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
 .devcontainer/lllm/.adk/
 .devcontainer/**/__pycache__/
 .devcontainer/**/*.pyc
@@ -67,5 +72,5 @@
 .devcontainer/cursor-migration-backup/
 
 # Host-specific IDE preference bindings generated at initialization.
-.devcontainer/docker_compose_configuration_customizations/host_ide_settings/compose.host-ide-settings.yaml
-.devcontainer/docker_compose_configuration_customizations/host_ide_settings/compose.host-ide-settings.yaml.tmp
+.devcontainer/config/automated_configuration_processes/host_ide_settings/compose.host-ide-settings.yaml
+.devcontainer/config/automated_configuration_processes/host_ide_settings/compose.host-ide-settings.yaml.tmp

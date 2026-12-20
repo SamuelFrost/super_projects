@@ -1,0 +1,88 @@
+#!/bin/sh
+# Run from initializeCommand.sh (before the container starts).
+# Writes host_filesystem_compatibility/compose.user-ids.yaml: the developer uid and the
+# Docker socket group, as literals so a parent process environment cannot replace them.
+set -eu
+
+cd "$(dirname "$0")/../../../.."
+
+COMPOSE_DIR=.devcontainer/config/automated_configuration_processes/host_filesystem_compatibility
+COMPOSE_USER_IDS_FILE="${COMPOSE_DIR}/compose.user-ids.yaml"
+RESOLVED_FEATURES_FILE=.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
+FEATURE_DOCKER_CLI=true
+if [ -r "$RESOLVED_FEATURES_FILE" ] && [ ! -L "$RESOLVED_FEATURES_FILE" ]; then
+  while IFS='=' read -r _feature_key _feature_value || [ -n "$_feature_key" ]; do
+    if [ "$_feature_key" = FEATURE_DOCKER_CLI ]; then
+      case "$_feature_value" in
+        true | false) FEATURE_DOCKER_CLI=$_feature_value ;;
+      esac
+    fi
+  done <"$RESOLVED_FEATURES_FILE"
+fi
+
+if [ -L "$COMPOSE_DIR" ]; then
+  echo "user-ids: refusing to write through symlinked directory $COMPOSE_DIR" >&2
+  exit 1
+fi
+
+compose_yaml_quote() {
+  printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/$$/g')"
+}
+
+if [ "${FEATURE_DOCKER_CLI:-true}" = true ]; then
+  case "$(uname -s)" in
+    Darwin)
+      # Compose mounts the daemon's Linux socket. Docker Desktop's optional
+      # macOS symlink is a client endpoint and may be absent.
+      DOCKER_GID=$(docker run --rm --network none \
+        --mount type=bind,source=/var/run/docker.sock,target=/docker.sock,readonly \
+        alpine sh -ec 'test -S /docker.sock && stat -c "%g" /docker.sock')
+      ;;
+    *) DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) ;;
+  esac
+  case "$DOCKER_GID" in
+    '' | *[!0-9]*)
+      echo "user-ids: invalid Docker socket GID: $DOCKER_GID" >&2
+      exit 1
+      ;;
+  esac
+else
+  # Avoid pulling alpine on macOS and avoid joining an unrelated system group when Docker CLI is disabled.
+  DOCKER_GID=""
+fi
+DEVELOPER_UID=$(id -u)
+case "$DEVELOPER_UID" in
+  '' | *[!0-9]*)
+    echo "user-ids: invalid developer UID: $DEVELOPER_UID" >&2
+    exit 1
+    ;;
+esac
+
+_uid=$(compose_yaml_quote "$DEVELOPER_UID")
+_gid=$(compose_yaml_quote "$DOCKER_GID")
+
+compose_tmp=""
+cleanup_tmp_file() {
+  [ -n "$compose_tmp" ] && rm -f "$compose_tmp"
+  return 0
+}
+trap cleanup_tmp_file EXIT HUP INT TERM
+
+compose_tmp=$(mktemp "${COMPOSE_DIR}/.compose.user-ids.XXXXXX")
+{
+  printf '%s\n' \
+    '# Written by write-compose-user-ids. Do not edit.' \
+    'services:' \
+    '  devcontainer:' \
+    '    build:' \
+    '      args:' \
+    "        DEVELOPER_UID: ${_uid}" \
+    "        DOCKER_GID: ${_gid}" \
+    '    environment:' \
+    "      UID: ${_uid}" \
+    '  editor-profile-init:' \
+    '    environment:' \
+    "      DEVELOPER_UID: ${_uid}"
+} >"$compose_tmp"
+mv -f "$compose_tmp" "$COMPOSE_USER_IDS_FILE"
+compose_tmp=""

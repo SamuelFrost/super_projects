@@ -1,0 +1,57 @@
+# Copy this file to feature_config.override.yaml for machine-local overrides:
+#   cp .devcontainer/config/feature_config/feature_config.override.example.yaml \
+#      .devcontainer/config/feature_config/feature_config.override.yaml
+#
+# Do not commit feature_config.override.yaml (it is gitignored).
+# Flat single-level key: true|false YAML; each uncommented line overrides the
+# matching key in feature_config.yaml. See feature_information.md for sizes, references, and effects.
+
+# --- Example: enable specific desktop IDEs, sidecars, or AI tools ---
+# vscode: true
+# cursor: true
+# antigravity: true
+# localhost_forward_proxy: true
+# local_llm: true
+# claude_cli: true
+# codex_cli: true
+# cursor_cli: true
+# gemini_cli: true
+# chatgpt_desktop: true
+# claude_desktop: true
+
+# --- Example: minimal Ubuntu 24.04 container (< 100 MB total) ---
+# Uncomment every line below to disable all optional features:
+# curl: false
+# openssh_client: false
+# git: false
+# core_cli_tools: false
+# poppler_utils: false
+# ffmpeg: false
+# docker_cli: false
+# docker_buildx: false
+# devcontainers_cli: false
+# github_cli: false
+# azure_cli: false
+# nodejs: false
+# python: false
+# mise: false
+# build_toolchain: false
+# desktop_gui: false
+# chrome: false
+# fonts_noto_cjk: false
+# auto_start_chrome: false
+# localhost_forward_proxy: false
+# local_llm: false
+# vim: false
+# vscode: false
+# cursor: false
+# antigravity: false
+# vscode_remote: false
+# cursor_remote: false
+# antigravity_remote: false
+# gemini_cli: false
+# codex_cli: false
+# cursor_cli: false
+# claude_cli: false
+# chatgpt_desktop: false
+# claude_desktop: false

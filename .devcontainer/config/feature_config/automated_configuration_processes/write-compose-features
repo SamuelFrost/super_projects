@@ -1,0 +1,432 @@
+#!/bin/sh
+# Host initializeCommand hook.
+# Reads the feature catalog and flat single-level feature YAML files under feature_config/:
+#   1. automated_configuration_processes/supported_features.tsv (catalog of valid features and Dockerfile build arguments)
+#   2. feature_config.yaml (or SUPER_PROJECTS_CONFIG)
+#   3. feature_config.override.yaml (or SUPER_PROJECTS_CONFIG_OVERRIDE)
+#   4. Optional INSTALL_* environment variable overrides
+# Features omitted from every source stay false (no built-in default config).
+# Writes:
+#   - feature_config/automated_configuration_processes/resolved-features.env
+#   - feature_config/automated_configuration_processes/compose.features.yaml
+# Pure POSIX sh so host machines need no YAML parser or extra runtime installed.
+set -euf
+LC_ALL=C
+export LC_ALL
+
+cd "$(dirname "$0")/../../../.."
+
+features_directory=".devcontainer/config/feature_config"
+automation_directory="${features_directory}/automated_configuration_processes"
+catalog_file="${automation_directory}/supported_features.tsv"
+compose_output="${automation_directory}/compose.features.yaml"
+env_output="${automation_directory}/resolved-features.env"
+compose_tmp=""
+env_tmp=""
+cleanup_tmp_files() {
+  [ -n "$compose_tmp" ] && rm -f "$compose_tmp"
+  [ -n "$env_tmp" ] && rm -f "$env_tmp"
+  return 0
+}
+trap cleanup_tmp_files EXIT HUP INT TERM
+
+if [ -L "$features_directory" ] || [ -L "$automation_directory" ]; then
+  printf 'feature_config: refusing to operate through symlinked configuration directory\n' >&2
+  exit 1
+fi
+
+ALL_FEATURES=""
+BUILD_TIME_FEATURES=""
+
+set_feature() {
+  feature_name=$1
+  feature_value=$2
+  case "$feature_value" in
+    true | false) ;;
+    *)
+      printf 'feature_config: invalid boolean "%s" for %s (expected true or false)\n' "$feature_value" "$feature_name" >&2
+      exit 1
+      ;;
+  esac
+  eval "feature_${feature_name}=${feature_value}"
+}
+
+get_feature() {
+  eval "printf '%s' \"\${feature_${1}:-false}\""
+}
+
+get_build_arg_name() {
+  eval "printf '%s' \"\${build_arg_${1}:-}\""
+}
+
+is_known_feature() {
+  candidate=$1
+  for known_feature in $ALL_FEATURES; do
+    if [ "$candidate" = "$known_feature" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+load_feature_catalog() {
+  if [ ! -r "$catalog_file" ]; then
+    printf 'feature_config: missing catalog file %s\n' "$catalog_file" >&2
+    exit 1
+  fi
+  tab=$(printf '\t')
+  cr=$(printf '\r')
+  is_header=true
+  while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+    clean_line=${raw_line%"$cr"}
+    [ -n "$clean_line" ] || continue
+    if [ "$is_header" = true ]; then
+      is_header=false
+      continue
+    fi
+    case "$clean_line" in
+      *"$tab"*"$tab"*)
+        printf 'feature_config: unexpected extra column in %s: %s\n' "$catalog_file" "$clean_line" >&2
+        exit 1
+        ;;
+      *"$tab"*) ;;
+      *)
+        printf 'feature_config: missing tab delimiter in %s: %s\n' "$catalog_file" "$clean_line" >&2
+        exit 1
+        ;;
+    esac
+    feature_key=${clean_line%%"$tab"*}
+    arg_name=${clean_line#*"$tab"}
+    case "$feature_key" in
+      '' | [!a-z]* | *[!a-z0-9_]*)
+        printf 'feature_config: invalid feature key "%s" in %s\n' "$feature_key" "$catalog_file" >&2
+        exit 1
+        ;;
+    esac
+    case "$arg_name" in
+      -) ;;
+      '' | [!A-Z]* | *[!A-Z0-9_]*)
+        printf 'feature_config: invalid build arg "%s" for %s in %s\n' "$arg_name" "$feature_key" "$catalog_file" >&2
+        exit 1
+        ;;
+    esac
+    ALL_FEATURES="${ALL_FEATURES} ${feature_key}"
+    eval "feature_${feature_key}=false"
+    if [ "$arg_name" != "-" ]; then
+      BUILD_TIME_FEATURES="${BUILD_TIME_FEATURES} ${feature_key}"
+      eval "build_arg_${feature_key}=${arg_name}"
+    fi
+  done <"$catalog_file"
+}
+
+strip_quotes() {
+  raw_value=$1
+  case "$raw_value" in
+    \"*\")
+      raw_value=${raw_value#\"}
+      raw_value=${raw_value%\"}
+      ;;
+    \'*\')
+      raw_value=${raw_value#\'}
+      raw_value=${raw_value%\'}
+      ;;
+  esac
+  printf '%s' "$raw_value"
+}
+
+load_config_file() {
+  config_file=$1
+  [ -f "$config_file" ] || return 0
+
+  cr=$(printf '\r')
+  line_number=0
+  while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+    line_number=$((line_number + 1))
+    clean_line=${raw_line%"$cr"}
+    clean_line=${clean_line%%#*}
+    trimmed_line=${clean_line#"${clean_line%%[! 	]*}"}
+    trimmed_line=${trimmed_line%"${trimmed_line##*[! 	]}"}
+    [ -n "$trimmed_line" ] || continue
+
+    case "$clean_line" in
+      ' '* | '	'*)
+        printf 'feature_config: nested/indented line not supported at %s:%s (expected flat key: true|false)\n' "$config_file" "$line_number" >&2
+        exit 1
+        ;;
+      *:*)
+        entry_key=${clean_line%%:*}
+        entry_key=${entry_key#"${entry_key%%[! 	]*}"}
+        entry_key=${entry_key%"${entry_key##*[! 	]}"}
+        entry_value=${clean_line#*:}
+        entry_value=${entry_value#"${entry_value%%[! 	]*}"}
+        entry_value=${entry_value%"${entry_value##*[! 	]}"}
+        entry_value=$(strip_quotes "$entry_value")
+        if ! is_known_feature "$entry_key"; then
+          printf 'feature_config: unknown feature "%s" at %s:%s (see %s)\n' "$entry_key" "$config_file" "$line_number" "$catalog_file" >&2
+          exit 1
+        fi
+        set_feature "$entry_key" "$entry_value"
+        ;;
+      *)
+        printf 'feature_config: expected key: true|false at %s:%s: %s\n' "$config_file" "$line_number" "$trimmed_line" >&2
+        exit 1
+        ;;
+    esac
+  done <"$config_file"
+}
+
+apply_env_override() {
+  env_name=$1
+  feature_name=$2
+  eval "env_value=\${${env_name}:-}"
+  if [ -n "$env_value" ]; then
+    set_feature "$feature_name" "$env_value"
+  fi
+}
+
+enable_dependency() {
+  required_feature=$1
+  requester_feature=$2
+  if [ "$(get_feature "$required_feature")" != true ]; then
+    set_feature "$required_feature" true
+    printf 'feature_config: enabling %s (required by %s)\n' "$required_feature" "$requester_feature" >&2
+  fi
+}
+
+# 1. Load catalog from supported_features.tsv (all false), then layer config, override, and env overrides.
+load_feature_catalog
+load_config_file "${SUPER_PROJECTS_CONFIG:-${features_directory}/feature_config.yaml}"
+load_config_file "${SUPER_PROJECTS_CONFIG_OVERRIDE:-${features_directory}/feature_config.override.yaml}"
+
+for feature_name in $ALL_FEATURES; do
+  arg_name=$(get_build_arg_name "$feature_name")
+  if [ -n "$arg_name" ]; then
+    apply_env_override "$arg_name" "$feature_name"
+  else
+    upper_name=$(printf '%s' "$feature_name" | tr '[:lower:]' '[:upper:]')
+    apply_env_override "INSTALL_${upper_name}" "$feature_name"
+  fi
+done
+# Convenience aliases matching common short/long names.
+apply_env_override INSTALL_GH github_cli
+apply_env_override INSTALL_CHATGPT_DESKTOP chatgpt_desktop
+
+# 2. Resolve direct prerequisites.
+if [ "$(get_feature docker_buildx)" = true ]; then
+  enable_dependency docker_cli docker_buildx
+fi
+if [ "$(get_feature devcontainers_cli)" = true ]; then
+  enable_dependency nodejs devcontainers_cli
+fi
+if [ "$(get_feature gemini_cli)" = true ]; then
+  enable_dependency nodejs gemini_cli
+fi
+if [ "$(get_feature codex_cli)" = true ]; then
+  enable_dependency nodejs codex_cli
+fi
+if [ "$(get_feature vscode)" = true ]; then
+  enable_dependency desktop_gui vscode
+  enable_dependency vscode_remote vscode
+fi
+if [ "$(get_feature cursor)" = true ]; then
+  enable_dependency desktop_gui cursor
+  enable_dependency cursor_remote cursor
+fi
+if [ "$(get_feature antigravity)" = true ]; then
+  enable_dependency desktop_gui antigravity
+  enable_dependency antigravity_remote antigravity
+fi
+if [ "$(get_feature chatgpt_desktop)" = true ]; then
+  enable_dependency desktop_gui chatgpt_desktop
+fi
+if [ "$(get_feature claude_desktop)" = true ]; then
+  enable_dependency desktop_gui claude_desktop
+fi
+if [ "$(get_feature auto_start_chrome)" = true ]; then
+  enable_dependency chrome auto_start_chrome
+  enable_dependency desktop_gui auto_start_chrome
+fi
+if [ "$(get_feature chrome)" = true ]; then
+  enable_dependency curl chrome
+  enable_dependency desktop_gui chrome
+fi
+if [ "$(get_feature local_llm)" = true ]; then
+  enable_dependency python local_llm
+fi
+
+any_desktop_ide=false
+if [ "$(get_feature vscode)" = true ] || [ "$(get_feature cursor)" = true ] || [ "$(get_feature antigravity)" = true ]; then
+  any_desktop_ide=true
+fi
+
+build_target=minimal
+for build_feature in $BUILD_TIME_FEATURES; do
+  if [ "$(get_feature "$build_feature")" = true ]; then
+    build_target=devcontainer
+    break
+  fi
+done
+
+# 3. Write resolved-features.env for sibling initializeCommand hooks.
+env_tmp=$(mktemp "${automation_directory}/.resolved-features.XXXXXX")
+{
+  printf '%s\n' '# Written by write-compose-features. Do not edit.'
+  for feature_name in $ALL_FEATURES; do
+    upper_name=$(printf '%s' "$feature_name" | tr '[:lower:]' '[:upper:]')
+    printf 'FEATURE_%s=%s\n' "$upper_name" "$(get_feature "$feature_name")"
+  done
+  printf 'FEATURE_ANY_DESKTOP_IDE=%s\n' "$any_desktop_ide"
+  printf 'FEATURE_BUILD_TARGET=%s\n' "$build_target"
+} >"$env_tmp"
+
+# 4. Collect enabled named volumes.
+declared_volumes=""
+devcontainer_volume_lines=""
+
+add_dual_volume() {
+  volume_name=$1
+  container_path=$2
+  persist_subdir=$3
+  declared_volumes="${declared_volumes} ${volume_name}"
+  devcontainer_volume_lines="${devcontainer_volume_lines}      - \"${volume_name}:${container_path}\"
+      - \"${volume_name}:/workspaces/.devcontainer/persist/${persist_subdir}\"
+"
+}
+
+if [ "$(get_feature docker_cli)" = true ]; then
+  devcontainer_volume_lines="${devcontainer_volume_lines}      - /var/run/docker.sock:/var/run/docker.sock
+"
+fi
+if [ "$(get_feature git)" = true ]; then
+  add_dual_volume git-config /home/developer/.config/git git
+fi
+if [ "$(get_feature github_cli)" = true ]; then
+  add_dual_volume gh-data /home/developer/.config/gh gh
+fi
+if [ "$(get_feature mise)" = true ]; then
+  add_dual_volume mise-data /home/developer/.local/share/mise mise
+fi
+if [ "$(get_feature chrome)" = true ]; then
+  add_dual_volume chrome-devtools-mcp-profile /home/developer/chrome-profile chrome
+fi
+if [ "$(get_feature gemini_cli)" = true ] || [ "$(get_feature antigravity)" = true ] || [ "$(get_feature antigravity_remote)" = true ]; then
+  add_dual_volume gemini-data /home/developer/.gemini gemini
+fi
+if [ "$(get_feature codex_cli)" = true ] || [ "$(get_feature chatgpt_desktop)" = true ] ||
+  [ "$(get_feature vscode)" = true ] || [ "$(get_feature vscode_remote)" = true ] ||
+  [ "$(get_feature cursor)" = true ] || [ "$(get_feature cursor_remote)" = true ] ||
+  [ "$(get_feature antigravity)" = true ] || [ "$(get_feature antigravity_remote)" = true ]; then
+  add_dual_volume codex-state /home/developer/.codex codex
+fi
+if [ "$(get_feature chatgpt_desktop)" = true ]; then
+  add_dual_volume chatgpt-state /home/developer/.config/Codex chatgpt
+fi
+if [ "$(get_feature claude_cli)" = true ] || [ "$(get_feature claude_desktop)" = true ]; then
+  add_dual_volume claude-code-state /home/developer/.claude claude-code
+fi
+if [ "$(get_feature claude_desktop)" = true ]; then
+  add_dual_volume claude-desktop-state /home/developer/.config/Claude claude-desktop
+fi
+if [ "$(get_feature cursor_cli)" = true ] || [ "$(get_feature cursor)" = true ] || [ "$(get_feature cursor_remote)" = true ]; then
+  add_dual_volume cursor-data /home/developer/.cursor cursor
+  add_dual_volume cursor-config-state /home/developer/.config/cursor cursor-config
+fi
+if [ "$(get_feature cursor)" = true ]; then
+  add_dual_volume cursor-desktop-state /home/developer/.config/Cursor cursor-desktop
+fi
+if [ "$(get_feature cursor_remote)" = true ]; then
+  add_dual_volume cursor-server-state /home/developer/.cursor-server cursor-server
+fi
+if [ "$(get_feature vscode)" = true ]; then
+  add_dual_volume vscode-profile-state /home/developer/.config/Code vscode-profile
+  add_dual_volume vscode-extensions-state /home/developer/.vscode vscode-extensions
+fi
+if [ "$(get_feature vscode_remote)" = true ]; then
+  add_dual_volume vscode-server-state /home/developer/.vscode-server vscode-server
+fi
+if [ "$(get_feature antigravity)" = true ]; then
+  add_dual_volume antigravity-ide-state /home/developer/.antigravity-ide antigravity-ide
+  add_dual_volume antigravity-ide-profile-state "/home/developer/.config/Antigravity IDE" antigravity-ide-profile
+fi
+if [ "$(get_feature antigravity_remote)" = true ]; then
+  add_dual_volume antigravity-ide-server-state /home/developer/.antigravity-ide-server antigravity-ide-server
+fi
+
+# 5. Write compose.features.yaml.
+compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
+{
+  printf '%s\n' '# Written by write-compose-features. Do not edit.'
+  printf '%s\n' 'services:'
+  printf '%s\n' '  devcontainer:'
+  printf '%s\n' '    build:'
+  printf '      target: "%s"\n' "$build_target"
+  if [ "$build_target" = devcontainer ]; then
+    printf '%s\n' '      args:'
+    for build_feature in $BUILD_TIME_FEATURES; do
+      arg_name=$(get_build_arg_name "$build_feature")
+      printf '        %s: "%s"\n' "$arg_name" "$(get_feature "$build_feature")"
+    done
+  fi
+
+  printf '%s\n' '    environment:'
+  printf '      SUPER_PROJECTS_START_VNC: "%s"\n' "$(get_feature desktop_gui)"
+  printf '      SUPER_PROJECTS_AUTO_START_CHROME: "%s"\n' "$(get_feature auto_start_chrome)"
+  if [ "$(get_feature vscode)" = true ]; then
+    printf '%s\n' '      EDITOR: "code"'
+  elif [ "$(get_feature vim)" = true ]; then
+    printf '%s\n' '      EDITOR: "vim"'
+  fi
+  if [ "$(get_feature local_llm)" = true ]; then
+    printf '%s\n' '      OLLAMA_HOST: "http://local-llm:11434"'
+    printf '%s\n' '      GEMMA_MODEL: "gemma4:e2b"'
+    printf '%s\n' '      OLLAMA_CONTEXT_LENGTH: "8192"'
+  fi
+
+  if [ "$any_desktop_ide" = true ]; then
+    printf '%s\n' '    depends_on:'
+    printf '%s\n' '      editor-profile-init:'
+    printf '%s\n' '        condition: service_completed_successfully'
+  fi
+
+  if [ -n "$devcontainer_volume_lines" ]; then
+    printf '%s\n' '    volumes:'
+    printf '%s' "$devcontainer_volume_lines"
+  fi
+
+  if [ "$any_desktop_ide" = true ]; then
+    printf '%s\n' '  editor-profile-init:'
+    printf '%s\n' '    profiles: !reset []'
+    printf '%s\n' '    volumes:'
+    if [ "$(get_feature vscode)" = true ]; then
+      printf '%s\n' '      - vscode-profile-state:/profiles/vscode'
+    fi
+    if [ "$(get_feature cursor)" = true ]; then
+      printf '%s\n' '      - cursor-desktop-state:/profiles/cursor'
+    fi
+    if [ "$(get_feature antigravity)" = true ]; then
+      printf '%s\n' '      - antigravity-ide-profile-state:/profiles/antigravity-ide'
+    fi
+  fi
+
+  if [ "$(get_feature localhost_forward_proxy)" = true ]; then
+    printf '%s\n' '  localhost_forward_proxy:'
+    printf '%s\n' '    profiles: !reset []'
+  fi
+
+  if [ "$(get_feature local_llm)" = true ]; then
+    printf '%s\n' '  local-llm:'
+    printf '%s\n' '    profiles: !reset []'
+  fi
+
+  if [ -n "$declared_volumes" ]; then
+    printf '%s\n' 'volumes:'
+    for volume_name in $declared_volumes; do
+      printf '  %s: {}\n' "$volume_name"
+    done
+  fi
+} >"$compose_tmp"
+
+mv -f "$env_tmp" "$env_output"
+env_tmp=""
+mv -f "$compose_tmp" "$compose_output"
+compose_tmp=""

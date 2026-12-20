@@ -5,21 +5,70 @@ set -eu
 
 platform=${1:?platform}
 
+resolved_features=.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
+if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
+  while IFS='=' read -r _feature_key _feature_value || [ -n "$_feature_key" ]; do
+    if [ "$_feature_key" = FEATURE_BUILD_TARGET ]; then
+      case "$_feature_value" in
+        minimal | devcontainer) FEATURE_BUILD_TARGET=$_feature_value ;;
+      esac
+      continue
+    fi
+    case "$_feature_value" in
+      true | false) ;;
+      *) continue ;;
+    esac
+    case "$_feature_key" in
+      FEATURE_DOCKER_CLI) FEATURE_DOCKER_CLI=$_feature_value ;;
+      FEATURE_OPENSSH_CLIENT) FEATURE_OPENSSH_CLIENT=$_feature_value ;;
+      FEATURE_DESKTOP_GUI) FEATURE_DESKTOP_GUI=$_feature_value ;;
+      FEATURE_MISE) FEATURE_MISE=$_feature_value ;;
+      FEATURE_CHROME) FEATURE_CHROME=$_feature_value ;;
+      FEATURE_AUTO_START_CHROME) FEATURE_AUTO_START_CHROME=$_feature_value ;;
+      FEATURE_LOCAL_LLM) FEATURE_LOCAL_LLM=$_feature_value ;;
+      FEATURE_VSCODE_REMOTE) FEATURE_VSCODE_REMOTE=$_feature_value ;;
+      FEATURE_CURSOR_REMOTE) FEATURE_CURSOR_REMOTE=$_feature_value ;;
+      FEATURE_ANTIGRAVITY_REMOTE) FEATURE_ANTIGRAVITY_REMOTE=$_feature_value ;;
+    esac
+  done <"$resolved_features"
+fi
+
+# Always verify core container identity, workspace mount, and SSH socket bind.
 # shellcheck disable=SC2016
 devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
 test "$(id -un)" = developer
 test -d /workspaces/.devcontainer
 test -S /ssh-agent.sock
+'
+
+if [ "${FEATURE_DOCKER_CLI:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
 docker info >/dev/null
 socket_group=$(stat -c "%g" /var/run/docker.sock)
 id -G | tr " " "\n" | grep -qx "$socket_group"
+'
+fi
+
+if [ "${FEATURE_OPENSSH_CLIENT:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
 set +e
 ssh-add -l >/dev/null 2>&1
 ssh_add_status=$?
 set -e
 # 0 means the agent has keys. 1 means the agent is reachable and empty.
 test "$ssh_add_status" -eq 0 -o "$ssh_add_status" -eq 1
+'
+fi
+
+if [ "${FEATURE_DESKTOP_GUI:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
 ready=0
 attempt=0
 while [ "$attempt" -lt 12 ]; do
@@ -32,8 +81,85 @@ while [ "$attempt" -lt 12 ]; do
 done
 test "$ready" -eq 1
 '
+fi
 
-socket_file=.devcontainer/docker_compose_configuration_customizations/ssh_agent_socket/compose.ssh-agent-socket.yaml
+if [ "${FEATURE_MISE:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+command -v mise >/dev/null
+if [ -d "$HOME/.local/share/mise/installs" ]; then
+  installed_count=$(find "$HOME/.local/share/mise/installs" -mindepth 1 -maxdepth 1 ! -name ".mise-installs.toml" | wc -l)
+  test "$installed_count" -eq 0
+fi
+'
+fi
+
+if [ "${FEATURE_CHROME:-false}" = true ] && [ "${FEATURE_AUTO_START_CHROME:-false}" != true ]; then
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+if pgrep -f google-chrome >/dev/null 2>&1; then
+  echo "Chrome should not auto-start when auto_start_chrome is false" >&2
+  exit 1
+fi
+'
+fi
+
+if [ "${FEATURE_LOCAL_LLM:-false}" != true ]; then
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+if command -v ollama >/dev/null 2>&1; then
+  echo "ollama should not be installed when local_llm is false" >&2
+  exit 1
+fi
+if command -v lllm >/dev/null 2>&1; then
+  echo "lllm should not be installed when local_llm is false" >&2
+  exit 1
+fi
+'
+fi
+
+if [ "${FEATURE_BUILD_TARGET:-}" = minimal ]; then
+  container_id=$(docker ps --filter "label=devcontainer.local_folder=$(pwd)" --format '{{.ID}}' | head -n 1)
+  if [ -z "$container_id" ]; then
+    container_id=$(docker ps --filter "label=com.docker.compose.service=devcontainer" --format '{{.ID}}' | head -n 1)
+  fi
+  test -n "$container_id"
+
+  # Check logical unpacked rootfs bytes inside the container (consistent across overlay2 and containerd).
+  rootfs_size_bytes=$(devcontainer exec --workspace-folder . bash -c 'du -sb --one-file-system / 2>/dev/null | cut -f1')
+  echo "Minimal devcontainer rootfs size: ${rootfs_size_bytes} bytes"
+  test "$rootfs_size_bytes" -lt 100000000
+
+  image_id=$(docker inspect --format '{{.Image}}' "$container_id")
+  test -n "$image_id"
+  image_size_bytes=$(docker image inspect --format '{{.Size}}' "$image_id")
+  echo "Minimal devcontainer image size: ${image_size_bytes} bytes"
+
+  # Docker Desktop's containerd image store counts both 4 KB unpacked blocks and compressed OCI blobs
+  # (~117 MB for stock ubuntu:24.04), whereas classic overlay2 counts logical unpacked bytes (~78 MB).
+  if docker info --format '{{.DriverStatus}}' | grep -Fq 'io.containerd.snapshotter.v1'; then
+    test "$image_size_bytes" -lt 130000000
+  else
+    test "$image_size_bytes" -lt 100000000
+  fi
+
+  # Verify the minimal target adds negligible overhead (< 5 MB) over the base ubuntu:24.04 image.
+  if base_size_bytes=$(docker image inspect --format '{{.Size}}' ubuntu:24.04 2>/dev/null); then
+    overhead_bytes=$((image_size_bytes - base_size_bytes))
+    echo "Minimal overhead over ubuntu:24.04: ${overhead_bytes} bytes"
+    test "$overhead_bytes" -lt 5000000
+  fi
+
+  if [ "${FEATURE_VSCODE_REMOTE:-false}" != true ] &&
+    [ "${FEATURE_CURSOR_REMOTE:-false}" != true ] &&
+    [ "${FEATURE_ANTIGRAVITY_REMOTE:-false}" != true ]; then
+    volume_mounts=$(docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' "$container_id")
+    test -z "$volume_mounts"
+  fi
+fi
+
+socket_file=.devcontainer/config/automated_configuration_processes/ssh_agent_socket/compose.ssh-agent-socket.yaml
 if [ "$platform" = macos ]; then
   grep -F '/run/host-services/ssh-auth.sock' "$socket_file"
 else

@@ -3,16 +3,24 @@
 # separate workflow gets a new machine and would build the image again.
 # GitHub does not host Debian runners, so the Linux leg uses ubuntu-24.04.
 # The macOS leg uses an Intel runner and Docker Desktop. Apple Silicon hosted
-# runners cannot start a Linux VM. Pull requests set every optional install to
-# false. Run this workflow manually and check "install all" to build Cursor,
-# VS Code, Antigravity IDE, ChatGPT, Claude Desktop, and the CLIs.
+# runners cannot start a Linux VM.
+# CI shorthands (`minimal`, `tracked`, `all`) simply map into a flat
+# feature_config.override.yaml file setting feature flags to true/false.
 name: devcontainer up
 
 on:
   workflow_dispatch:
     inputs:
+      feature_set:
+        description: CI shorthand feature mapping (minimal=all false, tracked=feature_config.yaml as-is, all=all true)
+        type: choice
+        default: minimal
+        options:
+          - minimal
+          - tracked
+          - all
       install_all:
-        description: Install Cursor, VS Code, Antigravity IDE, ChatGPT, Claude Desktop, and the CLIs
+        description: Legacy alias for feature_set=all
         type: boolean
         default: false
   pull_request:
@@ -27,7 +35,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: devcontainer-up-${{ github.ref }}-${{ github.event_name }}-${{ inputs.install_all }}
+  group: devcontainer-up-${{ github.ref }}-${{ github.event_name }}-${{ inputs.feature_set }}-${{ inputs.install_all }}
   cancel-in-progress: true
 
 jobs:
@@ -36,27 +44,26 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
     env:
-      INSTALL_CURSOR: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
-      INSTALL_VSCODE: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
-      INSTALL_ANTIGRAVITY: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
-      INSTALL_CHATGPT: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
-      INSTALL_CLAUDE_DESKTOP: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
-      INSTALL_GEMINI_CLI: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
-      INSTALL_CODEX_CLI: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
-      INSTALL_CURSOR_CLI: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
-      INSTALL_CLAUDE_CLI: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'true' || 'false' }}
+      CI_FEATURE_SET: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'all' || (github.event_name == 'workflow_dispatch' && inputs.feature_set) || matrix.feature_set }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-24.04
-            label: ubuntu-24.04
+            label: ubuntu-24.04 minimal
             platform: linux
-            timeout: 90
+            feature_set: minimal
+            timeout: 30
+          - os: ubuntu-24.04
+            label: ubuntu-24.04 tracked config
+            platform: linux
+            feature_set: tracked
+            timeout: 60
           - os: macos-26-intel
-            label: macOS Intel, Docker Desktop
+            label: macOS Intel minimal, Docker Desktop
             platform: macos
-            timeout: 120
+            feature_set: minimal
+            timeout: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -82,6 +89,26 @@ jobs:
       # repository.
       - name: Install Docker Compose
         run: bash .github/devcontainer-ci/install-docker-compose.sh
+
+      - name: Write CI feature mapping override
+        run: |
+          feature_dir=.devcontainer/config/feature_config
+          catalog="$feature_dir/automated_configuration_processes/supported_features.tsv"
+          case "$CI_FEATURE_SET" in
+            minimal)
+              awk -F'\t' 'NR > 1 && NF >= 2 { print $1 ": false" }' "$catalog" > "$feature_dir/feature_config.override.yaml"
+              ;;
+            all)
+              awk -F'\t' 'NR > 1 && NF >= 2 { print $1 ": true" }' "$catalog" > "$feature_dir/feature_config.override.yaml"
+              ;;
+            tracked)
+              rm -f "$feature_dir/feature_config.override.yaml"
+              ;;
+            *)
+              echo "Unsupported CI_FEATURE_SET: $CI_FEATURE_SET" >&2
+              exit 1
+              ;;
+          esac
 
       - name: Start the devcontainer
         env:

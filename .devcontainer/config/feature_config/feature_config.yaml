@@ -1,0 +1,66 @@
+# Shared feature flags for super_projects (flat single-level key: true|false YAML).
+#
+# See feature_information.md in this directory for each feature's size, purpose,
+# description, environment effects, and referencing files (and
+# automated_configuration_processes/supported_features.tsv for the authoritative
+# plain-text list read by scripts).
+#
+# Edit this file to set defaults for your team or organization.
+# For machine-local overrides (gitignored), copy the example file:
+#   cp .devcontainer/config/feature_config/feature_config.override.example.yaml \
+#      .devcontainer/config/feature_config/feature_config.override.yaml
+#
+# Any feature omitted from both files is false.
+# Setting every feature to false builds a minimal Ubuntu 24.04 container (< 100 MB total).
+
+# Core command-line utilities
+curl: true
+openssh_client: true
+git: true
+core_cli_tools: true
+poppler_utils: true
+ffmpeg: true
+docker_cli: true
+docker_buildx: true
+devcontainers_cli: true
+
+# Git repository providers
+github_cli: true
+
+# Cloud service provider tools
+azure_cli: false
+
+# Language runtimes
+nodejs: true
+python: true
+
+# Runtime managers and build toolchains
+mise: true
+build_toolchain: true
+
+# Virtual desktop and browser (supports Chrome DevTools MCP and GUI tools)
+desktop_gui: true
+chrome: true
+fonts_noto_cjk: true
+auto_start_chrome: true
+
+# Optional sidecar services
+localhost_forward_proxy: false
+local_llm: false
+
+# IDEs
+vim: true
+vscode: false
+cursor: false
+antigravity: false
+vscode_remote: true
+cursor_remote: true
+antigravity_remote: true
+
+# AI CLIs and desktop apps (opt-in)
+gemini_cli: false
+codex_cli: false
+cursor_cli: false
+claude_cli: false
+chatgpt_desktop: false
+claude_desktop: false

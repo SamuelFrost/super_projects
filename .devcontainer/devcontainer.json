@@ -4,42 +4,36 @@
   "name": "super_projects",
   "dockerComposeFile": [
     "compose.yaml",
-    "docker_compose_configuration_customizations/architecture/compose.architecture.yaml",
-    "docker_compose_configuration_customizations/naming/compose.naming.yaml",
-    "docker_compose_configuration_customizations/naming/compose.naming.override.yaml",
-    "docker_compose_configuration_customizations/host_filesystem_compatibility/compose.user-ids.yaml",
-    "docker_compose_configuration_customizations/host_filesystem_compatibility/compose.project-directory.yaml",
-    "docker_compose_configuration_customizations/host_ide_settings/compose.host-ide-settings.yaml",
-    "docker_compose_configuration_customizations/ssh_agent_socket/compose.ssh-agent-socket.yaml",
-    "docker_compose_configuration_customizations/ssh_known_hosts/compose.ssh-known-hosts.yaml",
-    "docker_compose_configuration_customizations/lllm/compose.lllm.yaml",
-    "docker_compose_configuration_customizations/lllm/compose.lllm.override.yaml",
-    "docker_compose_configuration_customizations/miscellaneous_overrides/compose.miscellaneous.yaml",
-    "docker_compose_configuration_customizations/miscellaneous_overrides/compose.miscellaneous.override.yaml"
+    "config/automated_configuration_processes/architecture/compose.architecture.yaml",
+    "config/naming/compose.naming.yaml",
+    "config/naming/compose.naming.override.yaml",
+    "config/automated_configuration_processes/host_filesystem_compatibility/compose.user-ids.yaml",
+    "config/automated_configuration_processes/host_filesystem_compatibility/compose.project-directory.yaml",
+    "config/automated_configuration_processes/host_ide_settings/compose.host-ide-settings.yaml",
+    "config/automated_configuration_processes/ssh_agent_socket/compose.ssh-agent-socket.yaml",
+    "config/automated_configuration_processes/ssh_known_hosts/compose.ssh-known-hosts.yaml",
+    "config/lllm/compose.lllm.yaml",
+    "config/feature_config/automated_configuration_processes/compose.features.yaml",
+    "config/lllm/compose.lllm.override.yaml",
+    "config/miscellaneous_overrides/compose.miscellaneous.yaml",
+    "config/miscellaneous_overrides/compose.miscellaneous.override.yaml"
   ],
   "service": "devcontainer",
   // devcontainer.json customization for workspaceFolder is pending for devcontainer extends feature (see status: https://github.com/devcontainers/spec/issues/22)
   "workspaceFolder": "/workspaces/",
   "shutdownAction": "none",
   // "remoteUser": "developer",
-  // initializeCommand supplies the host UID to the image build.
+  // initializeCommand supplies the host UID and resolved feature_config.yaml flags.
   "updateRemoteUserUID": false,
-  // Host setup: ssh-agent, generated Compose files, and persist dirs.
+  // Host setup: feature config, ssh-agent, generated Compose files, and persist dirs.
   // Falls back to initializeCommand.cmd when Windows runs this via cmd.exe to support WSL.
   "initializeCommand": "sh .devcontainer/scripts/shell/initializeCommand.sh || call \"${localWorkspaceFolder}/.devcontainer/scripts/shell/initializeCommand.cmd\"",
-  "postStartCommand": "ensure-auth && print-cursor-worker-hint",
+  "postStartCommand": "ensure-auth && { ! command -v print-cursor-worker-hint >/dev/null 2>&1 || print-cursor-worker-hint; }",
   "otherPortsAttributes": {
     "onAutoForward": "ignore"
   },
-  // Features are largely handled by the Dockerfile directly for finer control,
-  // but the equivalent devcontainer features are listed here for reference.
-  "features": {
-    // "ghcr.io/devcontainers/features/github-cli:1": {},
-    // "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {
-    //   "moby": false,
-    //   "dockerDashComposeVersion": "v2"
-    // }
-  },
+  // super_project features are controlled through .devcontainer/config/feature_config/feature_config.yaml (and feature_config.override.yaml). But should be compatible with devcontainer features if you desire to use them. (note, will not work with ./not_devcontainer command)
+  "features": {},
   "customizations": {
     "vscode": {
       "extensions": [

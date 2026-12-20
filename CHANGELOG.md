@@ -28,7 +28,7 @@ Local overrides are not migrated automatically. Run these steps **before** rebui
 3. **Update moved overrides if needed:**
    - `compose.lllm.override.yaml`: remove any `profiles:` line (it overrides `compose.features.yaml`).
    - `compose.naming.override.yaml`: keep the `super_projects_default` key and change only its `name`, or use `networks: !override` to replace networks (mirror on `local-llm` if enabled).
-4. **Enable opt-in features** in `.devcontainer/config/feature_config/feature_config.override.yaml` (copy from `feature_config.override.example.yaml`; see [`feature_information.md`](.devcontainer/config/feature_config/feature_information.md)). To restore all `0.1.0` defaults:
+4. **Enable opt-in features** in `.devcontainer/config/feature_config/feature_config.override.yaml` (copy from `feature_config.override.example.yaml`; see [`feature_information.md`](.devcontainer/config/feature_config/feature_information.md)). For host-attached remote IDEs without installing desktop binaries, enable `vscode_remote`, `cursor_remote`, or `antigravity_remote` (each also mounts its shared agent/conversation state volumes). To restore all `0.1.0` defaults:
    ```yaml
    azure_cli: true
    localhost_forward_proxy: true

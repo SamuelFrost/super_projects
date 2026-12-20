@@ -309,22 +309,25 @@ fi
 if [ "$(get_feature chrome)" = true ]; then
   add_dual_volume chrome-devtools-mcp-profile /home/developer/chrome-profile chrome
 fi
-if [ "$(get_feature gemini_cli)" = true ]; then
+if [ "$(get_feature gemini_cli)" = true ] || [ "$(get_feature antigravity)" = true ] || [ "$(get_feature antigravity_remote)" = true ]; then
   add_dual_volume gemini-data /home/developer/.gemini gemini
 fi
-if [ "$(get_feature codex_cli)" = true ]; then
+if [ "$(get_feature codex_cli)" = true ] || [ "$(get_feature chatgpt_desktop)" = true ] ||
+  [ "$(get_feature vscode)" = true ] || [ "$(get_feature vscode_remote)" = true ] ||
+  [ "$(get_feature cursor)" = true ] || [ "$(get_feature cursor_remote)" = true ] ||
+  [ "$(get_feature antigravity)" = true ] || [ "$(get_feature antigravity_remote)" = true ]; then
   add_dual_volume codex-state /home/developer/.codex codex
 fi
 if [ "$(get_feature chatgpt_desktop)" = true ]; then
   add_dual_volume chatgpt-state /home/developer/.config/Codex chatgpt
 fi
-if [ "$(get_feature claude_cli)" = true ]; then
+if [ "$(get_feature claude_cli)" = true ] || [ "$(get_feature claude_desktop)" = true ]; then
   add_dual_volume claude-code-state /home/developer/.claude claude-code
 fi
 if [ "$(get_feature claude_desktop)" = true ]; then
   add_dual_volume claude-desktop-state /home/developer/.config/Claude claude-desktop
 fi
-if [ "$(get_feature cursor_cli)" = true ] || [ "$(get_feature cursor)" = true ]; then
+if [ "$(get_feature cursor_cli)" = true ] || [ "$(get_feature cursor)" = true ] || [ "$(get_feature cursor_remote)" = true ]; then
   add_dual_volume cursor-data /home/developer/.cursor cursor
   add_dual_volume cursor-config-state /home/developer/.config/cursor cursor-config
 fi

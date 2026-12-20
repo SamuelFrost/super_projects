@@ -884,7 +884,7 @@ Persists the VS Code remote server volume across rebuilds without installing the
 <summary>Environment effects</summary>
 
 - Runtime-only flag (keeps the `minimal` build target when no build-time features are enabled).
-- Declares and dual-mounts the `vscode-server-state` named volume at `/home/developer/.vscode-server` and `.devcontainer/persist/vscode-server`, and creates `.devcontainer/persist/vscode-server` during host init.
+- Declares and dual-mounts `vscode-server-state` (`~/.vscode-server`) and shared `codex-state` (`~/.codex`, used by the `openai.chatgpt` extension), and creates matching `.devcontainer/persist/` directories during host init.
 - Preserves host VS Code remote server binaries, extensions, and workspace state across rebuilds; automatically enabled by `vscode`.
 
 </details>
@@ -914,7 +914,7 @@ Persists the Cursor remote server volume across rebuilds without installing the 
 <summary>Environment effects</summary>
 
 - Runtime-only flag (keeps the `minimal` build target when no build-time features are enabled).
-- Declares and dual-mounts the `cursor-server-state` named volume at `/home/developer/.cursor-server` and `.devcontainer/persist/cursor-server`, and creates `.devcontainer/persist/cursor-server` during host init.
+- Declares and dual-mounts `cursor-server-state` (`~/.cursor-server`), shared `cursor-data` (`~/.cursor`), `cursor-config-state` (`~/.config/cursor`), and `codex-state` (`~/.codex`, used by the `openai.chatgpt` extension), and creates matching `.devcontainer/persist/` directories during host init.
 - Preserves host Cursor remote server binaries, extensions, and workspace state across rebuilds; automatically enabled by `cursor`.
 
 </details>
@@ -944,7 +944,7 @@ Persists the Antigravity IDE remote server volume across rebuilds without instal
 <summary>Environment effects</summary>
 
 - Runtime-only flag (keeps the `minimal` build target when no build-time features are enabled).
-- Declares and dual-mounts the `antigravity-ide-server-state` named volume at `/home/developer/.antigravity-ide-server` and `.devcontainer/persist/antigravity-ide-server`, and creates `.devcontainer/persist/antigravity-ide-server` during host init.
+- Declares and dual-mounts `antigravity-ide-server-state` (`~/.antigravity-ide-server`), shared `gemini-data` (`~/.gemini`, where Antigravity stores conversations and agent state), and `codex-state` (`~/.codex`), and creates matching `.devcontainer/persist/` directories during host init.
 - Preserves host Antigravity IDE remote server binaries, extensions, and workspace state across rebuilds; automatically enabled by `antigravity`.
 
 </details>
@@ -979,7 +979,7 @@ Installs the Google Gemini CLI (`@google/gemini-cli`) with a persisted state vol
 
 - Runs the `gemini-cli` builder stage to install `@google/gemini-cli` into `/home/developer/.npm-global/`.
 - Keeps `super-projects-gemini.desktop` when `desktop_gui` is `true`.
-- Declares and dual-mounts the `gemini-data` named volume at `/home/developer/.gemini` and `.devcontainer/persist/gemini`, and creates `.devcontainer/persist/gemini` during host init.
+- Declares and dual-mounts `gemini-data` (`~/.gemini`, shared with `antigravity` and `antigravity_remote`) and `.devcontainer/persist/gemini`, and creates `.devcontainer/persist/gemini` during host init.
 - Automatically enables `nodejs`; switches the Dockerfile build target to `devcontainer`.
 
 </details>
@@ -1014,7 +1014,7 @@ Installs the OpenAI Codex CLI (`@openai/codex`) with a persisted state volume.
 
 - Runs the `codex-cli` builder stage to install `@openai/codex` into `/home/developer/.npm-global/`.
 - Keeps `super-projects-codex.desktop` when `desktop_gui` is `true`.
-- Declares and dual-mounts the `codex-state` named volume at `/home/developer/.codex` and `.devcontainer/persist/codex`, and creates `.devcontainer/persist/codex` during host init.
+- Declares and dual-mounts `codex-state` (`~/.codex`, shared with `chatgpt_desktop` and enabled IDEs) and `.devcontainer/persist/codex`, and creates `.devcontainer/persist/codex` during host init.
 - Automatically enables `nodejs`; switches the Dockerfile build target to `devcontainer`.
 
 </details>
@@ -1050,7 +1050,7 @@ Installs the Cursor Agent CLI (`agent`) with persisted login and session volumes
 - Runs the `cursor-cli` native installer stage into `/home/developer/.local/`.
 - Installs `/usr/local/bin/print-cursor-worker-hint` (invoked by `super-projects-startup` and `devcontainer.json` `postStartCommand`).
 - Keeps `super-projects-cursor.desktop` when `desktop_gui` is `true`.
-- Declares and dual-mounts `cursor-data` (`~/.cursor`) and `cursor-config-state` (`~/.config/cursor`), and creates `.devcontainer/persist/cursor` and `.devcontainer/persist/cursor-config` during host init.
+- Declares and dual-mounts `cursor-data` (`~/.cursor`) and `cursor-config-state` (`~/.config/cursor`), shared with `cursor` and `cursor_remote`, and creates `.devcontainer/persist/cursor` and `.devcontainer/persist/cursor-config` during host init.
 - Switches the Dockerfile build target from `minimal` to `devcontainer`.
 
 </details>
@@ -1088,7 +1088,7 @@ Installs the Claude Code CLI (`claude`, stable channel) with a persisted config 
 
 - Runs the `claude-cli` native installer stage (stable channel) into `/home/developer/.local/`.
 - Keeps `super-projects-claude.desktop` when `desktop_gui` is `true`.
-- Declares and dual-mounts the `claude-code-state` named volume at `/home/developer/.claude` (`CLAUDE_CONFIG_DIR`) and `.devcontainer/persist/claude-code`, and creates `.devcontainer/persist/claude-code` during host init.
+- Declares and dual-mounts `claude-code-state` (`~/.claude`, `CLAUDE_CONFIG_DIR`, shared with `claude_desktop`) and `.devcontainer/persist/claude-code`, and creates `.devcontainer/persist/claude-code` during host init.
 - Switches the Dockerfile build target from `minimal` to `devcontainer`.
 
 </details>
@@ -1122,7 +1122,7 @@ Installs the ChatGPT Linux desktop app inside VNC with a persisted profile volum
 <summary>Environment effects</summary>
 
 - Runs the `chatgpt-desktop-download` stage to install `chatgpt_<arch>.deb` and rewrites `chatgpt.desktop` with `--disable-gpu` onto `~/Desktop`.
-- Declares and dual-mounts the `chatgpt-state` named volume at `/home/developer/.config/Codex` and `.devcontainer/persist/chatgpt`, and creates `.devcontainer/persist/chatgpt` during host init.
+- Declares and dual-mounts `chatgpt-state` (`~/.config/Codex`) and shared `codex-state` (`~/.codex`), and creates matching `.devcontainer/persist/` directories during host init.
 - Also accepts the `INSTALL_CHATGPT_DESKTOP` environment variable override alias.
 - Automatically enables `desktop_gui`; switches the Dockerfile build target to `devcontainer`.
 
@@ -1158,7 +1158,7 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 <summary>Environment effects</summary>
 
 - Runs the `claude-desktop-package` stage to install `claude-desktop` plus its APT repo/keyring, and rewrites `com.anthropic.Claude.desktop` with `--disable-gpu` onto `~/Desktop`.
-- Declares and dual-mounts the `claude-desktop-state` named volume at `/home/developer/.config/Claude` and `.devcontainer/persist/claude-desktop`, and creates `.devcontainer/persist/claude-desktop` during host init.
+- Declares and dual-mounts `claude-desktop-state` (`~/.config/Claude`) and shared `claude-code-state` (`~/.claude`), and creates matching `.devcontainer/persist/` directories during host init.
 - Automatically enables `desktop_gui`; switches the Dockerfile build target to `devcontainer`.
 
 </details>

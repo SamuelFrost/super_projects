@@ -6,12 +6,12 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `c
 
 | Shortcut | Docker volume | Container mount | Contents |
 |----------|---------------|-----------------|----------|
-| `codex/` | `<name>_codex-state` | `~/.codex` | Codex login, settings, and sessions |
+| `codex/` | `<name>_codex-state` | `~/.codex` | Codex CLI, ChatGPT desktop, and IDE `openai.chatgpt` extension state and sessions |
 | `chatgpt/` | `<name>_chatgpt-state` | `~/.config/Codex` | ChatGPT desktop profile |
-| `claude-code/` | `<name>_claude-code-state` | `~/.claude` | Claude Code login, settings, and sessions |
+| `claude-code/` | `<name>_claude-code-state` | `~/.claude` | Claude Code CLI and Claude Desktop shared config and sessions |
 | `claude-desktop/` | `<name>_claude-desktop-state` | `~/.config/Claude` | Claude Desktop profile |
-| `cursor/` | `<name>_cursor-data` | `~/.cursor` | Cursor Agent state and sessions |
-| `cursor-config/` | `<name>_cursor-config-state` | `~/.config/cursor` | Cursor Agent Linux login and configuration |
+| `cursor/` | `<name>_cursor-data` | `~/.cursor` | Cursor Agent, desktop, and remote IDE state, plans, and sessions |
+| `cursor-config/` | `<name>_cursor-config-state` | `~/.config/cursor` | Cursor Agent, desktop, and remote IDE Linux login and configuration |
 | `cursor-desktop/` | `<name>_cursor-desktop-state` | `~/.config/Cursor` | Cursor IDE profile |
 | `cursor-server/` | `<name>_cursor-server-state` | `~/.cursor-server` | Cursor remote server, extensions, settings, and remote workspace state |
 | `vscode-profile/` | `<name>_vscode-profile-state` | `~/.config/Code` | VS Code settings, workspace state, chat history, and account profile |
@@ -20,7 +20,7 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `c
 | `antigravity-ide-profile/` | `<name>_antigravity-ide-profile-state` | `~/.config/Antigravity IDE` | Antigravity IDE settings, workspace state, chat history, and account profile |
 | `antigravity-ide/` | `<name>_antigravity-ide-state` | `~/.antigravity-ide` | Antigravity IDE local extensions and CLI state |
 | `antigravity-ide-server/` | `<name>_antigravity-ide-server-state` | `~/.antigravity-ide-server` | Antigravity IDE remote server, extensions, settings, and remote workspace state |
-| `gemini/` | `<name>_gemini-data` | `~/.gemini` | Gemini CLI login, sessions, settings, and caches |
+| `gemini/` | `<name>_gemini-data` | `~/.gemini` | Gemini CLI and Antigravity IDE conversations, sessions, settings, and caches |
 | `chrome/` | `<name>_chrome-devtools-mcp-profile` | `~/chrome-profile` | Browser logins, profiles, extensions; Gemini web app; separate `pwa/` profile |
 | `gh/` | `<name>_gh-data` | `~/.config/gh` | GitHub CLI authentication |
 | `git/` | `<name>_git-config` | `~/.config/git` | Git configuration |

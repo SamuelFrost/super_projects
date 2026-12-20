@@ -65,12 +65,21 @@ create_persist_dir() {
 [ "${FEATURE_GITHUB_CLI:-false}" = true ] && create_persist_dir gh
 [ "${FEATURE_MISE:-false}" = true ] && create_persist_dir mise
 [ "${FEATURE_CHROME:-false}" = true ] && create_persist_dir chrome
-[ "${FEATURE_GEMINI_CLI:-false}" = true ] && create_persist_dir gemini
-[ "${FEATURE_CODEX_CLI:-false}" = true ] && create_persist_dir codex
+if [ "${FEATURE_GEMINI_CLI:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY_REMOTE:-false}" = true ]; then
+  create_persist_dir gemini
+fi
+if [ "${FEATURE_CODEX_CLI:-false}" = true ] || [ "${FEATURE_CHATGPT_DESKTOP:-false}" = true ] ||
+  [ "${FEATURE_VSCODE:-false}" = true ] || [ "${FEATURE_VSCODE_REMOTE:-false}" = true ] ||
+  [ "${FEATURE_CURSOR:-false}" = true ] || [ "${FEATURE_CURSOR_REMOTE:-false}" = true ] ||
+  [ "${FEATURE_ANTIGRAVITY:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY_REMOTE:-false}" = true ]; then
+  create_persist_dir codex
+fi
 [ "${FEATURE_CHATGPT_DESKTOP:-false}" = true ] && create_persist_dir chatgpt
-[ "${FEATURE_CLAUDE_CLI:-false}" = true ] && create_persist_dir claude-code
+if [ "${FEATURE_CLAUDE_CLI:-false}" = true ] || [ "${FEATURE_CLAUDE_DESKTOP:-false}" = true ]; then
+  create_persist_dir claude-code
+fi
 [ "${FEATURE_CLAUDE_DESKTOP:-false}" = true ] && create_persist_dir claude-desktop
-if [ "${FEATURE_CURSOR_CLI:-false}" = true ] || [ "${FEATURE_CURSOR:-false}" = true ]; then
+if [ "${FEATURE_CURSOR_CLI:-false}" = true ] || [ "${FEATURE_CURSOR:-false}" = true ] || [ "${FEATURE_CURSOR_REMOTE:-false}" = true ]; then
   create_persist_dir cursor
   create_persist_dir cursor-config
 fi

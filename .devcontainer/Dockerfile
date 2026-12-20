@@ -60,6 +60,10 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.vscode-server \
        /home/developer/.cursor-server \
        /home/developer/.antigravity-ide-server \
+       /home/developer/.gemini \
+       /home/developer/.codex \
+       /home/developer/.cursor \
+       /home/developer/.config/cursor \
   && touch /home/developer/.ssh/known_hosts \
   && chown -R developer:developer /home/developer
 

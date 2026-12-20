@@ -15,7 +15,7 @@ Follows [Semantic Versioning](https://semver.org/) and [Keep a Changelog](https:
 Local overrides are not migrated automatically. Run these steps **before** rebuilding:
 
 1. **Stop the `0.1.0` stack** (`./not_devcontainer down`, or `docker compose -p <old_name> down` if already on `0.2.0`).
-2. **Move local overrides and remove the legacy directory** (`mv -f` overwrites empty placeholders from an accidental start; skip missing files):
+2. **Move local overrides and remove the legacy directory** (`mv -f` overwrites empty placeholders from an accidental start; skip missing files; do not run `git add` before deleting the legacy directory because its paths are no longer gitignored):
    ```sh
    mv -f .devcontainer/docker_compose_configuration_customizations/naming/compose.naming.override.yaml \
          .devcontainer/config/naming/compose.naming.override.yaml

@@ -93,12 +93,13 @@ jobs:
       - name: Write CI feature mapping override
         run: |
           feature_dir=.devcontainer/config/feature_config
+          catalog="$feature_dir/automated_configuration_processes/supported_features.tsv"
           case "$CI_FEATURE_SET" in
             minimal)
-              sed -E 's/^([a-z0-9_]+):[[:space:]]*true/\1: false/' "$feature_dir/feature_config.yaml" > "$feature_dir/feature_config.override.yaml"
+              awk -F'\t' 'NR > 1 && NF >= 2 { print $1 ": false" }' "$catalog" > "$feature_dir/feature_config.override.yaml"
               ;;
             all)
-              sed -E 's/^([a-z0-9_]+):[[:space:]]*false/\1: true/' "$feature_dir/feature_config.yaml" > "$feature_dir/feature_config.override.yaml"
+              awk -F'\t' 'NR > 1 && NF >= 2 { print $1 ": true" }' "$catalog" > "$feature_dir/feature_config.override.yaml"
               ;;
             tracked)
               rm -f "$feature_dir/feature_config.override.yaml"

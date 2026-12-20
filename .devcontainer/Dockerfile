@@ -387,6 +387,7 @@ FROM ollama-bin-${INSTALL_LOCAL_LLM} AS ollama-bin
 # apt-lists cache avoids repeating `apt-get update` across layers.
 # ------------------------------------------------------------------------------
 FROM ubuntu:${UBUNTU_VERSION} AS runtime
+ARG UBUNTU_VERSION
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 WORKDIR /workspaces
 
@@ -415,7 +416,7 @@ ARG INSTALL_VIM=false
 ARG INSTALL_POPPLER_UTILS=false
 ARG INSTALL_PYTHON=false
 
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     set --; \
     if [ "$INSTALL_CURL" = "true" ]; then set -- "$@" ca-certificates curl gnupg; fi; \
     if [ "$INSTALL_OPENSSH_CLIENT" = "true" ]; then set -- "$@" openssh-client; fi; \
@@ -443,7 +444,7 @@ ENV LANG=en_US.UTF-8 \
 
 # Native compiler toolchain and source-build libraries (separate layer for cache reuse).
 ARG INSTALL_BUILD_TOOLCHAIN=false
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     if [ "$INSTALL_BUILD_TOOLCHAIN" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
       && apt-get install -y --no-install-recommends \
@@ -455,7 +456,7 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
 
 # Media processing and virtual-desktop capture (ffmpeg, separate layer for cache reuse).
 ARG INSTALL_FFMPEG=false
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     if [ "$INSTALL_FFMPEG" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
       && apt-get install -y --no-install-recommends ffmpeg; \
@@ -463,7 +464,7 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
 
 # GitHub CLI (gh)
 ARG INSTALL_GITHUB_CLI=false
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     --mount=from=gh-package,source=/stage,target=/tmp/gh-package \
     if [ "$INSTALL_GITHUB_CLI" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
@@ -474,7 +475,7 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
 
 # Docker CLI + Compose + optional Buildx
 ARG INSTALL_DOCKER_CLI=false
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     --mount=from=docker-package,source=/stage,target=/tmp/docker-package \
     if [ "$INSTALL_DOCKER_CLI" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
@@ -485,7 +486,7 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
 
 # Azure CLI (az)
 ARG INSTALL_AZURE_CLI=false
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     --mount=from=azure-package,source=/stage,target=/tmp/azure-package \
     if [ "$INSTALL_AZURE_CLI" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
@@ -503,7 +504,7 @@ ENV DISPLAY=:99 \
     CHROME_REMOTE_DEBUGGING_PORT=9223 \
     LIBGL_ALWAYS_SOFTWARE=1
 
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     if [ "$INSTALL_DESKTOP_GUI" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
       && apt-get install -y --no-install-recommends \
@@ -524,7 +525,7 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
 # Google Chrome + fonts
 ARG INSTALL_CHROME=false
 ARG INSTALL_FONTS_NOTO_CJK=false
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     --mount=from=chrome-package,source=/stage,target=/tmp/chrome-package \
     if [ "$INSTALL_CHROME" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
@@ -543,7 +544,7 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
 
 # mise version manager
 ARG INSTALL_MISE=false
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     --mount=from=mise-package,source=/stage,target=/tmp/mise-package \
     if [ "$INSTALL_MISE" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
@@ -554,7 +555,7 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
 
 # Optional Linux desktop applications (each in its own layer for cache reuse).
 ARG INSTALL_CURSOR=false
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     --mount=from=cursor-desktop-download,source=/stage,target=/tmp/cursor-download \
     if [ "$INSTALL_CURSOR" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
@@ -562,7 +563,7 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     fi
 
 ARG INSTALL_CHATGPT=false
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     --mount=from=chatgpt-desktop-download,source=/stage,target=/tmp/chatgpt-download \
     if [ "$INSTALL_CHATGPT" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
@@ -570,7 +571,7 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     fi
 
 ARG INSTALL_CLAUDE_DESKTOP=false
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     --mount=from=claude-desktop-package,source=/stage,target=/tmp/claude-desktop \
     if [ "$INSTALL_CLAUDE_DESKTOP" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
@@ -581,7 +582,7 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     fi
 
 ARG INSTALL_VSCODE=false
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     --mount=from=vscode-package,source=/stage,target=/tmp/vscode-package \
     if [ "$INSTALL_VSCODE" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
@@ -591,7 +592,7 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     fi
 
 ARG INSTALL_ANTIGRAVITY=false
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     --mount=from=antigravity-ide-download,source=/stage,target=/tmp/antigravity-download \
     if [ "$INSTALL_ANTIGRAVITY" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
@@ -637,7 +638,7 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
 
 # Node.js 24 LTS (installed after desktop apps so Node updates do not bust desktop cache).
 ARG INSTALL_NODEJS=false
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     --mount=from=node-package,source=/stage,target=/tmp/node-package \
     if [ "$INSTALL_NODEJS" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \

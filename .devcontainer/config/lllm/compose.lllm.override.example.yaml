@@ -24,7 +24,9 @@ services:
       # How long the model stays loaded after the last request. The tracked default is 5m.
       OLLAMA_KEEP_ALIVE: "20m"
 
-    # Enable/disable via `local_llm` in feature_config.override.yaml (or COMPOSE_PROFILES=local-llm).
+    # Full local LLM setup (ollama CLI, lllm, and sidecar) requires `local_llm: true`
+    # in feature_config.override.yaml and container recreation (`devcontainer up --remove-existing-container`).
+    # `COMPOSE_PROFILES=local-llm` starts only the Ollama sidecar without `INSTALL_LOCAL_LLM` or `lllm`.
     # Do not set `profiles:` here; it overrides compose.features.yaml.
 
     # Uncomment to cap CPUs.

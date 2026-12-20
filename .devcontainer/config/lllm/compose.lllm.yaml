@@ -1,7 +1,8 @@
 # Gemma 4 via Ollama, on this checkout's Compose project and network.
 # Opt-in sidecar: disabled by default via `profiles: ["local-llm"]`.
-# Enable by setting `local_llm: true` in feature_config/feature_config.override.yaml
-# (or ad-hoc with `COMPOSE_PROFILES=local-llm`).
+# Enable the full local LLM setup (`ollama` CLI, `lllm`, and this sidecar) by setting
+# `local_llm: true` in feature_config/feature_config.override.yaml and recreating the container.
+# `COMPOSE_PROFILES=local-llm` starts only this Ollama sidecar without `INSTALL_LOCAL_LLM` / `lllm`.
 # Model weights live in the project-scoped local-llm volume and download lazily on
 # first `lllm` invocation (set OLLAMA_PULL_ON_START=true to pre-pull at startup).
 # Defaults are the smallest CPU setup from local_llm_spec_guideline.md: gemma4:e2b and a 12g RAM cap.

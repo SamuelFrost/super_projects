@@ -396,7 +396,7 @@ Docker compose has a chain of override files to modularize common customizations
 <details>
 <summary>Namespace customization</summary>
 
-The override file is `.devcontainer/config/naming/compose.naming.override.yaml`, it is recommended to copy the [example file](.devcontainer/config/naming/compose.naming.override.example.yaml) and modify the name and network name fields to your needs.
+Copy the [example file](.devcontainer/config/naming/compose.naming.override.example.yaml) to `.devcontainer/config/naming/compose.naming.override.yaml` and update `name`, `hostname`, and `networks.super_projects_default.name`. Keep the `super_projects_default` key so `local-llm` shares it, or use `networks: !override` to replace networks instead of merging (mirror on `local-llm` in `compose.lllm.override.yaml` if enabled).
 
 ```sh
 cp .devcontainer/config/naming/compose.naming.override.example.yaml .devcontainer/config/naming/compose.naming.override.yaml
@@ -427,6 +427,10 @@ You are encouraged to modify everything to your own company's needs. Some likely
 - **Extensions:** Add extension IDs to `customizations.vscode.extensions` in `.devcontainer/devcontainer.json`.
 - **AI agents & MCP:** Configure templates and attributes for agents `.agents/` and your preferred AI providers in `.cursor/`, `.vscode/`, `.gemini/`, `.codex/` etc.
 - **Sandboxing:** Remove host machine access methods for more tightly controlled environments. (recommended steps coming soonish / when I get around to it)
+
+## Upgrading
+
+Check [`VERSION`](VERSION) and [`CHANGELOG.md`](CHANGELOG.md) before rebuilding after pulling updates—`0.x` minor bumps may require manual config migration before `devcontainer up`.
 
 ## What's tracked in git
 

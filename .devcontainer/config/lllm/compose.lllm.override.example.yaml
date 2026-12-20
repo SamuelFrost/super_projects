@@ -24,9 +24,8 @@ services:
       # How long the model stays loaded after the last request. The tracked default is 5m.
       OLLAMA_KEEP_ALIVE: "20m"
 
-    # Uncomment to leave Gemma stopped on devcontainer up.
-    # Start it later with: COMPOSE_PROFILES=lllm devcontainer up
-    # profiles: ["lllm"]
+    # Enable/disable via `local_llm` in feature_config.override.yaml (or COMPOSE_PROFILES=local-llm).
+    # Do not set `profiles:` here; it overrides compose.features.yaml.
 
     # Uncomment to cap CPUs.
     # cpus: 4

@@ -28,6 +28,7 @@ vscode_remote	-
 cursor_remote	-
 antigravity_remote	-
 gemini_cli	INSTALL_GEMINI_CLI
+antigravity_cli	INSTALL_ANTIGRAVITY_CLI
 codex_cli	INSTALL_CODEX_CLI
 cursor_cli	INSTALL_CURSOR_CLI
 claude_cli	INSTALL_CLAUDE_CLI

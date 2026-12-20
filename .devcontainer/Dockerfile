@@ -29,6 +29,7 @@ ARG INSTALL_VSCODE=false
 ARG INSTALL_CURSOR=false
 ARG INSTALL_ANTIGRAVITY=false
 ARG INSTALL_GEMINI_CLI=false
+ARG INSTALL_ANTIGRAVITY_CLI=false
 ARG INSTALL_CODEX_CLI=false
 ARG INSTALL_CURSOR_CLI=false
 ARG INSTALL_CLAUDE_CLI=false
@@ -64,6 +65,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.codex \
        /home/developer/.cursor \
        /home/developer/.config/cursor \
+       /home/developer/.config/antigravity \
   && touch /home/developer/.ssh/known_hosts \
   && chown -R developer:developer /home/developer
 
@@ -367,6 +369,18 @@ COPY --from=claude-cli-true /home/developer/stage /stage
 FROM empty-dir AS claude-cli-stage-false
 FROM claude-cli-stage-${INSTALL_CLAUDE_CLI} AS claude-cli
 
+FROM empty-dir AS antigravity-cli-false
+FROM native-installer-base AS antigravity-cli-true
+RUN curl -fsSL https://antigravity.google/cli/install.sh -o /tmp/install-antigravity-cli.sh \
+  && bash /tmp/install-antigravity-cli.sh \
+  && rm -f /tmp/install-antigravity-cli.sh \
+  && mkdir -p /home/developer/stage \
+  && mv /home/developer/.local/* /home/developer/stage/
+FROM scratch AS antigravity-cli-stage-true
+COPY --from=antigravity-cli-true /home/developer/stage /stage
+FROM empty-dir AS antigravity-cli-stage-false
+FROM antigravity-cli-stage-${INSTALL_ANTIGRAVITY_CLI} AS antigravity-cli
+
 # Google ADK Python venv for `lllm` (only built when INSTALL_LOCAL_LLM=true).
 FROM empty-dir AS google-adk-false
 FROM builder-toolchain AS google-adk-true
@@ -443,8 +457,8 @@ RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},targ
        locale-gen en_US.UTF-8; \
      fi
 
-ENV LANG=en_US.UTF-8 \
-    LC_ALL=en_US.UTF-8
+ENV LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
 
 # Native compiler toolchain and source-build libraries (separate layer for cache reuse).
 ARG INSTALL_BUILD_TOOLCHAIN=false
@@ -518,6 +532,7 @@ RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},targ
         libegl1 \
         libgl1 \
         libgl1-mesa-dri \
+        librsvg2-common \
         novnc \
         websockify \
         x11-xserver-utils \
@@ -691,6 +706,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.config/Claude \
        /home/developer/.cursor \
        /home/developer/.config/cursor \
+       /home/developer/.config/antigravity \
        /home/developer/.config/Cursor \
        /home/developer/.config/Cursor/User \
        /home/developer/.cursor-server \
@@ -700,6 +716,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.vscode-server \
        /home/developer/.antigravity-ide \
        /home/developer/.antigravity-ide-server \
+       /home/developer/.config/antigravity \
        "/home/developer/.config/Antigravity IDE" \
        "/home/developer/.config/Antigravity IDE/User" \
   && touch /home/developer/.config/git/config /home/developer/.ssh/known_hosts \
@@ -710,6 +727,7 @@ COPY --from=gemini-cli --chown=developer:developer /stage/ /home/developer/.npm-
 COPY --from=codex-cli --chown=developer:developer /stage/ /home/developer/.npm-global/
 COPY --from=cursor-cli --chown=developer:developer /stage/ /home/developer/.local/
 COPY --from=claude-cli --chown=developer:developer /stage/ /home/developer/.local/
+COPY --from=antigravity-cli --chown=developer:developer /stage/ /home/developer/.local/
 COPY --link --from=google-adk /stage/ /
 COPY --link --from=ollama-bin /stage/ /
 
@@ -719,6 +737,7 @@ ARG INSTALL_CHROME=false
 ARG INSTALL_DESKTOP_GUI=false
 ARG INSTALL_LOCAL_LLM=false
 ARG INSTALL_GEMINI_CLI=false
+ARG INSTALL_ANTIGRAVITY_CLI=false
 ARG INSTALL_CODEX_CLI=false
 ARG INSTALL_CURSOR_CLI=false
 ARG INSTALL_CLAUDE_CLI=false
@@ -799,6 +818,10 @@ RUN if [ "$INSTALL_CHROME" = "true" ] && [ -f /usr/share/applications/google-chr
        if [ "$INSTALL_GEMINI_CLI" != "true" ]; then \
          rm -f /usr/local/share/applications/super-projects-gemini.desktop \
                /home/developer/Desktop/super-projects-gemini.desktop; \
+       fi; \
+       if [ "$INSTALL_ANTIGRAVITY_CLI" != "true" ]; then \
+         rm -f /usr/local/share/applications/super-projects-antigravity-cli.desktop \
+               /home/developer/Desktop/super-projects-antigravity-cli.desktop; \
        fi; \
        if [ "$INSTALL_CODEX_CLI" != "true" ]; then \
          rm -f /usr/local/share/applications/super-projects-codex.desktop \

@@ -62,7 +62,7 @@ The devcontainer installs or configures tools through `.devcontainer/config/feat
 - `node`: Node.js 24 LTS from NodeSource in the base image.
 - `npm`: bundled with the NodeSource Node.js install.
 - `mise`: system-installed runtime/version manager (`mise`); interactive terminals use mise shims and install tools lazily on first invocation.
-- Remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`) are enabled by default (0 B image overhead). Optional desktop IDEs and AI tools (off by default; enable in `feature_config/feature_config.override.yaml`): `vscode`, `cursor`, `antigravity`, `chatgpt_desktop`, `claude_desktop`, `gemini_cli`, `codex_cli`, `cursor_cli`, `claude_cli`, and `local_llm`. See `.devcontainer/persist/README.md` for storage and `.devcontainer/privacy/README.md` for privacy controls.
+- Remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`) are enabled by default (0 B image overhead). Optional desktop IDEs and AI tools (off by default; enable in `feature_config/feature_config.override.yaml`): `vscode`, `cursor`, `antigravity`, `chatgpt_desktop`, `claude_desktop`, `gemini_cli`, `antigravity_cli`, `codex_cli`, `cursor_cli`, `claude_cli`, and `local_llm`. See `.devcontainer/persist/README.md` for storage and `.devcontainer/privacy/README.md` for privacy controls.
 
 #### mise-managed Workspace Runtimes (installed lazily on first use)
 

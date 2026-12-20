@@ -69,6 +69,9 @@ create_persist_dir() {
 if [ "${FEATURE_GEMINI_CLI:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY_CLI:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY_REMOTE:-false}" = true ]; then
   create_persist_dir gemini
 fi
+if [ "${FEATURE_ANTIGRAVITY_CLI:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY_REMOTE:-false}" = true ]; then
+  create_persist_dir antigravity-config
+fi
 if [ "${FEATURE_CODEX_CLI:-false}" = true ] || [ "${FEATURE_CHATGPT_DESKTOP:-false}" = true ] ||
   [ "${FEATURE_VSCODE:-false}" = true ] || [ "${FEATURE_VSCODE_REMOTE:-false}" = true ] ||
   [ "${FEATURE_CURSOR:-false}" = true ] || [ "${FEATURE_CURSOR_REMOTE:-false}" = true ] ||

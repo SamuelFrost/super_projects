@@ -20,6 +20,7 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `c
 | `antigravity-ide-profile/` | `<name>_antigravity-ide-profile-state` | `~/.config/Antigravity IDE` | Antigravity IDE settings, workspace state, chat history, and account profile |
 | `antigravity-ide/` | `<name>_antigravity-ide-state` | `~/.antigravity-ide` | Antigravity IDE local extensions and CLI state |
 | `antigravity-ide-server/` | `<name>_antigravity-ide-server-state` | `~/.antigravity-ide-server` | Antigravity IDE remote server, extensions, settings, and remote workspace state |
+| `antigravity-config/` | `<name>_antigravity-config-state` | `~/.config/antigravity` | Antigravity CLI, desktop, and remote IDE file-based plugin secrets and credential scope state |
 | `gemini/` | `<name>_gemini-data` | `~/.gemini` | Gemini CLI, Antigravity CLI (`agy`), and Antigravity IDE conversations, sessions, settings, and caches |
 | `chrome/` | `<name>_chrome-devtools-mcp-profile` | `~/chrome-profile` | Browser logins, profiles, extensions; Gemini web app; separate `pwa/` profile |
 | `gh/` | `<name>_gh-data` | `~/.config/gh` | GitHub CLI authentication |

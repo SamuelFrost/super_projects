@@ -132,7 +132,7 @@ Installs lightweight terminal utilities: `procps`, `ripgrep`, `socat`, `tzdata`,
 <summary>Environment effects</summary>
 
 - Installs `procps`, `ripgrep`, `socat`, `tzdata`, and `locales` in the `runtime` image stage.
-- Runs `locale-gen en_US.UTF-8` during the image build.
+- Runs `locale-gen en_US.UTF-8` during the image build and sets `LANG`/`LC_ALL` to `en_US.UTF-8` in `compose.features.yaml` (otherwise the image uses Ubuntu's built-in `C.UTF-8` locale).
 - Switches the Dockerfile build target from `minimal` to `devcontainer`.
 - Adds no named volumes or sidecar services.
 
@@ -511,7 +511,7 @@ Installs the XFCE4 virtual desktop, Xvfb, x11vnc, and noVNC web client on port 6
 <details>
 <summary>Environment effects</summary>
 
-- Installs `xfce4`, `xfce4-terminal`, `dbus-x11`, software GL (`libegl1`, `libgl1`, `libgl1-mesa-dri`), `xvfb`, `x11vnc`, `novnc`, `websockify`, `x11-xserver-utils`, and `xterm`.
+- Installs `xfce4`, `xfce4-terminal`, `dbus-x11`, software GL (`libegl1`, `libgl1`, `libgl1-mesa-dri`), `librsvg2-common` (SVG icon rendering), `xvfb`, `x11vnc`, `novnc`, `websockify`, `x11-xserver-utils`, and `xterm`.
 - Keeps desktop `.desktop` launchers, icons, `/usr/local/bin/start-vnc`, and `/usr/local/bin/report-desktop-launcher-errors` (prunes them from the image when `false`).
 - Emits `SUPER_PROJECTS_START_VNC: "true"` in `compose.features.yaml`.
 - `super-projects-startup` launches VNC/noVNC and checks desktop launchers on boot (verified by CI `startup-checks.sh` at `http://127.0.0.1:6080/vnc.html`).
@@ -843,7 +843,7 @@ Installs Google Antigravity IDE inside VNC with persisted volumes and read-only 
 <summary>Environment effects</summary>
 
 - Runs the `antigravity-ide-download` stage to extract Antigravity IDE (`ANTIGRAVITY_IDE_VERSION`) into `/opt/antigravity-ide`, installs runtime shared-library dependencies (`libnss3`, `libasound2t64`), installs `/usr/local/bin/antigravity-ide`, and creates desktop and URL-handler launchers sharing `~/.antigravity-ide-server/extensions`.
-- Declares and dual-mounts `antigravity-ide-state` (`~/.antigravity-ide`) and `antigravity-ide-profile-state` (`~/.config/Antigravity IDE`), and creates matching `.devcontainer/persist/` directories.
+- Declares and dual-mounts `antigravity-ide-state` (`~/.antigravity-ide`), `antigravity-ide-profile-state` (`~/.config/Antigravity IDE`), and shared `antigravity-config-state` (`~/.config/antigravity`), and creates matching `.devcontainer/persist/` directories.
 - Activates the profiled `editor-profile-init` (`alpine`) init service (`depends_on` + profile mount) to normalize profile ownership for `DEVELOPER_UID`.
 - Allows `write-compose-host-ide-settings` to bind-mount host Antigravity IDE `settings.json` and `keybindings.json` read-only.
 - Automatically enables `desktop_gui` and `antigravity_remote`; switches the Dockerfile build target to `devcontainer`.
@@ -944,7 +944,7 @@ Persists the Antigravity IDE remote server volume across rebuilds without instal
 <summary>Environment effects</summary>
 
 - Runtime-only flag (keeps the `minimal` build target when no build-time features are enabled).
-- Declares and dual-mounts `antigravity-ide-server-state` (`~/.antigravity-ide-server`), shared `gemini-data` (`~/.gemini`, where Antigravity stores conversations and agent state), and `codex-state` (`~/.codex`), and creates matching `.devcontainer/persist/` directories during host init.
+- Declares and dual-mounts `antigravity-ide-server-state` (`~/.antigravity-ide-server`), shared `gemini-data` (`~/.gemini`, where Antigravity stores conversations and agent state), `antigravity-config-state` (`~/.config/antigravity`), and `codex-state` (`~/.codex`), and creates matching `.devcontainer/persist/` directories during host init.
 - Preserves host Antigravity IDE remote server binaries, extensions, and workspace state across rebuilds; automatically enabled by `antigravity`.
 
 </details>
@@ -1014,7 +1014,7 @@ Installs the Google Antigravity CLI (`agy`) via the official native installer wi
 
 - Runs the `antigravity-cli` native installer stage (`https://antigravity.google/cli/install.sh`) into `/home/developer/.local/` (`/home/developer/.local/bin/agy`).
 - Keeps `super-projects-antigravity-cli.desktop` when `desktop_gui` is `true`.
-- Declares and dual-mounts `gemini-data` (`~/.gemini`, shared with `gemini_cli`, `antigravity`, and `antigravity_remote`) and `.devcontainer/persist/gemini`, and creates `.devcontainer/persist/gemini` during host init.
+- Declares and dual-mounts `gemini-data` (`~/.gemini`, shared with `gemini_cli`, `antigravity`, and `antigravity_remote`) and `antigravity-config-state` (`~/.config/antigravity`, shared with `antigravity` and `antigravity_remote`), along with `.devcontainer/persist/gemini` and `.devcontainer/persist/antigravity-config`, and creates both `.devcontainer/persist/` directories during host init.
 - Automatically enables `curl` (for `ca-certificates` TLS root certificates); switches the Dockerfile build target from `minimal` to `devcontainer`.
 
 </details>

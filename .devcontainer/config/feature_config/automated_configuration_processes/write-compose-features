@@ -315,6 +315,9 @@ fi
 if [ "$(get_feature gemini_cli)" = true ] || [ "$(get_feature antigravity_cli)" = true ] || [ "$(get_feature antigravity)" = true ] || [ "$(get_feature antigravity_remote)" = true ]; then
   add_dual_volume gemini-data /home/developer/.gemini gemini
 fi
+if [ "$(get_feature antigravity_cli)" = true ] || [ "$(get_feature antigravity)" = true ] || [ "$(get_feature antigravity_remote)" = true ]; then
+  add_dual_volume antigravity-config-state /home/developer/.config/antigravity antigravity-config
+fi
 if [ "$(get_feature codex_cli)" = true ] || [ "$(get_feature chatgpt_desktop)" = true ] ||
   [ "$(get_feature vscode)" = true ] || [ "$(get_feature vscode_remote)" = true ] ||
   [ "$(get_feature cursor)" = true ] || [ "$(get_feature cursor_remote)" = true ] ||
@@ -372,6 +375,10 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
   fi
 
   printf '%s\n' '    environment:'
+  if [ "$(get_feature core_cli_tools)" = true ]; then
+    printf '%s\n' '      LANG: "en_US.UTF-8"'
+    printf '%s\n' '      LC_ALL: "en_US.UTF-8"'
+  fi
   printf '      SUPER_PROJECTS_START_VNC: "%s"\n' "$(get_feature desktop_gui)"
   printf '      SUPER_PROJECTS_AUTO_START_CHROME: "%s"\n' "$(get_feature auto_start_chrome)"
   if [ "$(get_feature vscode)" = true ]; then

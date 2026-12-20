@@ -65,6 +65,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.codex \
        /home/developer/.cursor \
        /home/developer/.config/cursor \
+       /home/developer/.config/antigravity \
   && touch /home/developer/.ssh/known_hosts \
   && chown -R developer:developer /home/developer
 
@@ -456,8 +457,8 @@ RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},targ
        locale-gen en_US.UTF-8; \
      fi
 
-ENV LANG=en_US.UTF-8 \
-    LC_ALL=en_US.UTF-8
+ENV LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
 
 # Native compiler toolchain and source-build libraries (separate layer for cache reuse).
 ARG INSTALL_BUILD_TOOLCHAIN=false
@@ -531,6 +532,7 @@ RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},targ
         libegl1 \
         libgl1 \
         libgl1-mesa-dri \
+        librsvg2-common \
         novnc \
         websockify \
         x11-xserver-utils \
@@ -704,6 +706,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.config/Claude \
        /home/developer/.cursor \
        /home/developer/.config/cursor \
+       /home/developer/.config/antigravity \
        /home/developer/.config/Cursor \
        /home/developer/.config/Cursor/User \
        /home/developer/.cursor-server \
@@ -713,6 +716,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.vscode-server \
        /home/developer/.antigravity-ide \
        /home/developer/.antigravity-ide-server \
+       /home/developer/.config/antigravity \
        "/home/developer/.config/Antigravity IDE" \
        "/home/developer/.config/Antigravity IDE/User" \
   && touch /home/developer/.config/git/config /home/developer/.ssh/known_hosts \

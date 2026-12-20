@@ -67,6 +67,7 @@ services:
     #   - antigravity-ide-state:/super_projects_development/.devcontainer/persist/antigravity-ide
     #   - antigravity-ide-profile-state:/super_projects_development/.devcontainer/persist/antigravity-ide-profile
     #   - antigravity-ide-server-state:/super_projects_development/.devcontainer/persist/antigravity-ide-server
+    #   - antigravity-config-state:/super_projects_development/.devcontainer/persist/antigravity-config
     # args:
     #   SUPER_PROJECTS_WORKDIR: /super_projects_development
     # environment:

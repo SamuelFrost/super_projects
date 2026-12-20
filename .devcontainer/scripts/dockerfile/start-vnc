@@ -9,8 +9,11 @@ sleep 0.5
 nohup env DISPLAY=:99 startxfce4 >/tmp/xfce4.log 2>&1 &
 pkill x11vnc 2>/dev/null
 pkill websockify 2>/dev/null
-setsid x11vnc -display :99 -nopw -forever -shared \
-	-rfbport "${VNC_PORT:-5900}" >/tmp/x11vnc.log 2>&1 &
+x11vnc_args=(-display :99 -nopw -forever -shared -rfbport "${VNC_PORT:-5900}")
+if [ "${VNC_ALLOW_REMOTE:-false}" != "true" ]; then
+	x11vnc_args+=(-localhost)
+fi
+setsid x11vnc "${x11vnc_args[@]}" >/tmp/x11vnc.log 2>&1 &
 sleep 0.5
 nohup websockify --web /usr/share/novnc \
 	"${NOVNC_PORT:-6080}" "localhost:${VNC_PORT:-5900}" >/tmp/websockify.log 2>&1 &

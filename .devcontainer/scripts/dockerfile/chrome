@@ -13,8 +13,7 @@ if ! _chrome_ready; then
 		--enable-unsafe-swiftshader \
 		--no-first-run \
 		--remote-debugging-port="${CHROME_PORT}" \
-		--remote-debugging-address=0.0.0.0 \
-		--remote-allow-origins="*" \
+		--remote-debugging-address="${CHROME_REMOTE_DEBUGGING_ADDRESS:-127.0.0.1}" \
 		--enable-features=WebMCP \
 		--user-data-dir="$_profile" \
 		"${@:-about:blank}" >/tmp/chrome.log 2>&1 &

@@ -13,21 +13,29 @@
 #
 # Extension tools need a pipe-launched browser, so they stay off on every mode.
 #
-# Editors start this script with cwd outside the workspace (often $HOME). mise
-# then has two installed chrome-devtools-mcp versions and no pin, so the shim
-# exits. -C loads the workspace .mise.toml for every devcontainer user.
+# Editors start this script with cwd outside the workspace (often $HOME). Passing
+# -C loads the workspace .mise.toml, and naming `npm:chrome-devtools-mcp` explicitly
+# tells mise to install only that tool lazily instead of every tool in .mise.toml.
 # exec replaces this shell so the editor's process is chrome-devtools-mcp.
-script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd) || exit 1
-workspace_root=$(CDPATH= cd -- "$script_dir/../../.." && pwd) || exit 1
+script_dir=$(CDPATH='' cd -- "$(dirname "$0")" && pwd) || exit 1
+workspace_root=$(CDPATH='' cd -- "$script_dir/../../.." && pwd) || exit 1
 chrome_port="${CHROME_REMOTE_DEBUGGING_PORT:-9223}"
 mode="${1:-}"
 if [ "$#" -gt 0 ]; then
   shift
 fi
 
+ensure_desktop_chrome() {
+  # Lazily start Chrome on first MCP use when auto_start_chrome is false.
+  if command -v chrome >/dev/null 2>&1; then
+    chrome >/dev/null 2>&1 || true
+  fi
+}
+
 case "$mode" in
   development)
-    exec mise exec -C "$workspace_root" -- chrome-devtools-mcp \
+    ensure_desktop_chrome
+    exec mise exec -C "$workspace_root" npm:chrome-devtools-mcp -- chrome-devtools-mcp \
       --browser-url="http://127.0.0.1:${chrome_port}" \
       --category-experimental-third-party \
       --category-experimental-webmcp \
@@ -41,7 +49,8 @@ case "$mode" in
       "$@"
     ;;
   browsing)
-    exec mise exec -C "$workspace_root" -- chrome-devtools-mcp \
+    ensure_desktop_chrome
+    exec mise exec -C "$workspace_root" npm:chrome-devtools-mcp -- chrome-devtools-mcp \
       --browser-url="http://127.0.0.1:${chrome_port}" \
       --redact-network-headers \
       --no-performance-crux \
@@ -52,7 +61,7 @@ case "$mode" in
     # The container desktop is Xvfb :99, the same display start-vnc uses.
     # Stopping this server kills Chrome. --restore-last-session reopens the
     # previous tabs and app windows from the profile on the next launch.
-    exec env DISPLAY=:99 mise exec -C "$workspace_root" -- chrome-devtools-mcp \
+    exec env DISPLAY=:99 mise exec -C "$workspace_root" npm:chrome-devtools-mcp -- chrome-devtools-mcp \
       --category-pwa \
       --executable-path=/usr/bin/google-chrome \
       --user-data-dir=/home/developer/chrome-profile/pwa \

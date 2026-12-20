@@ -7,21 +7,31 @@ set -eu
 cd "$(dirname "$0")/../../../.."
 
 COMPOSE_USER_IDS_FILE=.devcontainer/config/automated_configuration_processes/host_filesystem_compatibility/compose.user-ids.yaml
+RESOLVED_FEATURES_FILE=.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
+if [ -r "$RESOLVED_FEATURES_FILE" ]; then
+  # shellcheck disable=SC1090,SC1091
+  . "$RESOLVED_FEATURES_FILE"
+fi
 
 compose_yaml_quote() {
   printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/$$/g')"
 }
 
-case "$(uname -s)" in
-  Darwin)
-    # Compose mounts the daemon's Linux socket. Docker Desktop's optional
-    # macOS symlink is a client endpoint and may be absent.
-    DOCKER_GID=$(docker run --rm --network none \
-      --mount type=bind,source=/var/run/docker.sock,target=/docker.sock,readonly \
-      alpine sh -ec 'test -S /docker.sock && stat -c "%g" /docker.sock')
-    ;;
-  *) DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) ;;
-esac
+if [ "${FEATURE_DOCKER_CLI:-true}" = true ]; then
+  case "$(uname -s)" in
+    Darwin)
+      # Compose mounts the daemon's Linux socket. Docker Desktop's optional
+      # macOS symlink is a client endpoint and may be absent.
+      DOCKER_GID=$(docker run --rm --network none \
+        --mount type=bind,source=/var/run/docker.sock,target=/docker.sock,readonly \
+        alpine sh -ec 'test -S /docker.sock && stat -c "%g" /docker.sock')
+      ;;
+    *) DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) ;;
+  esac
+else
+  # Avoid pulling alpine on macOS when Docker CLI access is disabled.
+  DOCKER_GID=1
+fi
 DEVELOPER_UID=$(id -u)
 
 _uid=$(compose_yaml_quote "$DEVELOPER_UID")

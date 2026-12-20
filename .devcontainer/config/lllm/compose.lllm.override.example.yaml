@@ -1,4 +1,5 @@
-# Copy this file to compose.lllm.override.yaml:
+# First enable `local_llm: true` in `.devcontainer/config/feature_config/feature_config.override.yaml`,
+# then copy this file to compose.lllm.override.yaml:
 #   cp .devcontainer/config/lllm/compose.lllm.override.example.yaml .devcontainer/config/lllm/compose.lllm.override.yaml
 #
 # The file below is a working default for a 16 GB RAM machine: gemma4:e2b with a 12g cap.

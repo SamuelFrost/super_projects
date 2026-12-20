@@ -1,10 +1,14 @@
 # Choosing a Gemma Model & Resource Settings
 
-To run Gemma locally, copy the example file:
+To run Gemma locally:
+
+1. Enable `local_llm: true` in `.devcontainer/config/feature_config/feature_config.override.yaml` (the tracked `feature_config.yaml` keeps `local_llm: false` by default).
+2. Copy the example override file and adjust resource/model settings for your machine:
 ```sh
 cp .devcontainer/config/lllm/compose.lllm.override.example.yaml \
    .devcontainer/config/lllm/compose.lllm.override.yaml
 ```
+3. Rebuild and start the container with `devcontainer up`.
 
 Inside `compose.lllm.override.yaml`, you configure three main settings:
 1. `GEMMA_MODEL`: Which Gemma 4 model size to download (`e2b`, `e4b`, `12b`, `26b`, `31b`).

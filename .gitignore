@@ -57,6 +57,9 @@
 .devcontainer/config/automated_configuration_processes/ssh_known_hosts/compose.ssh-known-hosts.yaml
 .devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.yaml
 .devcontainer/config/lllm/compose.lllm.override.yaml
+.devcontainer/config/feature_config/feature_config.override.yaml
+.devcontainer/config/feature_config/automated_configuration_processes/compose.features.yaml
+.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
 .devcontainer/lllm/.adk/
 .devcontainer/**/__pycache__/
 .devcontainer/**/*.pyc

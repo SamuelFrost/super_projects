@@ -8,7 +8,7 @@ export SSH_AUTH_SOCK="${SSH_AUTH_SOCK:-/ssh-agent.sock}"
 if [ ! -S "$SSH_AUTH_SOCK" ]; then
 	echo "SSH agent socket missing at $SSH_AUTH_SOCK (host agent not forwarded)." >&2
 	echo "Reopen the folder in the container (runs initializeCommand on the host)." >&2
-else
+elif command -v ssh-add >/dev/null 2>&1; then
 	set +e
 	ssh_add_out=$(ssh-add -l 2>&1)
 	ssh_add_rc=$?
@@ -25,21 +25,27 @@ else
 		echo "SSH agent: socket present but not usable at $SSH_AUTH_SOCK" >&2
 		printf '%s\n' "$ssh_add_out" >&2
 	fi
+else
+	echo "SSH agent socket forwarded at $SSH_AUTH_SOCK (openssh-client not installed)."
 fi
 
-# Ensure XDG git config exists so `git config --global` writes into the
-# persisted git-config volume instead of an ephemeral ~/.gitconfig.
-if [ -d "$HOME/.config/git" ] && [ ! -e "$HOME/.config/git/config" ]; then
-	touch "$HOME/.config/git/config" 2>/dev/null || true
-fi
+if command -v git >/dev/null 2>&1; then
+	# Ensure XDG git config exists so `git config --global` writes into the
+	# persisted git-config volume instead of an ephemeral ~/.gitconfig.
+	if [ -d "$HOME/.config/git" ] && [ ! -e "$HOME/.config/git/config" ]; then
+		touch "$HOME/.config/git/config" 2>/dev/null || true
+	fi
 
-git_user_name=$(git config --get user.name 2>/dev/null || true)
-git_user_email=$(git config --get user.email 2>/dev/null || true)
-if [ -z "$git_user_name" ] || [ -z "$git_user_email" ]; then
-	echo "Git identity: not set. Configure once (persisted in ~/.config/git/config):" >&2
-	echo '  git config --global user.name "Your Name"' >&2
-	echo '  git config --global user.email "you@example.com"' >&2
+	git_user_name=$(git config --get user.name 2>/dev/null || true)
+	git_user_email=$(git config --get user.email 2>/dev/null || true)
+	if [ -z "$git_user_name" ] || [ -z "$git_user_email" ]; then
+		echo "Git identity: not set. Configure once (persisted in ~/.config/git/config):" >&2
+		echo '  git config --global user.name "Your Name"' >&2
+		echo '  git config --global user.email "you@example.com"' >&2
+	fi
 fi
 
 # Authentication checks are explicit to keep startup noninteractive.
-echo "GitHub CLI: check authentication with gh auth status."
+if command -v gh >/dev/null 2>&1; then
+	echo "GitHub CLI: check authentication with gh auth status."
+fi

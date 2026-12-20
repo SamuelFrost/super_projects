@@ -289,7 +289,7 @@ AI tools default to reduced optional reporting. See [AI privacy defaults](.devco
 <details>
 <summary>Local LLM (Ollama and lllm — opt-in)</summary>
 
-The local LLM stack is **disabled by default** so fresh setups do not pull the ~5 GB Ollama image or download multi-gigabyte model weights. To enable it, set `local_llm: true` in `.devcontainer/config/feature_config/feature_config.override.yaml` and run `devcontainer up`.
+The local LLM stack is **disabled by default** so fresh setups do not pull the ~5 GB Ollama image or download multi-gigabyte model weights. To enable it, set `local_llm: true` in `.devcontainer/config/feature_config/feature_config.override.yaml` and run `devcontainer up --remove-existing-container` (or **Rebuild Container** in your IDE).
 
 When enabled, Gemma 4 runs in the `local-llm` Ollama service (default `gemma4:e2b`, `12g` RAM cap) and weights download lazily the first time you run `lllm` (set `OLLAMA_PULL_ON_START: "true"` in `compose.lllm.override.yaml` to pre-pull at container startup). See `local_llm_spec_guideline.md` for configuration and setup guidelines — it is recommended to adjust settings for your machine.
 

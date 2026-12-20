@@ -44,20 +44,26 @@ else
       echo "project directory: $ENCLOSING_COMPOSE has no HOST_WORKSPACE_DIR" >&2
       exit 1
     fi
+    _enclosing_root=$(CDPATH='' cd -- .. && pwd)
   elif [ -n "${HOST_WORKSPACE_DIR:-}" ]; then
     echo "project directory: resolving Docker host path from HOST_WORKSPACE_DIR" >&2
     _workspace=$HOST_WORKSPACE_DIR
+    _enclosing_root=/workspaces
   else
     echo "project directory: expected $ENCLOSING_COMPOSE or HOST_WORKSPACE_DIR" >&2
     exit 1
   fi
-  _enclosing_root=$(CDPATH= cd -- .. && pwd)
-  _rel=${_repo_root#"${_enclosing_root}/"}
-  if [ "$_rel" = "$_repo_root" ] || [ -z "$_rel" ]; then
-    echo "project directory: $_enclosing_root does not contain this repository" >&2
-    exit 1
+  [ "$_workspace" != "/" ] && _workspace=${_workspace%/}
+  if [ "$_repo_root" = "$_enclosing_root" ]; then
+    HOST_WORKSPACE_DIR=$_workspace
+  else
+    _rel=${_repo_root#"${_enclosing_root}/"}
+    if [ "$_rel" = "$_repo_root" ] || [ -z "$_rel" ]; then
+      echo "project directory: $_enclosing_root does not contain this repository" >&2
+      exit 1
+    fi
+    HOST_WORKSPACE_DIR="${_workspace}/${_rel}"
   fi
-  HOST_WORKSPACE_DIR="${_workspace}/${_rel}"
 fi
 validate_bind_path "$HOST_WORKSPACE_DIR"
 

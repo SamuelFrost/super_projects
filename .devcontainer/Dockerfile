@@ -524,12 +524,14 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     --mount=from=chrome-package,source=/stage,target=/tmp/chrome-package \
     if [ "$INSTALL_CHROME" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
-      && set -- /tmp/chrome-package/google-chrome-stable.deb fonts-liberation; \
-      if [ "$INSTALL_FONTS_NOTO_CJK" = "true" ]; then set -- "$@" fonts-noto-cjk; fi; \
-      apt-get install -y --no-install-recommends "$@" \
-      && cp /tmp/chrome-package/google-chrome.gpg /etc/apt/keyrings/google-chrome.gpg \
-      && cp /tmp/chrome-package/google-chrome.list /etc/apt/sources.list.d/google-chrome.list \
-      && head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' > /etc/machine-id; \
+      && { \
+        set -- /tmp/chrome-package/google-chrome-stable.deb fonts-liberation; \
+        if [ "$INSTALL_FONTS_NOTO_CJK" = "true" ]; then set -- "$@" fonts-noto-cjk; fi; \
+        apt-get install -y --no-install-recommends "$@" \
+        && cp /tmp/chrome-package/google-chrome.gpg /etc/apt/keyrings/google-chrome.gpg \
+        && cp /tmp/chrome-package/google-chrome.list /etc/apt/sources.list.d/google-chrome.list \
+        && head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' > /etc/machine-id; \
+      }; \
     elif [ "$INSTALL_FONTS_NOTO_CJK" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
       && apt-get install -y --no-install-recommends fonts-noto-cjk; \

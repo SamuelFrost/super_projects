@@ -8,7 +8,7 @@ To run Gemma locally:
 cp .devcontainer/config/lllm/compose.lllm.override.example.yaml \
    .devcontainer/config/lllm/compose.lllm.override.yaml
 ```
-3. Rebuild and start the container with `devcontainer up`.
+3. Recreate the container with `devcontainer up --remove-existing-container` (or **Rebuild Container** in your IDE).
 
 Inside `compose.lllm.override.yaml`, you configure three main settings:
 1. `GEMMA_MODEL`: Which Gemma 4 model size to download (`e2b`, `e4b`, `12b`, `26b`, `31b`).
@@ -487,9 +487,9 @@ services:
 
 ## Testing & Verifying Your Setup
 
-After editing `compose.lllm.override.yaml`, apply changes by rebuilding or restarting:
+After editing `compose.lllm.override.yaml`, recreate the container (or run **Rebuild Container** in your IDE):
 ```sh
-devcontainer up
+devcontainer up --remove-existing-container
 ```
 
 Inside the devcontainer terminal:

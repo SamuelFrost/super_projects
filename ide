@@ -300,7 +300,7 @@ run_docker() {
 }
 
 recorded_host_workspace=
-project_directory_compose="$workspace_directory/.devcontainer/docker_compose_configuration_customizations/host_filesystem_compatibility/compose.project-directory.yaml"
+project_directory_compose="$workspace_directory/.devcontainer/config/automated_configuration_processes/host_filesystem_compatibility/compose.project-directory.yaml"
 if [ -f "$project_directory_compose" ]; then
 	recorded_host_workspace=$(sed -n 's/^[[:space:]]*HOST_WORKSPACE_DIR:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' "$project_directory_compose" | head -n 1)
 fi

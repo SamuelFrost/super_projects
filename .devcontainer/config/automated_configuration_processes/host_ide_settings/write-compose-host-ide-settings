@@ -3,8 +3,8 @@
 # profiles, credentials, global databases, and chat histories are never mounted.
 set -eu
 
-cd "$(dirname "$0")/../../.."
-configuration=.devcontainer/docker_compose_configuration_customizations/host_ide_settings/compose.host-ide-settings.yaml
+cd "$(dirname "$0")/../../../.."
+configuration=.devcontainer/config/automated_configuration_processes/host_ide_settings/compose.host-ide-settings.yaml
 temporary_configuration="${configuration}.tmp"
 trap 'rm -f "$temporary_configuration"' EXIT HUP INT TERM
 printf '%s\n' '# Written by write-compose-host-ide-settings. Do not edit.' 'services:' '  devcontainer: {}' >"$temporary_configuration"

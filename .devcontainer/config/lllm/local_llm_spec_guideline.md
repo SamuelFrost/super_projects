@@ -2,8 +2,8 @@
 
 To run Gemma locally, copy the example file:
 ```sh
-cp .devcontainer/docker_compose_configuration_customizations/lllm/compose.lllm.override.example.yaml \
-   .devcontainer/docker_compose_configuration_customizations/lllm/compose.lllm.override.yaml
+cp .devcontainer/config/lllm/compose.lllm.override.example.yaml \
+   .devcontainer/config/lllm/compose.lllm.override.yaml
 ```
 
 Inside `compose.lllm.override.yaml`, you configure three main settings:

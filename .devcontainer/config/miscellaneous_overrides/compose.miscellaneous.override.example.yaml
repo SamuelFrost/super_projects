@@ -1,5 +1,5 @@
 # Copy this file to compose.miscellaneous.override.yaml for local overrides:
-#   cp .devcontainer/docker_compose_configuration_customizations/miscellaneous_overrides/compose.miscellaneous.override.example.yaml .devcontainer/docker_compose_configuration_customizations/miscellaneous_overrides/compose.miscellaneous.override.yaml
+#   cp .devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.example.yaml .devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.yaml
 #
 # Listed last, so these values replace compose.miscellaneous.yaml. Do not commit the copy.
 services:

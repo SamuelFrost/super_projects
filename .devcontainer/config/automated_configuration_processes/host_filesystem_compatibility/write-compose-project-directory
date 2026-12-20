@@ -8,10 +8,10 @@
 # compose.project-directory.yaml.
 set -eu
 
-cd "$(dirname "$0")/../../.."
+cd "$(dirname "$0")/../../../.."
 
-COMPOSE_FILE=.devcontainer/docker_compose_configuration_customizations/host_filesystem_compatibility/compose.project-directory.yaml
-ENCLOSING_COMPOSE=../.devcontainer/docker_compose_configuration_customizations/host_filesystem_compatibility/compose.project-directory.yaml
+COMPOSE_FILE=.devcontainer/config/automated_configuration_processes/host_filesystem_compatibility/compose.project-directory.yaml
+ENCLOSING_COMPOSE=../.devcontainer/config/automated_configuration_processes/host_filesystem_compatibility/compose.project-directory.yaml
 
 validate_bind_path() {
   case "$1" in
@@ -37,14 +37,18 @@ _repo_root=$(pwd)
 if [ ! -f /.dockerenv ]; then
   HOST_WORKSPACE_DIR=$_repo_root
 else
-  echo "project directory: resolving Docker host path from $ENCLOSING_COMPOSE" >&2
-  if [ ! -f "$ENCLOSING_COMPOSE" ]; then
-    echo "project directory: expected $ENCLOSING_COMPOSE" >&2
-    exit 1
-  fi
-  _workspace=$(compose_env_value HOST_WORKSPACE_DIR "$ENCLOSING_COMPOSE") || _workspace=
-  if [ -z "$_workspace" ]; then
-    echo "project directory: $ENCLOSING_COMPOSE has no HOST_WORKSPACE_DIR" >&2
+  if [ -f "$ENCLOSING_COMPOSE" ]; then
+    echo "project directory: resolving Docker host path from $ENCLOSING_COMPOSE" >&2
+    _workspace=$(compose_env_value HOST_WORKSPACE_DIR "$ENCLOSING_COMPOSE") || _workspace=
+    if [ -z "$_workspace" ]; then
+      echo "project directory: $ENCLOSING_COMPOSE has no HOST_WORKSPACE_DIR" >&2
+      exit 1
+    fi
+  elif [ -n "${HOST_WORKSPACE_DIR:-}" ]; then
+    echo "project directory: resolving Docker host path from HOST_WORKSPACE_DIR" >&2
+    _workspace=$HOST_WORKSPACE_DIR
+  else
+    echo "project directory: expected $ENCLOSING_COMPOSE or HOST_WORKSPACE_DIR" >&2
     exit 1
   fi
   _enclosing_root=$(CDPATH= cd -- .. && pwd)

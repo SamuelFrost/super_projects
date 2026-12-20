@@ -9,15 +9,15 @@
 # from the enclosing devcontainer's compose.ssh-agent-socket.yaml.
 set -eu
 
-cd "$(dirname "$0")/../../.."
+cd "$(dirname "$0")/../../../.."
 
 SUPER_PROJECTS_NAME=super_projects
-# Name from docker_compose_configuration_customizations/naming/compose.naming.override.yaml when
+# Name from config/naming/compose.naming.override.yaml when
 # that file exists, otherwise compose.naming.yaml in the same folder. The first
 # name: line is the Compose name.
-_naming_file=.devcontainer/docker_compose_configuration_customizations/naming/compose.naming.yaml
-if [ -f .devcontainer/docker_compose_configuration_customizations/naming/compose.naming.override.yaml ]; then
-  _naming_file=.devcontainer/docker_compose_configuration_customizations/naming/compose.naming.override.yaml
+_naming_file=.devcontainer/config/naming/compose.naming.yaml
+if [ -f .devcontainer/config/naming/compose.naming.override.yaml ]; then
+  _naming_file=.devcontainer/config/naming/compose.naming.override.yaml
 fi
 if _line=$(grep -m1 '^name:' "$_naming_file"); then
   SUPER_PROJECTS_NAME=$(printf '%s' "${_line#name:}" | tr -d ' "\r')
@@ -202,8 +202,8 @@ elif [ -n "${SSH_AUTH_SOCK:-}" ]; then
   echo "  GitHub HTTPS alternative: gh auth login (inside the container)." >&2
 fi
 
-COMPOSE_FILE=.devcontainer/docker_compose_configuration_customizations/ssh_agent_socket/compose.ssh-agent-socket.yaml
-ENCLOSING_COMPOSE=../.devcontainer/docker_compose_configuration_customizations/ssh_agent_socket/compose.ssh-agent-socket.yaml
+COMPOSE_FILE=.devcontainer/config/automated_configuration_processes/ssh_agent_socket/compose.ssh-agent-socket.yaml
+ENCLOSING_COMPOSE=../.devcontainer/config/automated_configuration_processes/ssh_agent_socket/compose.ssh-agent-socket.yaml
 
 validate_bind_path() {
   case "$1" in
@@ -234,14 +234,18 @@ compose_yaml_quote() {
 if [ ! -f /.dockerenv ]; then
   COMPOSE_SSH_AUTH_SOCK=${docker_desktop_ssh_socket:-$SELECTED_AGENT_SOCK}
 else
-  echo "ssh agent socket: resolving Docker host path from $ENCLOSING_COMPOSE" >&2
-  if [ ! -f "$ENCLOSING_COMPOSE" ]; then
-    echo "ssh agent socket: expected $ENCLOSING_COMPOSE" >&2
-    exit 1
-  fi
-  COMPOSE_SSH_AUTH_SOCK=$(compose_env_value HOST_SSH_AUTH_SOCK "$ENCLOSING_COMPOSE") || COMPOSE_SSH_AUTH_SOCK=
-  if [ -z "$COMPOSE_SSH_AUTH_SOCK" ]; then
-    echo "ssh agent socket: $ENCLOSING_COMPOSE has no HOST_SSH_AUTH_SOCK" >&2
+  if [ -f "$ENCLOSING_COMPOSE" ]; then
+    echo "ssh agent socket: resolving Docker host path from $ENCLOSING_COMPOSE" >&2
+    COMPOSE_SSH_AUTH_SOCK=$(compose_env_value HOST_SSH_AUTH_SOCK "$ENCLOSING_COMPOSE") || COMPOSE_SSH_AUTH_SOCK=
+    if [ -z "$COMPOSE_SSH_AUTH_SOCK" ]; then
+      echo "ssh agent socket: $ENCLOSING_COMPOSE has no HOST_SSH_AUTH_SOCK" >&2
+      exit 1
+    fi
+  elif [ -n "${HOST_SSH_AUTH_SOCK:-}" ]; then
+    echo "ssh agent socket: resolving Docker host path from HOST_SSH_AUTH_SOCK" >&2
+    COMPOSE_SSH_AUTH_SOCK=$HOST_SSH_AUTH_SOCK
+  else
+    echo "ssh agent socket: expected $ENCLOSING_COMPOSE or HOST_SSH_AUTH_SOCK" >&2
     exit 1
   fi
 fi

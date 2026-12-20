@@ -4,9 +4,9 @@
 # Docker socket group, as literals so a parent process environment cannot replace them.
 set -eu
 
-cd "$(dirname "$0")/../../.."
+cd "$(dirname "$0")/../../../.."
 
-COMPOSE_USER_IDS_FILE=.devcontainer/docker_compose_configuration_customizations/host_filesystem_compatibility/compose.user-ids.yaml
+COMPOSE_USER_IDS_FILE=.devcontainer/config/automated_configuration_processes/host_filesystem_compatibility/compose.user-ids.yaml
 
 compose_yaml_quote() {
   printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/$$/g')"

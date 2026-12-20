@@ -5,15 +5,15 @@ set -eu
 
 cd "$(dirname "$0")/../../.."
 
-sh .devcontainer/docker_compose_configuration_customizations/naming/create_override_file_if_missing
-sh .devcontainer/docker_compose_configuration_customizations/miscellaneous_overrides/create_override_file_if_missing
-sh .devcontainer/docker_compose_configuration_customizations/lllm/create_override_file_if_missing
-sh .devcontainer/docker_compose_configuration_customizations/ssh_agent_socket/write-compose-ssh-agent-socket
-sh .devcontainer/docker_compose_configuration_customizations/architecture/write-compose-architecture
-sh .devcontainer/docker_compose_configuration_customizations/host_filesystem_compatibility/write-compose-user-ids
-sh .devcontainer/docker_compose_configuration_customizations/host_filesystem_compatibility/write-compose-project-directory
-sh .devcontainer/docker_compose_configuration_customizations/host_ide_settings/write-compose-host-ide-settings
-sh .devcontainer/docker_compose_configuration_customizations/ssh_known_hosts/write-compose-ssh-known-hosts
+sh .devcontainer/config/naming/automated_configuration_processes/create_override_file_if_missing
+sh .devcontainer/config/miscellaneous_overrides/automated_configuration_processes/create_override_file_if_missing
+sh .devcontainer/config/lllm/automated_configuration_processes/create_override_file_if_missing
+sh .devcontainer/config/automated_configuration_processes/ssh_agent_socket/write-compose-ssh-agent-socket
+sh .devcontainer/config/automated_configuration_processes/architecture/write-compose-architecture
+sh .devcontainer/config/automated_configuration_processes/host_filesystem_compatibility/write-compose-user-ids
+sh .devcontainer/config/automated_configuration_processes/host_filesystem_compatibility/write-compose-project-directory
+sh .devcontainer/config/automated_configuration_processes/host_ide_settings/write-compose-host-ide-settings
+sh .devcontainer/config/automated_configuration_processes/ssh_known_hosts/write-compose-ssh-known-hosts
 mkdir -p \
 	.devcontainer/persist/codex \
 	.devcontainer/persist/chatgpt \

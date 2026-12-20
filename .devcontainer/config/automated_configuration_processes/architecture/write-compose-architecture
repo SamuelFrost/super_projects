@@ -3,9 +3,9 @@
 # which can differ from this shell's machine (remote Docker or a nested container).
 set -eu
 
-cd "$(dirname "$0")/../../.."
+cd "$(dirname "$0")/../../../.."
 
-architecture_configuration=.devcontainer/docker_compose_configuration_customizations/architecture/compose.architecture.yaml
+architecture_configuration=.devcontainer/config/automated_configuration_processes/architecture/compose.architecture.yaml
 daemon_platform=$(docker info --format '{{.OSType}}/{{.Architecture}}')
 case "$daemon_platform" in
 linux/amd64 | linux/x86_64) target_platform=linux/amd64 ;;

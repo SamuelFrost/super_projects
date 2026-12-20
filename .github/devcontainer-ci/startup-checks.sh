@@ -33,7 +33,7 @@ done
 test "$ready" -eq 1
 '
 
-socket_file=.devcontainer/docker_compose_configuration_customizations/ssh_agent_socket/compose.ssh-agent-socket.yaml
+socket_file=.devcontainer/config/automated_configuration_processes/ssh_agent_socket/compose.ssh-agent-socket.yaml
 if [ "$platform" = macos ]; then
   grep -F '/run/host-services/ssh-auth.sock' "$socket_file"
 else

@@ -1,5 +1,5 @@
 # Copy this file to compose.lllm.override.yaml:
-#   cp .devcontainer/docker_compose_configuration_customizations/lllm/compose.lllm.override.example.yaml .devcontainer/docker_compose_configuration_customizations/lllm/compose.lllm.override.yaml
+#   cp .devcontainer/config/lllm/compose.lllm.override.example.yaml .devcontainer/config/lllm/compose.lllm.override.yaml
 #
 # The file below is a working default for a 16 GB RAM machine: gemma4:e2b with a 12g cap.
 # Swap the tag and mem_limit using local_llm_spec_guideline.md for a bigger model or a GPU. Then run devcontainer up.

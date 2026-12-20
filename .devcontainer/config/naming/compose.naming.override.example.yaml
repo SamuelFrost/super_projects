@@ -1,7 +1,7 @@
 # Use this template to override the name, hostname, and network name without modifying git status.
 
 # Copy this file to compose.naming.override.yaml and set the name:
-#   cp .devcontainer/docker_compose_configuration_customizations/naming/compose.naming.override.example.yaml .devcontainer/docker_compose_configuration_customizations/naming/compose.naming.override.yaml
+#   cp .devcontainer/config/naming/compose.naming.override.example.yaml .devcontainer/config/naming/compose.naming.override.yaml
 
 name: "super_projects"
 services:

@@ -6,7 +6,8 @@ set -eu
 
 cd "$(dirname "$0")/../../../.."
 
-COMPOSE_USER_IDS_FILE=.devcontainer/config/automated_configuration_processes/host_filesystem_compatibility/compose.user-ids.yaml
+COMPOSE_DIR=.devcontainer/config/automated_configuration_processes/host_filesystem_compatibility
+COMPOSE_USER_IDS_FILE="${COMPOSE_DIR}/compose.user-ids.yaml"
 RESOLVED_FEATURES_FILE=.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
 FEATURE_DOCKER_CLI=true
 if [ -r "$RESOLVED_FEATURES_FILE" ] && [ ! -L "$RESOLVED_FEATURES_FILE" ]; then
@@ -17,6 +18,11 @@ if [ -r "$RESOLVED_FEATURES_FILE" ] && [ ! -L "$RESOLVED_FEATURES_FILE" ]; then
       esac
     fi
   done <"$RESOLVED_FEATURES_FILE"
+fi
+
+if [ -L "$COMPOSE_DIR" ]; then
+  echo "user-ids: refusing to write through symlinked directory $COMPOSE_DIR" >&2
+  exit 1
 fi
 
 compose_yaml_quote() {
@@ -34,15 +40,35 @@ if [ "${FEATURE_DOCKER_CLI:-true}" = true ]; then
       ;;
     *) DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) ;;
   esac
+  case "$DOCKER_GID" in
+    '' | *[!0-9]*)
+      echo "user-ids: invalid Docker socket GID: $DOCKER_GID" >&2
+      exit 1
+      ;;
+  esac
 else
-  # Avoid pulling alpine on macOS when Docker CLI access is disabled.
-  DOCKER_GID=1
+  # Avoid pulling alpine on macOS and avoid joining an unrelated system group when Docker CLI is disabled.
+  DOCKER_GID=""
 fi
 DEVELOPER_UID=$(id -u)
+case "$DEVELOPER_UID" in
+  '' | *[!0-9]*)
+    echo "user-ids: invalid developer UID: $DEVELOPER_UID" >&2
+    exit 1
+    ;;
+esac
 
 _uid=$(compose_yaml_quote "$DEVELOPER_UID")
 _gid=$(compose_yaml_quote "$DOCKER_GID")
 
+compose_tmp=""
+cleanup_tmp_file() {
+  [ -n "$compose_tmp" ] && rm -f "$compose_tmp"
+  return 0
+}
+trap cleanup_tmp_file EXIT HUP INT TERM
+
+compose_tmp=$(mktemp "${COMPOSE_DIR}/.compose.user-ids.XXXXXX")
 {
   printf '%s\n' \
     '# Written by write-compose-user-ids. Do not edit.' \
@@ -57,4 +83,6 @@ _gid=$(compose_yaml_quote "$DOCKER_GID")
     '  editor-profile-init:' \
     '    environment:' \
     "      DEVELOPER_UID: ${_uid}"
-} >"$COMPOSE_USER_IDS_FILE"
+} >"$compose_tmp"
+mv -f "$compose_tmp" "$COMPOSE_USER_IDS_FILE"
+compose_tmp=""

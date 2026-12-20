@@ -219,7 +219,7 @@ Installs the Docker CLI and Compose plugin for Docker-outside-of-Docker via the 
 
 - Runs the `docker-package` BuildKit stage to download and install `docker-ce-cli` and `docker-compose-plugin` plus Docker's APT repo and keyring.
 - Bind-mounts `/var/run/docker.sock:/var/run/docker.sock` into the `devcontainer` service.
-- Instructs `write-compose-user-ids` to detect the host Docker socket GID (when `false`, sets `DOCKER_GID=1` and skips pulling `alpine` on macOS).
+- Instructs `write-compose-user-ids` to detect the host Docker socket GID (when `false`, leaves `DOCKER_GID` empty so `developer` joins no extra system group and skips pulling `alpine` on macOS).
 - Automatically enabled when `docker_buildx` is `true`.
 - Verified by CI `startup-checks.sh` (`docker info` and socket group membership).
 - Switches the Dockerfile build target from `minimal` to `devcontainer`.

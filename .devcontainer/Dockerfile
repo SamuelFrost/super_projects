@@ -45,12 +45,16 @@ FROM ubuntu:${UBUNTU_VERSION} AS minimal
 WORKDIR /workspaces
 
 ARG DEVELOPER_UID=501
-ARG DOCKER_GID=1
+ARG DOCKER_GID=""
 
 RUN userdel --remove ubuntu 2>/dev/null || true \
-  && { getent group "${DOCKER_GID}" >/dev/null || groupadd --gid "${DOCKER_GID}" docker; } \
   && groupadd --system developer \
-  && useradd --uid "${DEVELOPER_UID}" --gid developer --groups "${DOCKER_GID}" --create-home --shell /bin/bash developer \
+  && if [ -n "${DOCKER_GID}" ]; then \
+       { getent group "${DOCKER_GID}" >/dev/null || groupadd --gid "${DOCKER_GID}" docker; } \
+       && useradd --uid "${DEVELOPER_UID}" --gid developer --groups "${DOCKER_GID}" --create-home --shell /bin/bash developer; \
+     else \
+       useradd --uid "${DEVELOPER_UID}" --gid developer --create-home --shell /bin/bash developer; \
+     fi \
   && install -d -m 0700 -o developer -g developer \
        /home/developer/.ssh \
        /home/developer/.vscode-server \
@@ -658,12 +662,16 @@ FROM runtime AS devcontainer
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 ARG DEVELOPER_UID=501
-ARG DOCKER_GID=1
+ARG DOCKER_GID=""
 
 RUN userdel --remove ubuntu 2>/dev/null || true \
-  && { getent group "${DOCKER_GID}" >/dev/null || groupadd --gid "${DOCKER_GID}" docker; } \
   && groupadd --system developer \
-  && useradd --uid "${DEVELOPER_UID}" --gid developer --groups "${DOCKER_GID}" --create-home --shell /bin/bash developer \
+  && if [ -n "${DOCKER_GID}" ]; then \
+       { getent group "${DOCKER_GID}" >/dev/null || groupadd --gid "${DOCKER_GID}" docker; } \
+       && useradd --uid "${DEVELOPER_UID}" --gid developer --groups "${DOCKER_GID}" --create-home --shell /bin/bash developer; \
+     else \
+       useradd --uid "${DEVELOPER_UID}" --gid developer --create-home --shell /bin/bash developer; \
+     fi \
   && install -d -m 0700 -o developer -g developer \
        /home/developer/.ssh \
        /home/developer/chrome-profile \
@@ -713,7 +721,7 @@ ARG INSTALL_CLAUDE_CLI=false
 ENV PATH="/home/developer/.npm-global/bin:/home/developer/.local/bin:${PATH}" \
     CLAUDE_CONFIG_DIR=/home/developer/.claude \
     DONT_PROMPT_WSL_INSTALL=1 \
-    MISE_TRUSTED_CONFIG_PATHS=/workspaces \
+    MISE_TRUSTED_CONFIG_PATHS=/workspaces/.mise.toml \
     DO_NOT_TRACK=1 \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 \

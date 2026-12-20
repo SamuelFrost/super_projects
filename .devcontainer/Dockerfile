@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1
 ARG UBUNTU_VERSION=24.04
+ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+ARG OLLAMA_IMAGE=ollama/ollama:0.40.8@sha256:2b8eecdb85aa6ea67c381c8ecffec04b2658496cf2821a8f88b0485bdff198e8
 
 # Global feature flags for conditional stage selection.
 # BuildKit skips stages that are unreachable from the selected target, so
@@ -41,7 +43,7 @@ ARG INSTALL_CLAUDE_DESKTOP=false
 # is false. Uses Docker Compose `init: true` for PID 1 reaping and runs zero
 # apt-get operations so both image size and BuildKit cache stay minimal.
 # ------------------------------------------------------------------------------
-FROM ubuntu:${UBUNTU_VERSION} AS minimal
+FROM ${UBUNTU_IMAGE} AS minimal
 WORKDIR /workspaces
 
 ARG DEVELOPER_UID=501
@@ -76,7 +78,7 @@ CMD ["super-projects-startup"]
 # ------------------------------------------------------------------------------
 # Shared empty staging directory for disabled optional stages (0 bytes).
 # ------------------------------------------------------------------------------
-FROM ubuntu:${UBUNTU_VERSION} AS empty-stage
+FROM ${UBUNTU_IMAGE} AS empty-stage
 RUN mkdir -p /empty
 
 FROM scratch AS empty-dir
@@ -85,7 +87,7 @@ COPY --from=empty-stage /empty /stage
 # ------------------------------------------------------------------------------
 # Common download base for parallel package and installer stages.
 # ------------------------------------------------------------------------------
-FROM ubuntu:${UBUNTU_VERSION} AS installer-base
+FROM ${UBUNTU_IMAGE} AS installer-base
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive
 RUN printf '%s\n' \
@@ -376,7 +378,7 @@ FROM google-adk-${INSTALL_LOCAL_LLM} AS google-adk
 
 # Ollama client binary only (only pulls ollama/ollama when INSTALL_LOCAL_LLM=true).
 FROM empty-dir AS ollama-bin-false
-FROM ollama/ollama:0.40.8 AS ollama-raw
+FROM ${OLLAMA_IMAGE} AS ollama-raw
 FROM empty-dir AS ollama-bin-true
 COPY --from=ollama-raw /usr/bin/ollama /stage/usr/local/bin/ollama
 FROM ollama-bin-${INSTALL_LOCAL_LLM} AS ollama-bin
@@ -386,7 +388,7 @@ FROM ollama-bin-${INSTALL_LOCAL_LLM} AS ollama-bin
 # Every feature is its own independent conditional layer; shared BuildKit
 # apt-lists cache avoids repeating `apt-get update` across layers.
 # ------------------------------------------------------------------------------
-FROM ubuntu:${UBUNTU_VERSION} AS runtime
+FROM ${UBUNTU_IMAGE} AS runtime
 ARG UBUNTU_VERSION
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 WORKDIR /workspaces
@@ -649,8 +651,9 @@ RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},targ
 
 # Dev Containers CLI (pure JS; installed directly on the runtime Node.js without a duplicate builder stage).
 ARG INSTALL_DEVCONTAINERS_CLI=false
+ARG DEVCONTAINERS_CLI_VERSION=0.93.0
 RUN if [ "$INSTALL_DEVCONTAINERS_CLI" = "true" ]; then \
-      npm install --global --prefix /usr @devcontainers/cli \
+      npm install --global --ignore-scripts --prefix /usr "@devcontainers/cli@${DEVCONTAINERS_CLI_VERSION}" \
       && npm cache clean --force; \
     fi
 

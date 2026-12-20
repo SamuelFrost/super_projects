@@ -65,22 +65,22 @@ jobs:
             feature_set: minimal
             timeout: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Docker Desktop
         if: matrix.platform == 'macos'
-        uses: gh-workflow/setup-docker-desktop-macos@0.0.15
+        uses: gh-workflow/setup-docker-desktop-macos@275ff92cc293a098478cb1220bd59c0579d7320f # 0.0.15
 
       - name: Confirm Docker Desktop is the daemon
         if: matrix.platform == 'macos'
         run: docker info --format '{{.OperatingSystem}}' | grep -F 'Docker Desktop'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
 
       - name: Install the Dev Containers CLI
-        run: npm install -g @devcontainers/cli
+        run: npm install -g --ignore-scripts @devcontainers/cli@0.93.0
 
       # Buildx 0.37.2 refuses to read the temporary Dockerfile that the Dev
       # Containers CLI writes outside the project. Compose 5.7.0 and later

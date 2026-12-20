@@ -30,7 +30,7 @@ services:
   # desktop profile volumes. Enabled automatically by compose.features.yaml only
   # when one or more desktop IDEs (vscode, cursor, antigravity) are enabled.
   editor-profile-init:
-    image: alpine
+    image: alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
     profiles: ["editor-profile-init"]
     user: "0:0"
     network_mode: none

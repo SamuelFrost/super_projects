@@ -439,6 +439,8 @@ You are encouraged to modify everything to your own company's needs. Some likely
 | `not_devcontainer` | Helper script to run Docker Compose matching devcontainer configuration |
 | `ide` | Open the devcontainer workspace directly in a host VS Code-compatible IDE |
 | `README.md` | This file |
+| `CHANGELOG.md` | Release notes, breaking changes, and upgrade guides |
+| `VERSION` | Current `super_projects` semantic version |
 | `LICENSE` | Super Projects License |
 
 The root `agents.md` and cloned project subdirectories are untracked.

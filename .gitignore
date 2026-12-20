@@ -18,6 +18,8 @@
 !.vscode/**
 !.mcp.json
 !README.md
+!CHANGELOG.md
+!VERSION
 !AGENTS.md
 !LICENSE
 !.mise.toml

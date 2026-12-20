@@ -259,6 +259,11 @@ if [ "$(get_feature vscode)" = true ] || [ "$(get_feature cursor)" = true ] || [
   any_desktop_ide=true
 fi
 
+any_desktop_sandbox=false
+if [ "$(get_feature chrome)" = true ] || [ "$any_desktop_ide" = true ] || [ "$(get_feature chatgpt_desktop)" = true ] || [ "$(get_feature claude_desktop)" = true ]; then
+  any_desktop_sandbox=true
+fi
+
 build_target=minimal
 for build_feature in $BUILD_TIME_FEATURES; do
   if [ "$(get_feature "$build_feature")" = true ]; then
@@ -377,6 +382,17 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
     printf '%s\n' '      OLLAMA_HOST: "http://local-llm:11434"'
     printf '%s\n' '      GEMMA_MODEL: "gemma4:e2b"'
     printf '%s\n' '      OLLAMA_CONTEXT_LENGTH: "8192"'
+  fi
+
+  if [ "$(get_feature desktop_gui)" = true ]; then
+    printf '%s\n' '    ports:'
+    printf '%s\n' '      - "127.0.0.1:6080:6080"'
+  fi
+
+  if [ "$any_desktop_sandbox" = true ]; then
+    printf '%s\n' '    security_opt:'
+    printf '%s\n' '      - seccomp=seccomp/desktop-sandboxes.json'
+    printf '%s\n' "    shm_size: '3gb'"
   fi
 
   if [ "$any_desktop_ide" = true ]; then

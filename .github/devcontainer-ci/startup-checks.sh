@@ -33,13 +33,12 @@ if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
   done <"$resolved_features"
 fi
 
-# Always verify core container identity, workspace mount, and SSH socket bind.
+# Always verify core container identity and workspace mount.
 # shellcheck disable=SC2016
 devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
 test "$(id -un)" = developer
 test -d /workspaces/.devcontainer
-test -S /ssh-agent.sock
 '
 
 if [ "${FEATURE_DOCKER_CLI:-false}" = true ]; then
@@ -56,12 +55,19 @@ if [ "${FEATURE_OPENSSH_CLIENT:-false}" = true ]; then
   # shellcheck disable=SC2016
   devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
+test -S /ssh-agent.sock
 set +e
 ssh-add -l >/dev/null 2>&1
 ssh_add_status=$?
 set -e
 # 0 means the agent has keys. 1 means the agent is reachable and empty.
 test "$ssh_add_status" -eq 0 -o "$ssh_add_status" -eq 1
+'
+else
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+test ! -S /ssh-agent.sock
 '
 fi
 
@@ -159,13 +165,15 @@ if [ "${FEATURE_BUILD_TARGET:-}" = minimal ]; then
   fi
 fi
 
-socket_file=.devcontainer/config/automated_configuration_processes/ssh_agent_socket/compose.ssh-agent-socket.yaml
-if [ "$platform" = macos ]; then
-  grep -F '/run/host-services/ssh-auth.sock' "$socket_file"
-else
-  if grep -F '/run/host-services/ssh-auth.sock' "$socket_file"; then
-    echo "Linux selected the Docker Desktop SSH bridge" >&2
-    exit 1
+if [ "${FEATURE_OPENSSH_CLIENT:-false}" = true ]; then
+  socket_file=.devcontainer/config/automated_configuration_processes/ssh_agent_socket/compose.ssh-agent-socket.yaml
+  if [ "$platform" = macos ]; then
+    grep -F '/run/host-services/ssh-auth.sock' "$socket_file"
+  else
+    if grep -F '/run/host-services/ssh-auth.sock' "$socket_file"; then
+      echo "Linux selected the Docker Desktop SSH bridge" >&2
+      exit 1
+    fi
+    grep -F '/ssh-agent.sock' "$socket_file"
   fi
-  grep -F '/ssh-agent.sock' "$socket_file"
 fi

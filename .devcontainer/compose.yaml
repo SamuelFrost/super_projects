@@ -10,21 +10,8 @@ services:
     command: ["super-projects-startup"]
     working_dir: /workspaces
     user: developer
-    environment:
-      SSH_AUTH_SOCK: /ssh-agent.sock
-    ports:
-      - "6080:6080"   # noVNC  — browser GUI for VNC
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    # Chrome's sandbox creates user, PID, and network namespaces. Docker's
-    # built-in seccomp profile blocks those unless the container has CAP_SYS_ADMIN.
-    # Base profile: moby/profiles seccomp/default.json @ 6fe7deb1b9fb7c0397a4593480d7d22b9ee8caef (2026-09-17),
-    # plus Chrome, Cursor, VS Code, and Antigravity terminal sandbox namespace/filesystem rules.
-    # See seccomp/README.md for scope and verification.
-    security_opt:
-      - seccomp=seccomp/desktop-sandboxes.json
-    # Chrome requires more shared memory than Docker's default 64 MB.
-    shm_size: '3gb'
 
   # Docker creates the mount points of host IDE preference files as root inside
   # desktop profile volumes. Enabled automatically by compose.features.yaml only

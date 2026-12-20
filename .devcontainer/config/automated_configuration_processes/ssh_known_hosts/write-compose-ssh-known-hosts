@@ -8,6 +8,22 @@ cd "$(dirname "$0")/../../../.."
 
 COMPOSE_FILE=.devcontainer/config/automated_configuration_processes/ssh_known_hosts/compose.ssh-known-hosts.yaml
 ENCLOSING_COMPOSE=../.devcontainer/config/automated_configuration_processes/ssh_known_hosts/compose.ssh-known-hosts.yaml
+RESOLVED_FEATURES_FILE=.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
+FEATURE_OPENSSH_CLIENT=true
+if [ -r "$RESOLVED_FEATURES_FILE" ] && [ ! -L "$RESOLVED_FEATURES_FILE" ]; then
+  while IFS='=' read -r _feature_key _feature_value || [ -n "$_feature_key" ]; do
+    if [ "$_feature_key" = FEATURE_OPENSSH_CLIENT ]; then
+      case "$_feature_value" in
+        true | false) FEATURE_OPENSSH_CLIENT=$_feature_value ;;
+      esac
+    fi
+  done <"$RESOLVED_FEATURES_FILE"
+fi
+
+if [ "$FEATURE_OPENSSH_CLIENT" != true ]; then
+  printf '%s\n' '# Written by write-compose-ssh-known-hosts. Do not edit.' 'services:' '  devcontainer: {}' >"$COMPOSE_FILE"
+  exit 0
+fi
 
 validate_bind_path() {
   case "$1" in

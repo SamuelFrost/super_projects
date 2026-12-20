@@ -2,7 +2,9 @@
 # Container startup entrypoint invoked by Compose `command:`.
 # Runs only the startup steps for features that are installed and enabled.
 # mise tools install lazily on first use instead of eagerly at startup.
-export SSH_AUTH_SOCK="${SSH_AUTH_SOCK:-/ssh-agent.sock}"
+if [ -z "${SSH_AUTH_SOCK:-}" ] && [ -S /ssh-agent.sock ]; then
+  export SSH_AUTH_SOCK=/ssh-agent.sock
+fi
 
 if command -v ensure-auth >/dev/null 2>&1; then
   ensure-auth

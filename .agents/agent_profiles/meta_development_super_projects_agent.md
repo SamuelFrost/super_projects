@@ -215,6 +215,7 @@ The devcontainer installs or configures these tools through `.devcontainer/Docke
 - `npm`: bundled with the NodeSource Node.js install.
 - `mise`: system-installed runtime/version manager; interactive terminals use mise shims.
 - `gemini`: Google Gemini CLI installed globally with npm as `@google/gemini-cli`.
+- `agy`: Google Antigravity CLI installed through the official native installer (`antigravity_cli` / `INSTALL_ANTIGRAVITY_CLI`, off by default).
 - `agent`: Cursor Agent CLI installed through the official native installer.
 - `codex`: OpenAI Codex CLI installed globally with npm as `@openai/codex`.
 - Native GUI apps: VS Code (with Copilot Chat), Cursor, and Antigravity IDE are installed by default (disable with `INSTALL_VSCODE`, `INSTALL_CURSOR`, or `INSTALL_ANTIGRAVITY`). ChatGPT and Claude Desktop install when `INSTALL_CHATGPT` or `INSTALL_CLAUDE_DESKTOP` is `true`. Gemini CLI, Codex CLI, Cursor CLI, and Claude Code install by default (disable with `INSTALL_GEMINI_CLI`, `INSTALL_CODEX_CLI`, `INSTALL_CURSOR_CLI`, or `INSTALL_CLAUDE_CLI`). Gemini's web app opens in Chrome. See `.devcontainer/persist/README.md` for storage and `.devcontainer/privacy/README.md` for privacy controls.

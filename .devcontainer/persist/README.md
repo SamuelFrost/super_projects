@@ -20,7 +20,7 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `c
 | `antigravity-ide-profile/` | `<name>_antigravity-ide-profile-state` | `~/.config/Antigravity IDE` | Antigravity IDE settings, workspace state, chat history, and account profile |
 | `antigravity-ide/` | `<name>_antigravity-ide-state` | `~/.antigravity-ide` | Antigravity IDE local extensions and CLI state |
 | `antigravity-ide-server/` | `<name>_antigravity-ide-server-state` | `~/.antigravity-ide-server` | Antigravity IDE remote server, extensions, settings, and remote workspace state |
-| `gemini/` | `<name>_gemini-data` | `~/.gemini` | Gemini CLI and Antigravity IDE conversations, sessions, settings, and caches |
+| `gemini/` | `<name>_gemini-data` | `~/.gemini` | Gemini CLI, Antigravity CLI (`agy`), and Antigravity IDE conversations, sessions, settings, and caches |
 | `chrome/` | `<name>_chrome-devtools-mcp-profile` | `~/chrome-profile` | Browser logins, profiles, extensions; Gemini web app; separate `pwa/` profile |
 | `gh/` | `<name>_gh-data` | `~/.config/gh` | GitHub CLI authentication |
 | `git/` | `<name>_git-config` | `~/.config/git` | Git configuration |
@@ -58,6 +58,7 @@ to the container application; your account password need not enter the container
 | Claude Code | `claude auth login` (or `/login` inside Claude) | Open the supplied URL and approve access. If shown an authorization code, paste it into Claude's terminal prompt. |
 | Cursor CLI | `NO_OPEN_BROWSER=1 agent login` | Open the printed URL and approve access. |
 | Gemini CLI | `NO_BROWSER=true gemini` | Select Google login and follow the manual URL/code prompts. |
+| Antigravity CLI | `agy login --no-browser` | Open the printed URL, sign in, and paste the authorization code (or full callback URL) into the prompt. |
 
 The resulting login state uses the volumes listed above and survives rebuilds.
 Applications refresh credentials according to provider behavior; expired or revoked
@@ -68,7 +69,8 @@ callback handling.
 Sources: [Codex authentication](https://learn.chatgpt.com/docs/auth),
 [Claude Code authentication](https://code.claude.com/docs/en/authentication),
 [Cursor CLI authentication](https://cursor.com/docs/cli/reference/authentication),
-and [Gemini's manual authorization implementation](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/code_assist/oauth2.ts).
+[Gemini's manual authorization implementation](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/code_assist/oauth2.ts),
+and [Antigravity authentication](https://antigravity.google/docs/install).
 
 ### Credential protection boundary
 

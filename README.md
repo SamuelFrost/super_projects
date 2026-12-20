@@ -269,7 +269,7 @@ Desktop IDEs, AI command-line tools, AI desktop applications, and the local LLM 
 <details>
 <summary>AI applications, IDEs, and desktop shortcuts</summary>
 
-Enable desktop IDEs (`vscode`, `cursor`, `antigravity`), AI CLIs (`gemini_cli`, `codex_cli`, `cursor_cli`, `claude_cli`), or AI desktop apps (`chatgpt_desktop`, `claude_desktop`) in `feature_config/feature_config.override.yaml`. Remote IDE volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`) are enabled by default and can be set to `false` if unused. See [`feature_information.md`](.devcontainer/config/feature_config/feature_information.md) for sizes, references, and effects.
+Enable desktop IDEs (`vscode`, `cursor`, `antigravity`), AI CLIs (`gemini_cli`, `antigravity_cli`, `codex_cli`, `cursor_cli`, `claude_cli`), or AI desktop apps (`chatgpt_desktop`, `claude_desktop`) in `feature_config/feature_config.override.yaml`. Remote IDE volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`) are enabled by default and can be set to `false` if unused. See [`feature_information.md`](.devcontainer/config/feature_config/feature_information.md) for sizes, references, and effects.
 
 Cached rebuilds reuse installed tool versions; they do not automatically fetch updates. See [build cache and tool updates](.devcontainer/.directory_information.md#build-cache-and-tool-updates) for version selection and reuse across project names.
 

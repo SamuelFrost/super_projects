@@ -6,7 +6,7 @@ Human-readable reference for every optional `super_projects` feature.
 - **Shared team configuration:** [`feature_config.yaml`](feature_config.yaml) (flat single-level `feature: true|false` YAML).
 - **Machine-local overrides:** copy [`feature_config.override.example.yaml`](feature_config.override.example.yaml) to gitignored `feature_config.override.yaml`. Any feature omitted from both files stays `false`.
 
-Setting all 29 build-time features to `false` selects the `minimal` Ubuntu 24.04 Dockerfile target (zero `apt-get` runs; ~78 MB unpacked image size). When all 34 features (including runtime-only `*_remote` flags) are `false`, zero named volumes and zero sidecars are created; enabling any runtime-only remote IDE flag still keeps the `minimal` target while mounting that IDE's server volume. Enabling any build-time feature switches the target to `devcontainer`.
+Setting all 30 build-time features to `false` selects the `minimal` Ubuntu 24.04 Dockerfile target (zero `apt-get` runs; ~78 MB unpacked image size). When all 35 features (including runtime-only `*_remote` flags) are `false`, zero named volumes and zero sidecars are created; enabling any runtime-only remote IDE flag still keeps the `minimal` target while mounting that IDE's server volume. Enabling any build-time feature switches the target to `devcontainer`.
 
 *Note: Each "Files referencing" dropdown lists every tracked repository file outside `feature_information.md` that references that feature.*
 
@@ -39,7 +39,7 @@ Installs `ca-certificates`, `curl`, and `gnupg` for HTTPS downloads and package 
 
 - Installs `ca-certificates`, `curl`, and `gnupg` via `apt-get` in the `runtime` image stage.
 - Switches the Dockerfile build target from `minimal` to `devcontainer` when `true`.
-- Automatically enabled when `chrome` is `true` (used by `/usr/local/bin/chrome` to poll the DevTools endpoint).
+- Automatically enabled when `chrome` or `antigravity_cli` is `true` (used by `/usr/local/bin/chrome` to poll the DevTools endpoint and provides `ca-certificates` for HTTPS requests in `agy`).
 - Adds no named volumes or sidecar services.
 
 </details>
@@ -979,13 +979,48 @@ Installs the Google Gemini CLI (`@google/gemini-cli`) with a persisted state vol
 
 - Runs the `gemini-cli` builder stage to install `@google/gemini-cli` into `/home/developer/.npm-global/`.
 - Keeps `super-projects-gemini.desktop` when `desktop_gui` is `true`.
-- Declares and dual-mounts `gemini-data` (`~/.gemini`, shared with `antigravity` and `antigravity_remote`) and `.devcontainer/persist/gemini`, and creates `.devcontainer/persist/gemini` during host init.
+- Declares and dual-mounts `gemini-data` (`~/.gemini`, shared with `antigravity_cli`, `antigravity`, and `antigravity_remote`) and `.devcontainer/persist/gemini`, and creates `.devcontainer/persist/gemini` during host init.
 - Automatically enables `nodejs`; switches the Dockerfile build target to `devcontainer`.
 
 </details>
 
 <details>
 <summary>Files referencing <code>gemini_cli</code> (11)</summary>
+
+- [`.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv`](automated_configuration_processes/supported_features.tsv)
+- [`.devcontainer/config/feature_config/feature_config.yaml`](feature_config.yaml)
+- [`.devcontainer/config/feature_config/feature_config.override.example.yaml`](feature_config.override.example.yaml)
+- [`.devcontainer/config/feature_config/automated_configuration_processes/write-compose-features`](automated_configuration_processes/write-compose-features)
+- [`.devcontainer/Dockerfile`](../../Dockerfile)
+- [`.devcontainer/scripts/shell/initializeCommand.sh`](../../scripts/shell/initializeCommand.sh)
+- [`README.md`](../../../README.md)
+- [`.devcontainer/.directory_information.md`](../../.directory_information.md)
+- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.agents/agent_profiles/default_super_projects_agent.md`](../../../.agents/agent_profiles/default_super_projects_agent.md)
+- [`.agents/agent_profiles/meta_development_super_projects_agent.md`](../../../.agents/agent_profiles/meta_development_super_projects_agent.md)
+
+</details>
+
+### `antigravity_cli`
+
+Installs the Google Antigravity CLI (`agy`) via the official native installer with a persisted state volume.
+
+| Feature key | Build argument | Approx. size | Purpose | Auto-enables |
+|---|---|---|---|---|
+| `antigravity_cli` | `INSTALL_ANTIGRAVITY_CLI` | ~370 MB | AI CLI | `curl` |
+
+<details>
+<summary>Environment effects</summary>
+
+- Runs the `antigravity-cli` native installer stage (`https://antigravity.google/cli/install.sh`) into `/home/developer/.local/` (`/home/developer/.local/bin/agy`).
+- Keeps `super-projects-antigravity-cli.desktop` when `desktop_gui` is `true`.
+- Declares and dual-mounts `gemini-data` (`~/.gemini`, shared with `gemini_cli`, `antigravity`, and `antigravity_remote`) and `.devcontainer/persist/gemini`, and creates `.devcontainer/persist/gemini` during host init.
+- Automatically enables `curl` (for `ca-certificates` TLS root certificates); switches the Dockerfile build target from `minimal` to `devcontainer`.
+
+</details>
+
+<details>
+<summary>Files referencing <code>antigravity_cli</code> (11)</summary>
 
 - [`.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv`](automated_configuration_processes/supported_features.tsv)
 - [`.devcontainer/config/feature_config/feature_config.yaml`](feature_config.yaml)

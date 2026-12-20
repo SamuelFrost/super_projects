@@ -77,9 +77,9 @@ This creates a copy of the repository under your account/organization using stan
 
 #### 2. (Recommended, not required) Customize name
 
-By default, the project runs under the name `super_projects`. Change the `.devcontainer/docker_compose_configuration_customizations/naming/compose.naming.yaml` file to set a custom name for your project. 
+By default, the project runs under the name `super_projects`. Change the `.devcontainer/config/naming/compose.naming.yaml` file to set a custom name for your project. 
 
-- If you have a special use-case and have multiple checkouts or otherwise need a different namespace on one machine, set a custom name in `.devcontainer/docker_compose_configuration_customizations/naming/compose.naming.override.yaml` so they do not share Docker containers, volumes or networks.
+- If you have a special use-case and have multiple checkouts or otherwise need a different namespace on one machine, set a custom name in `.devcontainer/config/naming/compose.naming.override.yaml` so they do not share Docker containers, volumes or networks.
 
 </details>
 
@@ -143,17 +143,23 @@ running container using `devcontainer exec vim` or
 
 ## Features & details
 
-The devcontainer is an **Ubuntu 24.04** image with:
+The devcontainer is a modular **Ubuntu 24.04** image configured in one place under [`.devcontainer/config/feature_config/`](.devcontainer/config/feature_config/.directory_information.md): [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml) (shared team settings), [`feature_information.md`](.devcontainer/config/feature_config/feature_information.md) (human reference with charts, descriptions, environment effects, and referencing files), and gitignored `feature_config.override.yaml` (machine-local overrides — copy from [`feature_config.override.example.yaml`](.devcontainer/config/feature_config/feature_config.override.example.yaml)). Internal scripts, the authoritative programmatic catalog, and auto-generated files live under [`automated_configuration_processes/`](.devcontainer/config/feature_config/automated_configuration_processes/.directory_information.md).
+
+Every Dockerfile installation, sidecar service, and named volume is controlled by that flat single-level `feature: true|false` YAML file. Any key omitted from both files is `false`.
+
+- **Tracked [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml)** — keeps small installations and non-IDE, non-AI tools (`git`, `gh`, `openssh-client`, Docker CLI + Compose + Buildx, Node.js 24, Python 3, `mise` in lazy on-demand mode, XFCE + VNC + noVNC, Google Chrome, and Chrome DevTools MCP server configs). Desktop IDEs, AI CLIs/apps, `azure_cli`, `localhost_forward_proxy`, and `local-llm` stay `false` until enabled.
+- **Minimal (all features `false`)** — targets an Ubuntu 24.04 minimal stage with zero `apt-get` runs, zero named volumes, and zero sidecars (~78 MB unpacked image on Linux `overlay2`; ~118 MB reported on Docker Desktop's containerd image store, which retains both the unpacked snapshot and compressed `ubuntu:24.04` OCI blob).
+
+With the tracked [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml), the container includes:
 
 - `git`, `gh` (GitHub CLI), `openssh-client`
-- Docker CLI + Compose (Docker outside of Docker via socket mount) + Devcontainer CLI
-- Node.js, npm, Python 3
-- [mise](https://mise.jdx.dev) — universal version manager for Ruby, Node, Python, Go, and more
+- Docker CLI + Compose + Buildx (Docker outside of Docker via socket mount) + Devcontainer CLI
+- Node.js 24, npm, Python 3, build toolchain, `ffmpeg`, `poppler-utils`, `vim`, `ripgrep`
+- [mise](https://mise.jdx.dev) — universal version manager for Ruby, Node, Python, Go, and more (**lazy**: runtimes and tools install only on first invocation, not on container startup)
 - Desktop GUI (XFCE + VNC + noVNC) available in your browser at `http://localhost:6080/vnc.html`
-- Google Chrome with remote debugging on `CHROME_REMOTE_DEBUGGING_PORT` (default 9223), used by MCP tools like [`chrome-devtools-mcp`](https://github.com/ChromeDevTools/chrome-devtools-mcp) and playwright.
-- [Localhost Forward Proxy](https://github.com/docker/localhost-forward-proxy) for port forwarding to your projects so they can be accessed from the container's browser at `http://localhost:<port>` in addition to the standard docker network routes.
-- AI tooling configurations for Gemini, Cursor, VS Code, Claude, and Codex.
-- Unobtrusive collection of useful attributes to guide agent behavior.
+- Google Chrome with remote debugging on `CHROME_REMOTE_DEBUGGING_PORT` (default 9223), started on container boot by tracked `auto_start_chrome: true` (set `auto_start_chrome: false` in `feature_config.override.yaml` to launch Chrome lazily on first desktop or [`chrome-devtools-mcp`](https://github.com/ChromeDevTools/chrome-devtools-mcp) use)
+- Optional [Localhost Forward Proxy](.devcontainer/scripts/localhost_forward_proxy/.directory_information.md) sidecar (`localhost_forward_proxy: true`) to mirror published workspace stack ports onto container `localhost`
+- Opt-in IDEs, AI CLIs, local LLM (Ollama + Gemma 4), and unobtrusive agent attributes under `.agents/`
 
 ### Initialize command
 
@@ -187,7 +193,7 @@ On Linux and WSL, the devcontainer looks for keys on your host in this order:
 <details>
 <summary>Technical details (how socket forwarding works)</summary>
 
-Before starting the container, `initializeCommand` runs [`write-compose-ssh-agent-socket`](.devcontainer/docker_compose_configuration_customizations/ssh_agent_socket/write-compose-ssh-agent-socket) (also executed by `./not_devcontainer`):
+Before starting the container, `initializeCommand` runs [`write-compose-ssh-agent-socket`](.devcontainer/config/automated_configuration_processes/ssh_agent_socket/write-compose-ssh-agent-socket) (also executed by `./not_devcontainer`):
 
 1. **Socket discovery:** With Docker Desktop on macOS, the script uses the session agent and mounts Docker Desktop’s bridge. On Linux and WSL, it checks for active keys (`ssh-add -l`) across:
    1. `$SSH_AUTH_SOCK`
@@ -221,7 +227,7 @@ The container reflects updates to `~/.ssh/known_hosts` immediately without needi
 <details>
 <summary>Technical details (how known_hosts mounting works)</summary>
 
-During startup, `initializeCommand` (or `./not_devcontainer`) runs [`write-compose-ssh-known-hosts`](.devcontainer/docker_compose_configuration_customizations/ssh_known_hosts/write-compose-ssh-known-hosts):
+During startup, `initializeCommand` (or `./not_devcontainer`) runs [`write-compose-ssh-known-hosts`](.devcontainer/config/automated_configuration_processes/ssh_known_hosts/write-compose-ssh-known-hosts):
 
 1. **Host path resolution:** Locates `$HOME/.ssh/known_hosts` on your host machine (ensuring the file exists so Docker doesn't mistakenly create a directory).
 2. **Mount generation:** Generates `compose.ssh-known-hosts.yaml`, mounting that file to `/home/developer/.ssh/known_hosts:ro`.
@@ -250,24 +256,24 @@ The `developer` user belongs to the group that owns that socket, which is what a
 
 Host initialization selects the Docker daemon's architecture for building and running the services. Supported platforms are `linux/amd64` and `linux/arm64`. BuildKit's `TARGETARCH` selects architecture-specific package downloads.
 
-The selection is written to the ignored `architecture/compose.architecture.yaml` layer. To override it, set `platform` in the final miscellaneous Compose override. Running a different architecture requires Docker emulation support.
+The selection is written to the ignored `config/automated_configuration_processes/architecture/compose.architecture.yaml` layer. To override it, set `platform` in the final miscellaneous Compose override. Running a different architecture requires Docker emulation support.
 
 </details>
 
 </details>
 
-### AI tools
+### AI tools and IDEs (opt-in)
 
-The environment includes AI command-line tools, desktop applications, and a local model service.
+IDEs, AI command-line tools, AI desktop applications, and the local LLM service are all **off by default** so fresh builds stay small and fast. Enable only what you use in `.devcontainer/config/feature_config/feature_config.override.yaml` (or set team settings in [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml)).
 
 <details>
-<summary>AI applications and desktop shortcuts</summary>
+<summary>AI applications, IDEs, and desktop shortcuts</summary>
 
-Gemini CLI, Codex CLI, Cursor CLI, and Claude Code have terminal launchers and are installed by default. VS Code, Cursor, and Antigravity IDE are also installed by default; ChatGPT and Claude Desktop stay out unless `INSTALL_CHATGPT` or `INSTALL_CLAUDE_DESKTOP` is `true`. Any default app or CLI can be skipped by setting its `INSTALL_*` build argument to `false`. Gemini opens its web app in Chrome. Native GUI profiles persist across rebuilds.
+Enable desktop IDEs (`vscode`, `cursor`, `antigravity`), remote-only IDE support (`vscode_remote`, `cursor_remote`, `antigravity_remote` — persists remote server volumes without installing the ~1 GB Linux desktop app), AI CLIs (`gemini_cli`, `codex_cli`, `cursor_cli`, `claude_cli`), or AI desktop apps (`chatgpt_desktop`, `claude_desktop`) in `feature_config/feature_config.override.yaml`. See [`feature_information.md`](.devcontainer/config/feature_config/feature_information.md) for sizes, references, and effects.
 
 Cached rebuilds reuse installed tool versions; they do not automatically fetch updates. See [build cache and tool updates](.devcontainer/.directory_information.md#build-cache-and-tool-updates) for version selection and reuse across project names.
 
-VS Code, Cursor, and Antigravity IDE on the browser desktop each share an extension store with their host remote connection, so extensions installed from either side appear in both. Dev Containers clients install the configured extensions during setup. The desktop's `workspaces` shortcut opens `/workspaces`. See [editor extension persistence](.devcontainer/persist/README.md#editor-extensions).
+VS Code, Cursor, and Antigravity IDE on the browser desktop each share an extension store with their host remote connection, so extensions installed from either side appear in both. Dev Containers clients install the configured extensions from `.devcontainer/devcontainer.json` during setup. The desktop's `workspaces` shortcut opens `/workspaces`. See [editor extension persistence](.devcontainer/persist/README.md#editor-extensions).
 
 </details>
 
@@ -281,11 +287,11 @@ AI tools default to reduced optional reporting. See [AI privacy defaults](.devco
 </details>
 
 <details>
-<summary>Local LLM (Ollama and lllm)</summary>
+<summary>Local LLM (Ollama and lllm — opt-in)</summary>
 
-By default, Gemma 4 is used with the Ollama docker service started by devcontainer. The default is `gemma4:e2b` with a `12g` RAM cap. See `local_llm_spec_guideline.md` for configuration and setup guidelines-- it's highly recommended to adjust settings for your machine to get the most out of the LLM.
+The local LLM stack is **disabled by default** so fresh setups do not pull the ~5 GB Ollama image or download multi-gigabyte model weights. To enable it, set `local_llm: true` in `.devcontainer/config/feature_config/feature_config.override.yaml` and run `devcontainer up`.
 
-From the repository root, `devcontainer up` starts Gemma with the devcontainer. Inside the container, `lllm` starts the Agent Development Kit session for that model. It can inspect the browser and list, search, read, or edit workspace files. It does not run shell commands. With no arguments the session stays open until you type `exit` or press ctrl + c.
+When enabled, Gemma 4 runs in the `local-llm` Ollama service (default `gemma4:e2b`, `12g` RAM cap) and weights download lazily the first time you run `lllm` (set `OLLAMA_PULL_ON_START: "true"` in `compose.lllm.override.yaml` to pre-pull at container startup). See `local_llm_spec_guideline.md` for configuration and setup guidelines — it is recommended to adjust settings for your machine.
 
 The first reply can take a while while the model loads. After that, characters stream as they are generated.
 
@@ -321,7 +327,7 @@ lllm --outputChannels='{"defaults":{"thinking":false},"sub_agent_defaults":{"too
 
 `lllm --help` prints the above options.
 
-The service downloads `GEMMA_MODEL` each time it starts. Models stay in the `local-llm` volume. If you'd like to save disk space, remove a tag after it is no longer the configured model (or leave it around for future use if you expect to use it again).
+By default, `lllm` downloads `GEMMA_MODEL` lazily on first use (set `OLLAMA_PULL_ON_START: "true"` in `compose.lllm.override.yaml` to download on container start instead). Models stay in the `local-llm` volume. If you'd like to save disk space, remove a tag after it is no longer the configured model (or leave it around for future use if you expect to use it again).
 
 ```sh
 ./not_devcontainer exec local-llm ollama list
@@ -372,6 +378,17 @@ Same cleanup as above, and deletes the images Compose built for this project, pl
 
 ## Customization
 
+### Feature configuration (`feature_config/`)
+
+All optional feature flags live under [`.devcontainer/config/feature_config/`](.devcontainer/config/feature_config/.directory_information.md):
+
+- [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml) — flat single-level `feature: true|false` YAML for shared team configuration.
+- `feature_config.override.yaml` — gitignored machine-local overrides (copy from [`feature_config.override.example.yaml`](.devcontainer/config/feature_config/feature_config.override.example.yaml)). Any feature omitted from both files is `false`.
+- [`feature_information.md`](.devcontainer/config/feature_config/feature_information.md) — human reference with basic info charts, brief descriptions, and collapsible `<details>` sections for environment effects and referencing files.
+- [`automated_configuration_processes/`](.devcontainer/config/feature_config/automated_configuration_processes/.directory_information.md) — internal authoritative catalog ([`supported_features.tsv`](.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv)), host hooks ([`write-compose-features`](.devcontainer/config/feature_config/automated_configuration_processes/write-compose-features), [`create_override_file_if_missing`](.devcontainer/config/feature_config/automated_configuration_processes/create_override_file_if_missing)), and auto-generated files (`compose.features.yaml`, `resolved-features.env`).
+
+During `initializeCommand`, [`write-compose-features`](.devcontainer/config/feature_config/automated_configuration_processes/write-compose-features) compiles those flags into `feature_config/automated_configuration_processes/compose.features.yaml` (setting the Dockerfile target, build arguments, conditional named volumes, and sidecar profiles).
+
 ### Docker compose customizations
 
 Docker compose has a chain of override files to modularize common customizations.
@@ -379,24 +396,24 @@ Docker compose has a chain of override files to modularize common customizations
 <details>
 <summary>Namespace customization</summary>
 
-The override file is `.devcontainer/docker_compose_configuration_customizations/naming/compose.naming.override.yaml`, it is recommended to copy the [example file](.devcontainer/docker_compose_configuration_customizations/naming/compose.naming.override.example.yaml) and modify the name and network name fields to your needs.
+The override file is `.devcontainer/config/naming/compose.naming.override.yaml`, it is recommended to copy the [example file](.devcontainer/config/naming/compose.naming.override.example.yaml) and modify the name and network name fields to your needs.
 
 ```sh
-cp .devcontainer/docker_compose_configuration_customizations/naming/compose.naming.override.example.yaml .devcontainer/docker_compose_configuration_customizations/naming/compose.naming.override.yaml
+cp .devcontainer/config/naming/compose.naming.override.example.yaml .devcontainer/config/naming/compose.naming.override.yaml
 ```
 
 This is useful if you want to set up multiple codebases that can act mostly independently of each other by setting the docker compose override file to use a different namespace.
 
-*If you want to make these changes the new default for your whole team/organization*, you can write this customization to the `.devcontainer/docker_compose_configuration_customizations/naming/compose.naming.yaml` file instead.
+*If you want to make these changes the new default for your whole team/organization*, you can write this customization to the `.devcontainer/config/naming/compose.naming.yaml` file instead.
 
 </details>
 
 <details>
 <summary>Miscellaneous overrides</summary>
 
-You may have special uses that require further customization of the devcontainer. This is done by writing your configuration to the `.devcontainer/docker_compose_configuration_customizations/miscellaneous_overrides/compose.miscellaneous.override.yaml` file.
+You may have special uses that require further customization of the devcontainer. This is done by writing your configuration to the `.devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.yaml` file.
 
-*If you want to make these changes the new default for your whole team/organization*, you can write this customization to the `.devcontainer/docker_compose_configuration_customizations/miscellaneous_overrides/compose.miscellaneous.yaml` file instead. Directly modifying the `.devcontainer/compose.yaml` file will achieve the same result, but may be more difficult to maintain if you want to pull upstream changes from the super_projects repository in the future.
+*If you want to make these changes the new default for your whole team/organization*, you can write this customization to the `.devcontainer/config/miscellaneous_overrides/compose.miscellaneous.yaml` file instead. Directly modifying the `.devcontainer/compose.yaml` file will achieve the same result, but may be more difficult to maintain if you want to pull upstream changes from the super_projects repository in the future.
 
 </details>
 
@@ -418,7 +435,7 @@ You are encouraged to modify everything to your own company's needs. Some likely
 | `.devcontainer/` | Dockerfile, compose, and devcontainer configuration |
 | `.agents/` | Shared AI agent templates |
 | `.cursor/`, `.vscode/`, `.gemini/`, `.codex/` | IDE & AI tool configs |
-| `.mise.toml` | Default tool versions |
+| `.mise.toml` | Default lazy tool versions |
 | `not_devcontainer` | Helper script to run Docker Compose matching devcontainer configuration |
 | `ide` | Open the devcontainer workspace directly in a host VS Code-compatible IDE |
 | `README.md` | This file |

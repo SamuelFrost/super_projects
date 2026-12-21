@@ -23,6 +23,7 @@ This index lists the available agent attributes by category. Link text uses each
 - [Communication guideline — cite files in convenient formats in responses](communication/cite_files_in_convenient_formats_in_responses.md)
 - [Communication guideline — expand abbreviations in parentheses](communication/expand_abbreviations_in_parentheses.md)
 - [Communication guideline — write in a plain-spoken, professional style](communication/write_in_plain_spoken_professional_style.md)
+- [Communication guideline — follow an autistic communication style](communication/follow_autistic_communication_style.md)
 
 ## Documentation
 

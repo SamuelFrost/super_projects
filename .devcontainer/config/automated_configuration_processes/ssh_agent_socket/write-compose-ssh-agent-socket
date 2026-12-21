@@ -11,6 +11,24 @@ set -eu
 
 cd "$(dirname "$0")/../../../.."
 
+COMPOSE_FILE=.devcontainer/config/automated_configuration_processes/ssh_agent_socket/compose.ssh-agent-socket.yaml
+RESOLVED_FEATURES_FILE=.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
+FEATURE_OPENSSH_CLIENT=true
+if [ -r "$RESOLVED_FEATURES_FILE" ] && [ ! -L "$RESOLVED_FEATURES_FILE" ]; then
+  while IFS='=' read -r _feature_key _feature_value || [ -n "$_feature_key" ]; do
+    if [ "$_feature_key" = FEATURE_OPENSSH_CLIENT ]; then
+      case "$_feature_value" in
+        true | false) FEATURE_OPENSSH_CLIENT=$_feature_value ;;
+      esac
+    fi
+  done <"$RESOLVED_FEATURES_FILE"
+fi
+
+if [ "$FEATURE_OPENSSH_CLIENT" != true ]; then
+  printf '%s\n' '# Written by write-compose-ssh-agent-socket. Do not edit.' 'services:' '  devcontainer: {}' >"$COMPOSE_FILE"
+  exit 0
+fi
+
 SUPER_PROJECTS_NAME=super_projects
 # Name from config/naming/compose.naming.override.yaml when
 # that file exists, otherwise compose.naming.yaml in the same folder. The first
@@ -202,7 +220,6 @@ elif [ -n "${SSH_AUTH_SOCK:-}" ]; then
   echo "  GitHub HTTPS alternative: gh auth login (inside the container)." >&2
 fi
 
-COMPOSE_FILE=.devcontainer/config/automated_configuration_processes/ssh_agent_socket/compose.ssh-agent-socket.yaml
 ENCLOSING_COMPOSE=../.devcontainer/config/automated_configuration_processes/ssh_agent_socket/compose.ssh-agent-socket.yaml
 
 validate_bind_path() {
@@ -259,6 +276,7 @@ _mount=$(compose_yaml_quote "$COMPOSE_SSH_AUTH_SOCK:/ssh-agent.sock")
     'services:' \
     '  devcontainer:' \
     '    environment:' \
+    '      SSH_AUTH_SOCK: "/ssh-agent.sock"' \
     "      HOST_SSH_AUTH_SOCK: ${_env}" \
     '    volumes:' \
     "      - ${_mount}"

@@ -235,6 +235,21 @@ During startup, `initializeCommand` (or `./not_devcontainer`) runs [`write-compo
 
 </details>
 
+#### Time zone
+
+The container uses the host's time zone. `initializeCommand` (or `./not_devcontainer`) runs [`write-compose-host-timezone`](.devcontainer/config/automated_configuration_processes/host_timezone/write-compose-host-timezone), which sets `TZ` to the host's IANA zone name (for example, `America/New_York`). It reads the host's `TZ` environment variable first, then the `/etc/localtime` symlink (Linux, WSL, and macOS), then `/etc/timezone`. On Windows, WSL normally keeps its time zone in sync with Windows. A nested devcontainer inherits `TZ` from the enclosing devcontainer. If no zone is found, the container stays on UTC.
+
+To use a different zone, set it in `.devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.yaml` and recreate the container:
+
+```yaml
+services:
+  devcontainer:
+    environment:
+      TZ: "Asia/Tokyo"
+```
+
+Programs that use the system C library (such as `date`, `ls -l`, and the desktop clock) read zone data from the `tzdata` package, which the `core_cli_tools` feature installs. With `core_cli_tools: false`, those programs fall back to UTC. Node.js and Chrome use their own bundled zone data.
+
 #### Docker socket access and workspace directory mounting
 
 The Docker daemon's `/var/run/docker.sock` is mounted into the container at the same path. On macOS, the active Docker context connects to Docker Desktop and initialization reads the socket group inside its Linux VM. The optional macOS `/var/run/docker.sock` symlink is unnecessary.

@@ -1,8 +1,14 @@
 #!/bin/sh
 # Same as typing:
 #   <initializeCommand from devcontainer.json>
-#   docker compose --project-directory .devcontainer -f <each dockerComposeFile> <your arguments>
+#   docker compose --project-directory .devcontainer -f <each dockerComposeFile> \
+#     -f <Dev Containers labels layer> <your arguments>
 # Example: ./not_devcontainer up -d
+#
+# The labels layer gives the container the same Dev Containers labels that
+# `devcontainer up` adds, so ./ide and editors can attach to it. After a
+# detached `up`, `start`, or `restart` of the devcontainer service,
+# postStartCommand from devcontainer.json runs in it, as after `devcontainer up`.
 set -eu
 
 cd "$(dirname "$0")"
@@ -19,10 +25,103 @@ if [ -n "$initialize_command" ]; then
   sh -c "$initialize_command"
 fi
 
+devcontainer_labels_directory=config/automated_configuration_processes/not_devcontainer_labels
+sh ".devcontainer/$devcontainer_labels_directory/write-compose-devcontainer-labels"
+
 flags=
 for compose_file in $compose_files; do
   flags="$flags -f .devcontainer/$compose_file"
 done
+flags="$flags -f .devcontainer/$devcontainer_labels_directory/compose.devcontainer-labels.yaml"
+
+# Decide whether this command can leave the devcontainer service running in the
+# background: `up` (including `-d` / `--wait` or interactive detach with `d`,
+# but not `--no-start`), `start`, or `restart`, targeting either all services
+# or `devcontainer`. After Compose exits 0, verify `devcontainer` is running
+# before running postStartCommand. Skip if a custom project name is passed so
+# `ps`/`exec` never target the wrong stack.
+compose_subcommand=
+skip_next=false
+no_start=false
+custom_project=false
+service_named=false
+devcontainer_named=false
+for argument; do
+  if [ "$skip_next" = true ]; then
+    skip_next=false
+    continue
+  fi
+  if [ -z "$compose_subcommand" ]; then
+    case "$argument" in
+      -p | --project-name)
+        custom_project=true
+        skip_next=true
+        ;;
+      --project-name=*) custom_project=true ;;
+      -f | --file | --project-directory | --env-file | --profile | --ansi | --progress | --parallel)
+        skip_next=true
+        ;;
+      -*) ;;
+      *) compose_subcommand=$argument ;;
+    esac
+    continue
+  fi
+  case "$compose_subcommand" in
+    up)
+      case "$argument" in
+        --attach | --exit-code-from | --no-attach | --pull | --scale | -t | --timeout | --wait-timeout)
+          skip_next=true
+          ;;
+        --no-start) no_start=true ;;
+        -*) ;;
+        devcontainer)
+          service_named=true
+          devcontainer_named=true
+          ;;
+        *) service_named=true ;;
+      esac
+      ;;
+    start | restart)
+      case "$argument" in
+        -t | --timeout) skip_next=true ;;
+        -*) ;;
+        devcontainer)
+          service_named=true
+          devcontainer_named=true
+          ;;
+        *) service_named=true ;;
+      esac
+      ;;
+  esac
+done
+checks_post_start_command=false
+case "$compose_subcommand" in
+  up) [ "$no_start" = false ] && checks_post_start_command=true ;;
+  start | restart) checks_post_start_command=true ;;
+esac
+if [ "$custom_project" = true ]; then
+  checks_post_start_command=false
+fi
+if [ "$service_named" = true ] && [ "$devcontainer_named" = false ]; then
+  checks_post_start_command=false
+fi
 
 # shellcheck disable=SC2086
 docker compose --project-directory .devcontainer $flags "$@"
+
+if [ "$checks_post_start_command" = true ]; then
+  # shellcheck disable=SC2086
+  running_devcontainer=$(docker compose --project-directory .devcontainer $flags ps -q --status running devcontainer)
+  if [ -n "$running_devcontainer" ]; then
+    post_start_command=$(
+      sed -n 's/.*"postStartCommand"[[:space:]]*:[[:space:]]*"\(.*\)".*/\1/p' .devcontainer/devcontainer.json
+    )
+    if [ -n "$post_start_command" ]; then
+      # shellcheck disable=SC2086
+      docker compose --project-directory .devcontainer $flags exec -T devcontainer sh -c "$post_start_command" || {
+        printf 'not_devcontainer: postStartCommand failed: %s\n' "$post_start_command" >&2
+        exit 1
+      }
+    fi
+  fi
+fi

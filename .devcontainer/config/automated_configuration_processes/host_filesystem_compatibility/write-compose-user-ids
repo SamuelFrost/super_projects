@@ -36,7 +36,8 @@ if [ "${FEATURE_DOCKER_CLI:-true}" = true ]; then
       # macOS symlink is a client endpoint and may be absent.
       DOCKER_GID=$(docker run --rm --network none \
         --mount type=bind,source=/var/run/docker.sock,target=/docker.sock,readonly \
-        alpine sh -ec 'test -S /docker.sock && stat -c "%g" /docker.sock')
+        alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab \
+        sh -ec 'test -S /docker.sock && stat -c "%g" /docker.sock')
       ;;
     *) DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) ;;
   esac

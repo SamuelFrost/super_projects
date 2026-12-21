@@ -4,6 +4,10 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
-if [ ! -f "./compose.lllm.override.yaml" ]; then
+if [ -L "./compose.lllm.override.yaml" ]; then
+  printf 'lllm: refusing to touch symlink ./compose.lllm.override.yaml\n' >&2
+  exit 1
+fi
+if [ ! -e "./compose.lllm.override.yaml" ]; then
   touch "./compose.lllm.override.yaml"
 fi

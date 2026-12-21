@@ -15,7 +15,7 @@ OLLAMA_API_BASE=${OLLAMA_HOST%/}
 export OLLAMA_API_BASE
 
 workspace_dir=${SUPER_PROJECTS_WORKDIR:-/workspaces}
-devcontainer_dir=$(CDPATH= cd -- "${workspace_dir}/.devcontainer" && pwd)
+devcontainer_dir=$(CDPATH='' cd -- "${workspace_dir}/.devcontainer" && pwd)
 
 if ! ollama show "$GEMMA_MODEL" >/dev/null 2>&1; then
   ollama pull "$GEMMA_MODEL" >&2

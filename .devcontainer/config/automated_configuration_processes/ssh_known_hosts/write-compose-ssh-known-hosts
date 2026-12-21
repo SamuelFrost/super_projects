@@ -6,8 +6,14 @@ set -eu
 
 cd "$(dirname "$0")/../../../.."
 
-COMPOSE_FILE=.devcontainer/config/automated_configuration_processes/ssh_known_hosts/compose.ssh-known-hosts.yaml
+COMPOSE_DIR=.devcontainer/config/automated_configuration_processes/ssh_known_hosts
+COMPOSE_FILE="${COMPOSE_DIR}/compose.ssh-known-hosts.yaml"
 ENCLOSING_COMPOSE=../.devcontainer/config/automated_configuration_processes/ssh_known_hosts/compose.ssh-known-hosts.yaml
+
+if [ -L "$COMPOSE_DIR" ]; then
+  echo "ssh known hosts: refusing to write through symlinked directory $COMPOSE_DIR" >&2
+  exit 1
+fi
 
 validate_bind_path() {
   case "$1" in
@@ -17,12 +23,16 @@ validate_bind_path() {
   case "$1" in
     *:*) echo "ssh known hosts: path must not contain ':': $1" >&2; exit 1 ;;
   esac
+  case "$1" in
+    *'
+'* | *"$(printf '\r')"*) echo "ssh known hosts: path must not contain line breaks" >&2; exit 1 ;;
+  esac
 }
 
 compose_env_value() {
   _line=$(grep -m1 -E "^[[:space:]]*${1}:" "$2") || return 1
   _line=${_line#*:}
-  printf '%s' "$_line" | sed 's/^[[:space:]]*//; s/^"//; s/"$//; s/\$\$/$/g'
+  printf '%s' "$_line" | sed 's/^[[:space:]]*//; s/^"//; s/"$//; s/\\"/"/g; s/\\\\/\\/g; s/\$\$/$/g'
 }
 
 compose_yaml_quote() {
@@ -51,6 +61,15 @@ validate_bind_path "$KNOWN_HOSTS"
 
 _env=$(compose_yaml_quote "$HOST_HOME_DIR")
 _mount=$(compose_yaml_quote "$KNOWN_HOSTS:/home/developer/.ssh/known_hosts:ro")
+
+compose_tmp=""
+cleanup_tmp_file() {
+  [ -n "$compose_tmp" ] && rm -f "$compose_tmp"
+  return 0
+}
+trap cleanup_tmp_file EXIT HUP INT TERM
+
+compose_tmp=$(mktemp "${COMPOSE_DIR}/.compose.ssh-known-hosts.XXXXXX")
 {
   printf '%s\n' \
     '# Written by write-compose-ssh-known-hosts. Do not edit.' \
@@ -60,4 +79,6 @@ _mount=$(compose_yaml_quote "$KNOWN_HOSTS:/home/developer/.ssh/known_hosts:ro")
     "      HOST_HOME_DIR: ${_env}" \
     '    volumes:' \
     "      - ${_mount}"
-} >"$COMPOSE_FILE"
+} >"$compose_tmp"
+mv -f "$compose_tmp" "$COMPOSE_FILE"
+compose_tmp=""

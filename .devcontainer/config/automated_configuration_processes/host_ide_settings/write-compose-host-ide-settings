@@ -4,14 +4,25 @@
 set -eu
 
 cd "$(dirname "$0")/../../../.."
-configuration=.devcontainer/config/automated_configuration_processes/host_ide_settings/compose.host-ide-settings.yaml
-temporary_configuration="${configuration}.tmp"
-trap 'rm -f "$temporary_configuration"' EXIT HUP INT TERM
+configuration_directory=.devcontainer/config/automated_configuration_processes/host_ide_settings
+configuration="${configuration_directory}/compose.host-ide-settings.yaml"
+if [ -L "$configuration_directory" ]; then
+	echo "host IDE settings: refusing to write through symlinked directory $configuration_directory" >&2
+	exit 1
+fi
+temporary_configuration=""
+cleanup_tmp_file() {
+	[ -n "$temporary_configuration" ] && rm -f "$temporary_configuration"
+	return 0
+}
+trap cleanup_tmp_file EXIT HUP INT TERM
+temporary_configuration=$(mktemp "${configuration_directory}/.compose.host-ide-settings.XXXXXX")
 printf '%s\n' '# Written by write-compose-host-ide-settings. Do not edit.' 'services:' '  devcontainer: {}' >"$temporary_configuration"
 
 finish_without_bindings() {
 	printf 'host IDE settings: %s; keeping container preferences\n' "$1" >&2
-	mv "$temporary_configuration" "$configuration"
+	mv -f "$temporary_configuration" "$configuration"
+	temporary_configuration=""
 	exit 0
 }
 
@@ -148,4 +159,5 @@ fi
 if [ "${FEATURE_ANTIGRAVITY:-true}" = true ]; then
 	share_editor_preferences "Antigravity IDE" "${SUPER_PROJECTS_ANTIGRAVITY_USER_SETTINGS:-}" "${SUPER_PROJECTS_ANTIGRAVITY_USER_KEYBINDINGS:-}"
 fi
-mv "$temporary_configuration" "$configuration"
+mv -f "$temporary_configuration" "$configuration"
+temporary_configuration=""

@@ -4,7 +4,7 @@ The devcontainer installs or configures tools through `.devcontainer/config/feat
 
 #### Docker Compose
 
-- Core service (`devcontainer`) built from `.devcontainer/Dockerfile` (`minimal` or `devcontainer` target); workspace at `/workspaces`. Optional sidecars (`localhost_forward_proxy`, `local-llm`, `editor-profile-init`) stay inactive unless enabled in `feature_config/feature_config.yaml` / `feature_config/feature_config.override.yaml`.
+- Core service (`devcontainer`) built from `.devcontainer/Dockerfile` (`minimal` or `devcontainer` target); workspace at `/workspaces`. Optional sidecars and init services (`localhost_forward_proxy`, `local-llm`, `editor-profile-init`, `devcontainer-init`) stay inactive unless enabled in `feature_config/feature_config.yaml` / `feature_config/feature_config.override.yaml`.
 - Host `initializeCommand` (`scripts/shell/initializeCommand.sh`) resolves feature flags into `feature_config/automated_configuration_processes/compose.features.yaml` and `feature_config/automated_configuration_processes/resolved-features.env`, writes host/SSH/architecture Compose files, and may unlock SSH keys; container startup runs `super-projects-startup` (which skips eager `mise install` and starts Chrome lazily on demand unless `auto_start_chrome: true`).
 - Do not mount whole `/home/developer` — that freezes image-owned installs after the first named-volume create.
 

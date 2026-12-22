@@ -1,0 +1,44 @@
+#!/bin/sh
+# Generalized environment initializer for super_projects.
+#
+# Runs as the CMD of the short-lived `devcontainer-init` container on startup
+# and can also be invoked manually inside `devcontainer` to re-apply local
+# workspace/config changes without restarting. Additional initialization steps
+# can be added here as feature-gated blocks in later releases.
+set -eu
+
+workspace_root="${SUPER_PROJECTS_WORKSPACE:-/workspaces}"
+resolved_features="${workspace_root}/.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env"
+
+FEATURE_ANY_AGENT_TOOLING=false
+if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
+  while IFS='=' read -r _feature_key _feature_value || [ -n "$_feature_key" ]; do
+    case "$_feature_key" in
+      FEATURE_ANY_AGENT_TOOLING)
+        case "$_feature_value" in
+          true | false) FEATURE_ANY_AGENT_TOOLING=$_feature_value ;;
+        esac
+        ;;
+    esac
+  done <"$resolved_features"
+fi
+
+# Step 1: Project enabled agent packages and initialize agents.md if missing.
+if [ "$FEATURE_ANY_AGENT_TOOLING" = true ]; then
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'super-projects-init: python3 is not installed in this container.\n' >&2
+    printf 'Run "devcontainer up --remove-existing-container" to re-run devcontainer-init instead.\n' >&2
+    exit 1
+  fi
+
+  if [ -f /usr/local/bin/sync-agent-tooling.py ] && [ ! -L /usr/local/bin/sync-agent-tooling.py ]; then
+    python3 /usr/local/bin/sync-agent-tooling.py "$@"
+  else
+    sync_script="${workspace_root}/.devcontainer/config/agents/automated_configuration_processes/sync-agent-tooling.py"
+    if [ -L "$sync_script" ] || [ ! -f "$sync_script" ]; then
+      printf 'super-projects-init: missing or symlinked sync script: %s\n' "$sync_script" >&2
+      exit 1
+    fi
+    python3 "$sync_script" "$@"
+  fi
+fi

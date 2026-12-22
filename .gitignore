@@ -51,8 +51,29 @@
 .devcontainer/config/feature_config/automated_configuration_processes/compose.features.yaml
 .devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
 .devcontainer/config/agents/agent_profiles/agent_profile.override.yaml
-.devcontainer/config/agents/packages/local/*
-!.devcontainer/config/agents/packages/local/.directory_information.md
+# Agent packages are ignored by default so personal/local packages can live directly
+# under mcp/, prose_packages/, or skills/ without a separate local/ directory.
+# Add `!` exceptions below for any packages you want to track and share in Git.
+.devcontainer/config/agents/packages/*/*
+!.devcontainer/config/agents/packages/*/.directory_information.md
+!.devcontainer/config/agents/packages/mcp/chrome_devtools_web_mcp/
+!.devcontainer/config/agents/packages/mcp/chrome_devtools_web_mcp/**
+!.devcontainer/config/agents/packages/mcp/chrome_devtools_dev_mcp/
+!.devcontainer/config/agents/packages/mcp/chrome_devtools_dev_mcp/**
+!.devcontainer/config/agents/packages/mcp/chrome_devtools_pwa_mcp/
+!.devcontainer/config/agents/packages/mcp/chrome_devtools_pwa_mcp/**
+!.devcontainer/config/agents/packages/mcp/chrome_devtools_mcp/
+!.devcontainer/config/agents/packages/mcp/chrome_devtools_mcp/**
+!.devcontainer/config/agents/packages/mcp/figma_mcp/
+!.devcontainer/config/agents/packages/mcp/figma_mcp/**
+!.devcontainer/config/agents/packages/prose_packages/pstack/
+!.devcontainer/config/agents/packages/prose_packages/pstack/**
+!.devcontainer/config/agents/packages/prose_packages/modern_web_guidance/
+!.devcontainer/config/agents/packages/prose_packages/modern_web_guidance/**
+!.devcontainer/config/agents/packages/prose_packages/chrome_extensions_guidance/
+!.devcontainer/config/agents/packages/prose_packages/chrome_extensions_guidance/**
+!.devcontainer/config/agents/packages/skills/setup_agent_profile/
+!.devcontainer/config/agents/packages/skills/setup_agent_profile/**
 .devcontainer/lllm/.adk/
 .devcontainer/**/__pycache__/
 .devcontainer/**/*.pyc

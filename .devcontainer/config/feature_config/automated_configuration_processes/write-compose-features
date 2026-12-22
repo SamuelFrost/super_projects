@@ -490,6 +490,11 @@ if [ -n "$enabled_npm_agent_packages" ]; then
   enabled_npm_agent_packages=$(trim_ws "$enabled_npm_agent_packages")
 fi
 
+any_devcontainer_init=false
+if [ "$any_agent_tooling" = true ]; then
+  any_devcontainer_init=true
+fi
+
 build_target=minimal
 for build_feature in $BUILD_TIME_FEATURES; do
   if [ "$(get_feature "$build_feature")" = true ]; then
@@ -501,7 +506,7 @@ if [ -n "$enabled_npm_agent_packages" ]; then
   build_target=devcontainer
 fi
 
-# 3. Write resolved-features.env for sibling initializeCommand hooks and agent-config-init.
+# 3. Write resolved-features.env for sibling initializeCommand hooks and devcontainer-init.
 env_tmp=$(mktemp "${automation_directory}/.resolved-features.XXXXXX")
 {
   printf '%s\n' '# Written by write-compose-features. Do not edit.'
@@ -511,6 +516,7 @@ env_tmp=$(mktemp "${automation_directory}/.resolved-features.XXXXXX")
   done
   printf 'FEATURE_ANY_DESKTOP_IDE=%s\n' "$any_desktop_ide"
   printf 'FEATURE_ANY_AGENT_TOOLING=%s\n' "$any_agent_tooling"
+  printf 'FEATURE_ANY_DEVCONTAINER_INIT=%s\n' "$any_devcontainer_init"
   printf 'FEATURE_BUILD_TARGET=%s\n' "$build_target"
 } >"$env_tmp"
 
@@ -644,14 +650,14 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
     fi
   fi
 
-  if [ "$any_desktop_ide" = true ] || [ "$any_agent_tooling" = true ]; then
+  if [ "$any_desktop_ide" = true ] || [ "$any_devcontainer_init" = true ]; then
     printf '%s\n' '    depends_on:'
     if [ "$any_desktop_ide" = true ]; then
       printf '%s\n' '      editor-profile-init:'
       printf '%s\n' '        condition: service_completed_successfully'
     fi
-    if [ "$any_agent_tooling" = true ]; then
-      printf '%s\n' '      agent-config-init:'
+    if [ "$any_devcontainer_init" = true ]; then
+      printf '%s\n' '      devcontainer-init:'
       printf '%s\n' '        condition: service_completed_successfully'
     fi
   fi
@@ -676,15 +682,17 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
     fi
   fi
 
-  if [ "$any_agent_tooling" = true ]; then
-    printf '%s\n' '  agent-config-init:'
+  if [ "$any_devcontainer_init" = true ]; then
+    printf '%s\n' '  devcontainer-init:'
     printf '%s\n' '    profiles: !reset []'
-    printf '%s\n' '    build:'
-    printf '%s\n' '      args:'
-    printf '        ENABLED_AGENT_PACKAGES: "%s"\n' "$enabled_external_agent_packages"
-    if [ "$(get_feature t3_code)" = true ]; then
-      printf '%s\n' '    volumes:'
-      printf '%s\n' '      - "t3-data:/home/developer/.t3"'
+    if [ "$any_agent_tooling" = true ]; then
+      printf '%s\n' '    build:'
+      printf '%s\n' '      args:'
+      printf '        ENABLED_AGENT_PACKAGES: "%s"\n' "$enabled_external_agent_packages"
+      if [ "$(get_feature t3_code)" = true ]; then
+        printf '%s\n' '    volumes:'
+        printf '%s\n' '      - "t3-data:/home/developer/.t3"'
+      fi
     fi
   fi
 

@@ -1232,9 +1232,9 @@ Agent packages under [`.devcontainer/config/agents/packages/`](../agents/package
 | `harness2` | `INSTALL_HARNESS2` (pinned commit SHA) | `false` | `python` | Installs Google Research Harness² CLI (`harness2`, `harness2-demo`, etc.) + pinned `uv` in `/opt/harness2`. |
 | `agent_profile` | — (`agent_profiles/agent_profile.yaml`) | `true` | — | Copies the selected profile to `/workspaces/agents.md` only if missing; never overwrites. |
 | `setup_agent_profile` | `packages/skills/setup_agent_profile/` | `true` | — | On-demand skill for interactively crafting `/workspaces/agents.md` from `attributes/`. |
-| `pstack` | `packages/libraries/pstack/` (`cursor/plugins` pinned SHA) | `true` | — | 60 on-demand engineering skills + 2 subagents (`poteto-agent`, `comment-sicko`). |
-| `modern_web_guidance` | `packages/libraries/modern_web_guidance/` (pinned SHA + npm `1.0.5`) | `true` | `nodejs` | On-demand `modern-web-guidance` skill + pinned global CLI. |
-| `chrome_extensions_guidance` | `packages/libraries/chrome_extensions_guidance/` (pinned SHA) | `true` | — | On-demand Manifest V3 `chrome-extensions` skill. |
+| `pstack` | `packages/prose_packages/pstack/` (`cursor/plugins` pinned SHA) | `true` | — | 60 on-demand engineering skills + 2 subagents (`poteto-agent`, `comment-sicko`). |
+| `modern_web_guidance` | `packages/prose_packages/modern_web_guidance/` (pinned SHA + npm `1.0.5`) | `true` | `nodejs` | On-demand `modern-web-guidance` skill + pinned global CLI. |
+| `chrome_extensions_guidance` | `packages/prose_packages/chrome_extensions_guidance/` (pinned SHA) | `true` | — | On-demand Manifest V3 `chrome-extensions` skill. |
 | `chrome_devtools_web_mcp` | `packages/mcp/chrome_devtools_web_mcp/` | `true` | `chrome`, `mise` | Safe browsing Chrome DevTools MCP server (`autoload_mcp: true`). |
 | `chrome_devtools_dev_mcp` | `packages/mcp/chrome_devtools_dev_mcp/` | `false` | `chrome`, `mise` | Experimental insecure dev Chrome DevTools MCP server (`autoload_mcp: false`). |
 | `chrome_devtools_pwa_mcp` | `packages/mcp/chrome_devtools_pwa_mcp/` | `false` | `chrome`, `mise` | Separate pipe-launched Chrome DevTools MCP server for PWAs (`autoload_mcp: false`). |

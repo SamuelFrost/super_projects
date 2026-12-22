@@ -83,7 +83,7 @@ compose_tmp=$(mktemp "${COMPOSE_DIR}/.compose.user-ids.XXXXXX")
     '  editor-profile-init:' \
     '    environment:' \
     "      DEVELOPER_UID: ${_uid}" \
-    '  agent-config-init:' \
+    '  devcontainer-init:' \
     '    build:' \
     '      args:' \
     "        DEVELOPER_UID: ${_uid}"

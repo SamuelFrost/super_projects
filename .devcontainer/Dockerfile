@@ -511,8 +511,8 @@ RUN --mount=type=cache,id=super-projects-agent-packages-cache,target=/tmp/agent-
     CACHE_DIR=/tmp/agent-pkg-cache \
     /usr/local/bin/fetch-agent-packages
 
-# Short-lived configuration container projecting enabled packages and profile into /workspaces.
-FROM alpine:3.21 AS agent-config-init
+# Short-lived environment initialization container running feature-gated setup tasks.
+FROM alpine:3.21 AS devcontainer-init
 ARG DEVELOPER_UID=501
 RUN apk add --no-cache python3 \
   && addgroup -S developer \
@@ -523,10 +523,13 @@ RUN apk add --no-cache python3 \
   && mkdir -p /home/developer/.t3 \
   && chown -R developer:developer /home/developer
 COPY --from=agent-packages /stage/ /
-COPY --chmod=0755 .devcontainer/config/agents/automated_configuration_processes/sync-agent-tooling.py /usr/local/bin/sync-agent-tooling.py
+COPY --chmod=0755 \
+  .devcontainer/scripts/dockerfile/super-projects-init \
+  .devcontainer/config/agents/automated_configuration_processes/sync-agent-tooling.py \
+  /usr/local/bin/
 USER developer:developer
 WORKDIR /workspaces
-CMD ["python3", "/usr/local/bin/sync-agent-tooling.py"]
+CMD ["super-projects-init"]
 
 # ------------------------------------------------------------------------------
 # Modular Ubuntu 24.04 runtime image.
@@ -925,7 +928,7 @@ RUN if [ "$INSTALL_NODEJS" = "true" ]; then \
 COPY --chmod=0755 \
   .devcontainer/scripts/dockerfile/ensure-auth \
   .devcontainer/scripts/dockerfile/super-projects-startup \
-  .devcontainer/scripts/dockerfile/super-projects-agents-sync \
+  .devcontainer/scripts/dockerfile/super-projects-init \
   /usr/local/bin/
 
 # Optional helper scripts copied only when their feature is enabled.

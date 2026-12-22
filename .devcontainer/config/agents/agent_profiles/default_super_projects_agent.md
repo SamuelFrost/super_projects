@@ -107,7 +107,7 @@ The devcontainer configures tools through `.devcontainer/config/feature_config/f
 #### Docker Compose
 
 - Core service (`devcontainer`) built from `.devcontainer/Dockerfile` (`minimal` or `devcontainer` target); workspace at `/workspaces`, Docker socket mounted when `docker_cli: true`.
-- Host `initializeCommand` (`.devcontainer/scripts/shell/initializeCommand.sh`) resolves feature flags, agent packages, and host/SSH/architecture Compose files, and may unlock SSH keys; short-lived `agent-config-init` projects enabled agent packages into workspace tool configs and copies the selected profile if `/workspaces/agents.md` is missing; startup then runs `super-projects-startup` (which skips eager `mise install`).
+- Host `initializeCommand` (`.devcontainer/scripts/shell/initializeCommand.sh`) resolves feature flags, agent packages, and host/SSH/architecture Compose files, and may unlock SSH keys; short-lived `devcontainer-init` runs feature-gated initialization (currently projecting enabled agent packages into workspace tool configs and copying the selected profile if `/workspaces/agents.md` is missing); startup then runs `super-projects-startup` (which skips eager `mise install`).
 - Do not mount whole `/home/developer` — that freezes image-owned installs after the first named-volume create.
 
 #### Persisted files

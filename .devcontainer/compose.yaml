@@ -49,16 +49,16 @@ services:
           find /profiles ! -user "$$DEVELOPER_UID" -exec chown -h "$$DEVELOPER_UID" {} +
         fi
 
-  # Short-lived configuration container projecting enabled agent packages and
-  # copying the selected agents.md profile (if missing). Activated automatically
-  # by compose.features.yaml when agent_profile or any agent package is enabled.
-  agent-config-init:
+  # Short-lived environment initialization container activated automatically by
+  # compose.features.yaml when any init task is enabled (currently agent_profile
+  # or any agent package). Additional tasks can be moved here in later releases.
+  devcontainer-init:
     build:
       context: ..
       dockerfile: .devcontainer/Dockerfile
-      target: agent-config-init
+      target: devcontainer-init
     pull_policy: never
-    profiles: ["agent-config-init"]
+    profiles: ["devcontainer-init"]
     network_mode: none
     working_dir: /workspaces
 

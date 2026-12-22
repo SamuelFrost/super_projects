@@ -13,7 +13,7 @@ Options:
   --variant VARIANT    System image variant (default: ANDROID_SYSTEM_IMAGE_VARIANT or google_apis)
   --device PROFILE     Device profile (default: ANDROID_DEVICE_PROFILE or pixel_6)
   --headless           Force -no-window even when DISPLAY is available
-  --no-accel           Allow slow software emulation when /dev/kvm is absent
+  --no-accel           Allow slow, unsupported software emulation (TCG) when /dev/kvm is absent
   -h, --help           Show this help
 
 On Docker Desktop (macOS, Windows, WSL2) without /dev/kvm, run the emulator or
@@ -121,7 +121,7 @@ if [ ! -c /dev/kvm ] && [ "$allow_no_accel" != true ]; then
     "  export ADB_SERVER_SOCKET=tcp:host.docker.internal:5037" \
     "  export ADB_HOST=host.docker.internal ADB_PORT=5037" \
     "On a native Linux Docker host with KVM, verify /dev/kvm exists and recreate the container." \
-    "Pass --no-accel to override and run slow software emulation." >&2
+    "Pass --no-accel to override and run slow, unsupported software emulation (TCG; may crash in QEMU)." >&2
   exit 1
 fi
 
@@ -150,8 +150,13 @@ fi
 
 set -- -avd "$avd_name" -gpu swiftshader_indirect -no-audio -no-boot-anim "$@"
 if [ "$allow_no_accel" = true ] && [ ! -c /dev/kvm ]; then
+  printf '%s\n' \
+    "Warning: running Android Emulator without /dev/kvm using software CPU emulation (TCG)." \
+    "Google marks -accel off (ANDROID_I_WANT_MY_TCG=yes) as unsupported in Android Emulator 37+;" \
+    "expect slow performance and potential QEMU crashes (especially under SwiftShader)." \
+    "Prefer running the emulator on the host with ADB_SERVER_SOCKET=tcp:host.docker.internal:5037." >&2
   export ANDROID_I_WANT_MY_TCG=yes
-  set -- -accel off "$@"
+  set -- -accel off -no-snapshot "$@"
 fi
 
 display_ready=false
@@ -173,5 +178,10 @@ fi
 if [ "$display_ready" != true ]; then
   set -- -no-window "$@"
 fi
+
+# Omit anonymous memory mappings from core dumps (e.g. multi-GB guest RAM)
+# so an emulator crash cannot exhaust host disk space under WSL2's piped
+# kernel.core_pattern handler (see issue #94).
+printf '0x0\n' >/proc/self/coredump_filter 2>/dev/null || true
 
 exec "${ANDROID_HOME}/emulator/emulator" "$@"

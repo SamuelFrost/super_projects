@@ -42,11 +42,10 @@ is_valid_time_zone() {
     '' | /* | */ | *..* | *[!A-Za-z0-9/_+-]*) return 1 ;;
     localtime | posixrules | posix | posix/* | right | right/* | *.tab | *.list | *.zi) return 1 ;;
   esac
-  if [ -n "$ZONEINFO_DIR" ]; then
-    _zone_file="${ZONEINFO_DIR}/$1"
-    [ -f "$_zone_file" ] && [ -r "$_zone_file" ] || return 1
-    [ "$(dd if="$_zone_file" bs=4 count=1 2>/dev/null)" = "TZif" ] || return 1
-  fi
+  [ -n "$ZONEINFO_DIR" ] || return 1
+  _zone_file="${ZONEINFO_DIR}/$1"
+  [ -f "$_zone_file" ] && [ -r "$_zone_file" ] || return 1
+  [ "$(dd if="$_zone_file" bs=4 count=1 2>/dev/null)" = "TZif" ] || return 1
   return 0
 }
 
@@ -109,7 +108,11 @@ if host_time_zone=$(detect_host_time_zone); then
     '    environment:' \
     "      TZ: \"${host_time_zone}\"" >"$compose_tmp"
 else
-  echo "host time zone: not detected; the container uses UTC" >&2
+  if [ -z "$ZONEINFO_DIR" ]; then
+    echo "host time zone: zoneinfo database not found; the container uses UTC" >&2
+  else
+    echo "host time zone: not detected; the container uses UTC" >&2
+  fi
   printf '%s\n' \
     '# Written by write-compose-host-timezone. Do not edit.' \
     'services:' \

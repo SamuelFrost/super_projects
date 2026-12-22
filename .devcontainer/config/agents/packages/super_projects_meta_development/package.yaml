@@ -1,0 +1,4 @@
+description: Meta-development agent package for developing the super_projects template itself (inherits super_projects_default and overrides agents.md)
+agent_profile: meta_development_super_projects_agent
+inherits:
+  - super_projects_default

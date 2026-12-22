@@ -14,7 +14,7 @@ Or copy-paste selected attribute files and ask your agent to combine them into `
 
 ### Method 2: Edit an existing copied profile
 
-Container startup copies the profile selected in `.devcontainer/config/agents/agent_profiles/agent_profile.yaml` (or gitignored `agent_profile.override.yaml`) to `/workspaces/agents.md` only if `/workspaces/agents.md` is missing. Once present, `/workspaces/agents.md` is never overwritten, so edit it freely.
+Container startup copies the winning `agents.md` profile from enabled agent packages under `.devcontainer/config/agents/packages/` (such as `super_projects_default`, which selects `default_super_projects_agent` from `.devcontainer/agent_profiles/`, or a package supplying an inline `agents.md`) to `/workspaces/agents.md` only if `/workspaces/agents.md` does not already exist. Once present, `/workspaces/agents.md` is never overwritten, so edit it freely.
 
 ### Method 3: Use the attributes directly in your prompts
 

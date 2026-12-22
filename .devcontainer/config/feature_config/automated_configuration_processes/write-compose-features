@@ -3,7 +3,7 @@
 # Reads the feature catalog, auto-discovered agent packages, and flat single-level
 # feature YAML files under feature_config/:
 #   1. automated_configuration_processes/supported_features.tsv (container features and build args)
-#   2. ../agents/packages/*/*/package.yaml (auto-discovered agent packages, default false)
+#   2. ../agents/packages/*/package.yaml (auto-discovered agent packages, default false)
 #   3. feature_config.yaml (or SUPER_PROJECTS_CONFIG)
 #   4. feature_config.override.yaml (or SUPER_PROJECTS_CONFIG_OVERRIDE)
 #   5. Optional INSTALL_* environment variable overrides
@@ -42,6 +42,22 @@ ALL_FEATURES=""
 CATALOG_FEATURES=""
 BUILD_TIME_FEATURES=""
 AGENT_PACKAGES=""
+ENABLED_PACKAGE_ORDER=""
+
+set_package_order() {
+  _ord_pkg=$1
+  _ord_val=$2
+  _new_order=""
+  for _existing in $ENABLED_PACKAGE_ORDER; do
+    if [ "$_existing" != "$_ord_pkg" ]; then
+      _new_order="${_new_order} ${_existing}"
+    fi
+  done
+  if [ "$_ord_val" = true ]; then
+    _new_order="${_new_order} ${_ord_pkg}"
+  fi
+  ENABLED_PACKAGE_ORDER=$(trim_ws "$_new_order")
+}
 
 set_feature() {
   feature_name=$1
@@ -217,11 +233,12 @@ load_agent_package_manifest() {
   fi
 
   pkg_requires=""
-  pkg_includes=""
+  pkg_inherits=""
   pkg_source=""
   pkg_revision=""
   pkg_path=""
   pkg_npm=""
+  current_list_key=""
 
   cr=$(printf '\r')
   while IFS= read -r raw_line || [ -n "$raw_line" ]; do
@@ -229,17 +246,36 @@ load_agent_package_manifest() {
     clean_line=${clean_line%%#*}
     trimmed_line=$(trim_ws "$clean_line")
     [ -n "$trimmed_line" ] || continue
-    # Skip indented YAML list items (skills:, agents:) parsed inside the container.
     case "$clean_line" in
-      ' '* | '	'*) continue ;;
+      ' '* | '	'*)
+        case "$trimmed_line" in
+          '- '*)
+            list_item=$(strip_quotes "$(trim_ws "${trimmed_line#- }")")
+            if [ -n "$list_item" ]; then
+              case "$current_list_key" in
+                requires) pkg_requires="${pkg_requires} ${list_item}" ;;
+                inherits) pkg_inherits="${pkg_inherits} ${list_item}" ;;
+              esac
+            fi
+            ;;
+        esac
+        continue
+        ;;
     esac
+    current_list_key=""
     case "$clean_line" in
       *:*)
         entry_key=$(trim_ws "${clean_line%%:*}")
         entry_value=$(strip_quotes "$(trim_ws "${clean_line#*:}")")
         case "$entry_key" in
-          requires) pkg_requires=$entry_value ;;
-          includes) pkg_includes=$entry_value ;;
+          requires)
+            pkg_requires=$entry_value
+            [ -z "$entry_value" ] && current_list_key=requires
+            ;;
+          inherits)
+            pkg_inherits=$entry_value
+            [ -z "$entry_value" ] && current_list_key=inherits
+            ;;
           source) pkg_source=$entry_value ;;
           revision) pkg_revision=$entry_value ;;
           path) pkg_path=$entry_value ;;
@@ -248,6 +284,8 @@ load_agent_package_manifest() {
         ;;
     esac
   done <"$manifest_path"
+  pkg_requires=$(trim_ws "$pkg_requires")
+  pkg_inherits=$(trim_ws "$pkg_inherits")
 
   if [ -n "$pkg_source" ]; then
     validate_source_url "$pkg_source" "$manifest_path"
@@ -268,10 +306,10 @@ load_agent_package_manifest() {
   # shellcheck disable=SC2034
   eval "pkg_requires_${pkg_name}=\${pkg_requires}"
   # shellcheck disable=SC2034
-  eval "pkg_includes_${pkg_name}=\${pkg_includes}"
+  eval "pkg_inherits_${pkg_name}=\${pkg_inherits}"
   eval "pkg_source_${pkg_name}=\${pkg_source}"
   eval "pkg_npm_${pkg_name}=\${pkg_npm}"
-  : "$pkg_requires" "$pkg_includes" "$pkg_source" "$pkg_npm"
+  : "$pkg_requires" "$pkg_inherits" "$pkg_source" "$pkg_npm"
 }
 
 discover_agent_packages() {
@@ -281,7 +319,7 @@ discover_agent_packages() {
   fi
   [ -d "$agents_packages_directory" ] || return 0
   set +f
-  for manifest_candidate in "$agents_packages_directory"/*/*/package.yaml; do
+  for manifest_candidate in "$agents_packages_directory"/*/package.yaml; do
     if [ -f "$manifest_candidate" ] || [ -L "$manifest_candidate" ]; then
       load_agent_package_manifest "$manifest_candidate"
     fi
@@ -315,6 +353,9 @@ load_config_file() {
           exit 1
         fi
         set_feature "$entry_key" "$entry_value"
+        if is_in_list "$entry_key" "$AGENT_PACKAGES"; then
+          set_package_order "$entry_key" "$entry_value"
+        fi
         ;;
       *)
         printf 'feature_config: expected key: true|false at %s:%s: %s\n' "$config_file" "$line_number" "$trimmed_line" >&2
@@ -330,6 +371,9 @@ apply_env_override() {
   eval "env_value=\${${env_name}:-}"
   if [ -n "$env_value" ]; then
     set_feature "$feature_name" "$env_value"
+    if is_in_list "$feature_name" "$AGENT_PACKAGES"; then
+      set_package_order "$feature_name" "$env_value"
+    fi
   fi
 }
 
@@ -436,13 +480,13 @@ while [ "$dep_changed" = true ]; do
     if [ "$(get_feature "$pkg_name")" != true ]; then
       continue
     fi
-    pkg_inc=$(get_pkg_field includes "$pkg_name")
-    for included_pkg in $pkg_inc; do
-      if ! is_in_list "$included_pkg" "$AGENT_PACKAGES"; then
-        printf 'feature_config: package "%s" includes unknown package "%s"\n' "$pkg_name" "$included_pkg" >&2
+    pkg_inh=$(get_pkg_field inherits "$pkg_name")
+    for inherited_pkg in $pkg_inh; do
+      if ! is_in_list "$inherited_pkg" "$AGENT_PACKAGES"; then
+        printf 'feature_config: package "%s" inherits unknown package "%s"\n' "$pkg_name" "$inherited_pkg" >&2
         exit 1
       fi
-      enable_dependency "$included_pkg" "$pkg_name"
+      enable_dependency "$inherited_pkg" "$pkg_name"
     done
     pkg_req=$(get_pkg_field requires "$pkg_name")
     for req_feature in $pkg_req; do
@@ -461,9 +505,6 @@ if [ "$(get_feature vscode)" = true ] || [ "$(get_feature cursor)" = true ] || [
 fi
 
 any_agent_tooling=false
-if [ "$(get_feature agent_profile)" = true ]; then
-  any_agent_tooling=true
-fi
 enabled_external_agent_packages=""
 enabled_npm_agent_packages=""
 for pkg_name in $AGENT_PACKAGES; do
@@ -517,6 +558,7 @@ env_tmp=$(mktemp "${automation_directory}/.resolved-features.XXXXXX")
   printf 'FEATURE_ANY_DESKTOP_IDE=%s\n' "$any_desktop_ide"
   printf 'FEATURE_ANY_AGENT_TOOLING=%s\n' "$any_agent_tooling"
   printf 'FEATURE_ANY_DEVCONTAINER_INIT=%s\n' "$any_devcontainer_init"
+  printf 'FEATURE_ENABLED_AGENT_PACKAGES_ORDER=%s\n' "$(trim_ws "$ENABLED_PACKAGE_ORDER")"
   printf 'FEATURE_BUILD_TARGET=%s\n' "$build_target"
 } >"$env_tmp"
 

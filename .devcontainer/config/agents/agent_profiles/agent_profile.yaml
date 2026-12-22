@@ -1,7 +1,0 @@
-# Default agent profile copied to /workspaces/agents.md on startup if missing
-# (when `agent_profile: true` in feature_config.yaml). Existing agents.md files
-# are never overwritten.
-#
-# Value is a filename stem (without .md) in this directory, or a path relative
-# to this directory (for example `default_super_projects_agent`).
-profile: default_super_projects_agent

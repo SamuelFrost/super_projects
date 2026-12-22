@@ -1,2 +1,0 @@
-description: Bundle enabling all three Chrome DevTools MCP server packages (web, dev, pwa)
-includes: chrome_devtools_web_mcp chrome_devtools_dev_mcp chrome_devtools_pwa_mcp

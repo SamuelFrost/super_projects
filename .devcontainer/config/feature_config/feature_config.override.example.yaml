@@ -64,7 +64,8 @@
 # claude_cli: false
 # chatgpt_desktop: false
 # claude_desktop: false
-# agent_profile: false
+# super_projects_default: false
+# super_projects_meta_development: true
 # setup_agent_profile: false
 # pstack: false
 # modern_web_guidance: false

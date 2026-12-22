@@ -6,14 +6,14 @@ Follows [Semantic Versioning](https://semver.org/) and [Keep a Changelog](https:
 
 ### Breaking Changes
 
-- **Agent source files moved:** `.agents/attributes/` and `.agents/agent_profiles/` moved to `.devcontainer/config/agents/{attributes,agent_profiles}/`. Tracked duplicate tool configs (`.agents/plugins/`, `.codex/config.toml`, `.cursor/mcp.json`, `.gemini/settings.json`, `.vscode/mcp.json`) were replaced by auto-generated outputs from `.devcontainer/config/agents/packages/`.
+- **Agent source files moved:** `.agents/agent_profiles/` and `.agents/attributes/` moved to `.devcontainer/agent_profiles/` (with `attributes/` nested under `.devcontainer/agent_profiles/attributes/`). Tracked duplicate tool configs (`.agents/plugins/`, `.codex/config.toml`, `.cursor/mcp.json`, `.gemini/settings.json`, `.vscode/mcp.json`) were replaced by auto-generated outputs from `.devcontainer/config/agents/packages/`.
 - **Generated workspace agent configs are gitignored:** `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.mcp.json`, and `.vscode/mcp.json` are now generated on container startup by the short-lived `devcontainer-init` service and excluded from Git. `.vscode/settings.json` and `.vscode/extensions.json` stay tracked.
-- **Default feature changes:** `figma_mcp` is now `false` (opt-in). `agent_profile`, `setup_agent_profile`, `pstack`, `modern_web_guidance`, `chrome_extensions_guidance`, `chrome_devtools_web_mcp`, `t3_code`, and `auto_start_t3_code` are now `true` by default.
+- **Default feature changes:** `figma_mcp` is now `false` (opt-in). `super_projects_default` (inheriting `setup_agent_profile`, `pstack`, `modern_web_guidance`, `chrome_extensions_guidance`, `chrome_devtools_web_mcp`, and `default_super_projects_agent`), `t3_code`, and `auto_start_t3_code` are now `true` by default.
 
 ### Upgrade Guide (from `0.2.0`)
 
 1. **Back up any custom `/workspaces/agents.md` or local MCP configs** before updating if you edited `.cursor/mcp.json`, `.codex/config.toml`, `.gemini/settings.json`, `.vscode/mcp.json`, or `.agents/plugins/` directly. Existing `/workspaces/agents.md` files are never overwritten by startup.
-2. **Move any personal MCP servers, skills, or prose packages** into `.devcontainer/config/agents/packages/<category>/<package_name>/` (`mcp/`, `prose_packages/`, or `skills/` — gitignored by default; add `!` exceptions in `.gitignore` to commit shared packages) and enable `<package_name>: true` in `.devcontainer/config/feature_config/feature_config.override.yaml`.
+2. **Move any personal profiles, skills, subagents, plugins, or MCP servers** into a flat package under `.devcontainer/config/agents/packages/<package_name>/` (gitignored by default; add `!` exceptions in `.gitignore` to commit shared packages) and enable `<package_name>: true` in `.devcontainer/config/feature_config/feature_config.override.yaml`.
 3. **Re-enable `figma_mcp`** if you used Figma MCP: set `figma_mcp: true` in `feature_config.override.yaml`.
 4. **Update `compose.miscellaneous.override.yaml` if it uses `ports: !override`:** add `"127.0.0.1:3773:3773"` (or `"0.0.0.0:3773:3773"` when `t3_code_lan: true`) if you want host browser access to T3 Code.
 5. **Recreate the container:**
@@ -24,18 +24,19 @@ Follows [Semantic Versioning](https://semver.org/) and [Keep a Changelog](https:
 
 ### Added
 
-- **Unified agent tooling config (`.devcontainer/config/agents/`):**
-  - Three-file profile selector (`agent_profiles/agent_profile.yaml`, gitignored `agent_profile.override.yaml`, `agent_profile.override.example.yaml`) controlled by `agent_profile: true|false` in `feature_config.yaml`.
-  - Auto-discovered `packages/` (`mcp/`, `prose_packages/`, `skills/`, gitignored by default with explicit `.gitignore` exceptions for tracked packages) with flat `package.yaml` manifests supporting pinned external Git sources, `npm_package:`, explicit `skills:` / `agents:` lists, `requires:`, `includes:`, and `autoload_mcp:`.
-  - Build-time package fetcher (`fetch-agent-packages`) and generalized short-lived Alpine `devcontainer-init` service (`super-projects-init`), currently running `sync-agent-tooling.py` to project enabled skills, subagents, docs, and MCP configs into all 7 supported AI tools (Claude Code, Codex, Gemini CLI, Cursor, Antigravity, VS Code, and T3 Code) and extensible for future init tasks.
+- **Independent agent profiles (`.devcontainer/agent_profiles/`):** Houses `default_super_projects_agent.md`, `meta_development_super_projects_agent.md`, and atomic reference `attributes/`.
+- **Unified agent packages (`.devcontainer/config/agents/packages/`):**
+  - Flat auto-discovered `<package_name>/` directories (gitignored by default with explicit `.gitignore` exceptions for tracked packages).
+  - Each package can combine `agent_profile:` / inline `agents.md`, `skills/`, `agents/` (subagents), `plugins/`, `mcp.json`, and ordered `inherits:` — later packages overwrite earlier ones.
+  - Build-time package fetcher (`fetch-agent-packages`) and generalized short-lived Alpine `devcontainer-init` service (`super-projects-init`), currently running `sync-agent-tooling.py` to project enabled skills, subagents, docs, plugins, and MCP configs into all 7 supported AI tools (Claude Code, Codex, Gemini CLI, Cursor, Antigravity, VS Code, and T3 Code) and extensible for future init tasks.
   - Tracked root symlinks `CLAUDE.md -> agents.md` and `GEMINI.md -> agents.md` alongside `AGENTS.md -> agents.md`.
-- **Built-in packages:** `chrome_devtools_web_mcp`, `chrome_devtools_dev_mcp`, `chrome_devtools_pwa_mcp`, `chrome_devtools_mcp` bundle, `figma_mcp`, `pstack` (60 skills + 2 subagents), `modern_web_guidance` (skill + pinned CLI), `chrome_extensions_guidance`, and `setup_agent_profile`.
+- **Built-in packages:** `super_projects_default` (default `true`), `super_projects_meta_development`, `chrome_devtools_web_mcp`, `chrome_devtools_dev_mcp`, `chrome_devtools_pwa_mcp`, `chrome_devtools_mcp` bundle, `figma_mcp`, `pstack` (60 skills + 2 subagents), `modern_web_guidance` (skill + pinned CLI), `chrome_extensions_guidance`, and `setup_agent_profile`.
 - **T3 Code container features:** `t3_code` (CLI/server, default `true`), `auto_start_t3_code` (default `true`), `t3_code_lan`, `t3_code_remote_connect`, and `t3_code_desktop` (Linux GUI app).
 - **Harness² container feature:** `harness2` (opt-in Google Research CLI installed in `/opt/harness2` via pinned `uv`).
 
 ### Changed
 
-- Updated `write-compose-features` to auto-discover packages under `.devcontainer/config/agents/packages/*/*/package.yaml`, validate uniqueness, and resolve transitive `includes:` and `requires:`.
+- Updated `write-compose-features` to auto-discover flat packages under `.devcontainer/config/agents/packages/*/package.yaml`, track explicit enable order (`FEATURE_ENABLED_AGENT_PACKAGES_ORDER`), and resolve transitive `inherits:` and `requires:`.
 - Added `super-projects-init` inside `devcontainer` (and as the `devcontainer-init` entrypoint) for running feature-gated init steps and re-projecting local package changes without restarting.
 - Updated `devcontainer-up.yml` and `startup-checks.sh` to cover auto-discovered packages, generated tool configs, `pstack`, `modern-web-guidance`, T3 Code, and Harness².
 

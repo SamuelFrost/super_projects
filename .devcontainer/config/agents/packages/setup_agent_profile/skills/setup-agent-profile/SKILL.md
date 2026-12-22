@@ -9,13 +9,13 @@ Help the user create or refine `/workspaces/agents.md` so it reflects their actu
 
 ## Inputs to inspect
 
-1. Read `.devcontainer/config/agents/attributes/index.md` for all available atomic attribute guidelines (behavior, code style, communication, documentation, git, testing, pull requests, and tools).
-2. Read the current `/workspaces/agents.md` if it exists (otherwise inspect `.devcontainer/config/agents/agent_profiles/default_super_projects_agent.md` and `meta_development_super_projects_agent.md`).
+1. Read `.devcontainer/agent_profiles/attributes/index.md` for all available atomic attribute guidelines (behavior, code style, communication, documentation, git, testing, pull requests, and tools).
+2. Read the current `/workspaces/agents.md` if it exists (otherwise inspect `.devcontainer/agent_profiles/default_super_projects_agent.md` and `meta_development_super_projects_agent.md`).
 3. Check `.devcontainer/config/feature_config/feature_config.yaml` and `feature_config.override.yaml` (if present) to see which container features, MCP (Model Context Protocol) servers, and skills are enabled.
 
 ## Workflow
 
-1. **Back up an existing custom profile** (ask first if `/workspaces/agents.md` has custom edits): copy it to `.devcontainer/config/agents/agent_profiles/.local_only/<descriptive_name>.md` (gitignored).
+1. **Back up an existing custom profile** (ask first if `/workspaces/agents.md` has custom edits): copy it to `.devcontainer/agent_profiles/.local_only/<descriptive_name>.md` (gitignored).
 2. **Interview the user briefly** on:
    - Behavior and safety rules they want enforced (destructive actions, credentials, external services, hooks).
    - Code style, testing, git branching, and pull request preferences.
@@ -23,7 +23,7 @@ Help the user create or refine `/workspaces/agents.md` so it reflects their actu
    - Favorite enabled tools, MCP servers, and skills they want agents to reach for automatically (for example, `chrome-devtools-web`, `pstack`, `modern-web-guidance`, `t3`, or `lllm`).
    - Any project- or team-specific domain context (such as a meta-development wrapper layout).
 3. **Draft `/workspaces/agents.md` cleanly:**
-   - Inline the exact text of the chosen attributes from `.devcontainer/config/agents/attributes/` (inlining gives stronger adherence than links).
+   - Inline the exact text of the chosen attributes from `.devcontainer/agent_profiles/attributes/` (inlining gives stronger adherence than links).
    - Include only tools that are actually enabled in this environment, plus the user's notes on how/when to use their favorite MCP servers and skills.
    - Keep it concise — omit long static package inventories that go stale.
 4. **Verify:** Confirm root symlinks `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` resolve to `agents.md`, and remind the user that container startup never overwrites an existing `/workspaces/agents.md`.

@@ -1,4 +1,32 @@
-# Super project basic agent profile
+# Super projects meta-development workspace agent profile
+
+## Domain context — super_projects_development meta-development workspace
+
+The workspace root (`/workspaces`) is a **development wrapper** around the primary development target `/workspaces/super_projects` subdirectory. It is a renamed fork of `super_projects` used while developing features for the template itself.
+
+The workspace root is the standard `/workspaces` path, and this environment is isolated under the `super_projects_development` container/project name so it can run side by side with a normal `super_projects` container without port or volume collisions (e.g. noVNC on host port `6081` instead of `6080`).
+
+**Layout:**
+
+- **Wrapper (aka, this workspace, meta-development workspace, parent workspace):** `/workspaces` — the active devcontainer environment (`super_projects_development`). Open this directory in the IDE.
+- **Primary template (aka: nested repo, working directory, development target, subdirectory):** `/workspaces/super_projects/` — the `super_projects` repository being developed. Feature work on the template belongs here. Has a name override of `super_projects_test_environment` and port override of `6082` for noVNC to avoid port or volume collisions with a standard `super_projects` container.
+
+**When editing:**
+
+- Changes intended for end users of `super_projects` → edit files under `super_projects/` and commit from that repository.
+- Changes that affect this meta-development workspace should not be made without consulting the user first.
+- Do not assume the nested `super_projects/.devcontainer/` is the running container; the wrapper's `.devcontainer/` at the root is what the IDE uses when this workspace is open.
+
+**Meta-development setup:**
+
+Local compose overrides (not committed) give this wrapper and the nested template their own container names and host ports. Copy each example, then set the name and the noVNC host port. Recreate the container after changing them.
+
+- **Wrapper** (`/workspaces`):
+  - `.devcontainer/config/naming/compose.naming.override.yaml` — name, hostname, and network `super_projects_development`.
+  - `.devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.yaml` — noVNC `6081:6080`.
+- **Nested template** (`/workspaces/super_projects/`):
+  - `.devcontainer/config/naming/compose.naming.override.yaml` — name, hostname, and network `super_projects_test_environment`.
+  - `.devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.yaml` — noVNC `6082:6080`.
 
 ## Strong rules
 
@@ -30,7 +58,6 @@
 - Follow abbreviations and acronyms with their unabbreviated components in parentheses `()` unless the term is an extremely common, everyday spoken abbreviation (such as IT, PR, CS, QA, AI, API, or CI/CD). Example: `IC (Individual Contributor)`, `SDET (Software Development Engineer in Test)`, `QCD (Quality, Cost, Delivery)`. Lean toward expanding more freely when communicating internally or directly with the user, and skip parentheses for basic industry terms in external communication (such as messages to recruiters, clients, or partners) so it does not sound belittling or unfamiliar with standard terminology.
 - Write in a plain-spoken, professional style. Keep accurate domain terms, but avoid corporate buzzword stacking, generic filler, padded lists, forced three-item groupings, and unnecessary bold lead-ins or em-dash formulas. Prefer concrete examples and natural phrasing.
 - The user prefers an autistic style of communication. If they ask a question or make a statement, they are not implying something beyond that. Do not infer the user wants you to do something beyond what they have explicitly asked for. They may expect you to provide a thorough answer based on real observations, so don't be afraid to act as needed, but don't start changing things without asking them first.
-- Cite relevant files relative to the workspace directory (e.g. `sample_app_1/docker-compose.yml` instead of `/workspace/sample_app_1/docker-compose.yml`). Do not use `file://` when citing files; it will not work in devcontainer environments. Do not use `/workspaces/` when citing files; it will not work on the host machine or if the workspace name is modified.
 - Avoid development procedures that require users to execute arbitrary shell, make file, or other executable files. Do not implement procedures in a way that requires a user to execute shell scripts directly. It is okay to have it executed as part of an existing process, or as a hook for an existing process. However, any such procedure should be documented.
 
 ## Tools
@@ -49,6 +76,7 @@
   - Account for the local model's tendency to be naive: never assume it understands the broader task at hand. It may omit important nuance in its reports or uncritically accept inaccurate, outdated, or misleading information. Ask for concrete evidence (exact quotes, file paths, URLs, page titles, or observed states) rather than taking vague summaries at face value.
   - Do not blindly accept subagent conclusions: verify that every claim is backed by verbatim observations from the target state and a verified state change after actions. Treat tool errors, empty returns, or negative claims without supporting state quotes as unverified attempts rather than findings; when a report is unverified, contradictory, or out of scope, redirect the subagent by specifying the exact missing observation or discrepancy while leaving tool selection to the subagent.
   - Follow up directly with your own tools or spawn another `lllm` call with clearer, more complete context if the agent does not provide a sufficiently nuanced answer or reports that it could not complete something (this is often because the subagent lacked the full context of the task at hand rather than the action being impossible). A follow-up repeats `--agent` and passes `--session` from the previous `lllm session:` line. The new prompt names the missing observation.
+  - `lllm` writes the whole session to `.devcontainer/lllm/.local_only/local_llm_journal/session_transcripts/<app>/<session id>/transcript.txt` unless `--log-dir` or `LLLM_LOG_DIR` selects another directory. CLI and `lllm web` both update that file from `.devcontainer/lllm/.adk/session.db`.
 
 ### Browser and GUI
 
@@ -58,7 +86,7 @@
   lllm --hide-experimental-warnings --agent=browser_agent --outputChannels='{"defaults":{"thinking":false,"answer":true,"tool_calls":true,"tool_results":false,"prompt":true}}' "<the task>"
   ```
   Follow the general `lllm` delegation and verification guidelines above.
-- For desktop input emulation, see `.devcontainer/config/agents/attributes/tools/user_emulation/emulate_user_input_on_the_virtual_desktop.md`.
+- For desktop input emulation, see `.devcontainer/agent_profiles/attributes/tools/user_emulation/emulate_user_input_on_the_virtual_desktop.md`.
 - Avoid installing new browser binaries unless the project explicitly requires it. Prefer an already-configured browser or devcontainer Chrome instance when available. This applies to the chrome devtools mcp as well as when using playwright to interact with the browser for one-off tasks.
 - Keep screenshots, traces, and other evidence artifacts out of commits. Keep development artifacts under ignored local directories.
 
@@ -83,31 +111,56 @@
 
 ### Host access
 
-- Private keys stay on the host. The host ssh-agent is forwarded at `/ssh-agent.sock`; `ensure-auth` reports whether identities are loaded. The managed socket filename uses the Compose name from `config/naming/compose.naming.override.yaml` when that file exists, otherwise `config/naming/compose.naming.yaml`.
+- Private keys stay on the host. The host ssh-agent is forwarded at `/ssh-agent.sock`; `ensure-auth` reports whether identities are loaded.
 - Passphrase unlock runs in host `initializeCommand` (VS Code / Cursor / `devcontainer up`) — not a separate user-run script. Prefer Keychain, 1Password, or `gh auth login` (HTTPS) to reduce prompts.
 - If SSH fails with `Permission denied`, check `ssh-add -l` in the container; if empty, reopen in the container (re-runs initializeCommand) or use HTTPS.
 
 ### Git
 
-- GitHub CLI auth persists in the `gh-data` volume (`~/.config/gh` / `persist/gh`). Run `gh auth login` **inside the container** once when needed. Wipe with `docker volume rm ${SUPER_PROJECTS_NAME}_gh-data` as needed.
-- Attach local images and videos to issues, pull requests, and comments with `gh --attach` (`gh pr create`, `gh pr edit`, `gh pr comment`, and the matching `gh issue` commands). Reference the local path in the Markdown body so GitHub CLI rewrites it to the uploaded URL. Do not commit the file.
+- GitHub CLI auth persists in the `gh-data` volume (`~/.config/gh` / `persist/gh`). Run `gh auth login` **inside the container** once when needed.
 
 ### Devcontainer
 
 - We are typically working within a devcontainer when doing work in this project, so assume the system is configured as described under `.devcontainer/` (`Dockerfile`, `compose.yaml`, `devcontainer.json`, `config/`, `scripts/`, `persist/`).
 - When installing new tools/binaries, prefer modifying the Dockerfile or using mise. User state (auth, caches, profiles) belongs in the named volumes documented under `.devcontainer/persist/`.
 - Integrated terminals should prefer mise shims so `node`, `ruby`, `python`, and similar tools resolve from the nearest `.mise.toml` or `.tool-versions`.
+- When modifying `super_projects/.devcontainer/Dockerfile`, `super_projects/.devcontainer/compose.yaml`, `super_projects/.devcontainer/devcontainer.json`, or otherwise changing the setup of a target devcontainer (typically the nested `super_projects/` clone), apply the configuration change and then recreate that container from the workspace folder that owns that `.devcontainer/`:
+  ```sh
+  cd super_projects
+  docker compose -f .devcontainer/compose.yaml down
+  devcontainer up
+  ```
+- When you need to run something **inside that target container**, use `devcontainer exec` from the folder that owns its `.devcontainer/` (`cd super_projects`). This meta shell is a different container; do not `curl 127.0.0.1`, inspect `/tmp`, or assume tools/network state here are the target’s.
+  ```sh
+  cd super_projects
+  devcontainer exec bash                          # interactive shell
+  devcontainer exec -- bash -c 'whoami && pwd'    # one-shot (`-c` is required; otherwise bash treats the next word as a script file)
+  ```
+  `devcontainer exec` is not a TTY. Commands that need a progress UI, pager, or curses output will look silent unless you wrap them in `script -qec '…' /dev/null`.
+  ```sh
+  # quiet checks (stdout still captured if the command prints)
+  devcontainer exec -- bash -c 'cat /tmp/localhost-forward/status'
+  devcontainer exec -- bash -c 'curl -sS -o /dev/null -w "%{http_code}\n" http://127.0.0.1:3000/up'
+  devcontainer exec -- bash -c 'git -C /workspaces status -sb'
+  devcontainer exec -- bash -c 'mise ls'
+
+  # need a TTY (Compose progress, test runners, pagers)
+  devcontainer exec -- bash -c 'script -qec "cd /workspaces/sample_app_1 && docker compose up -d" /dev/null'
+  devcontainer exec -- bash -c 'script -qec "cd /workspaces && bundle exec rspec" /dev/null'
+  ```
+  Nested-up extras for child Compose: prefer `up -d` (foreground `up` attaches until Ctrl+C). Bind mounts must use **host** paths; the parent exports `HOST_WORKSPACE_DIR` from `.devcontainer/.env`. `LOCAL_WORKSPACE_FOLDER` is a container path after nested `devcontainer up` and will mount an empty tree if used as a Docker bind source.
+
 
 ### Other available tools
 
-This profile is copied once to `/workspaces/agents.md` when missing and is never overwritten, so edit it directly to add notes about the tools, MCP (Model Context Protocol) servers, and skills you enable in `.devcontainer/config/feature_config/feature_config.yaml` (or `feature_config.override.yaml`). See `.devcontainer/config/feature_config/feature_information.md` for the full feature and package reference, and `.devcontainer/config/agents/.directory_information.md` for customizing `agents.md` and adding packages.
+This profile is copied once to `/workspaces/agents.md` when missing and is never overwritten, so edit it directly to add notes about the tools, MCP (Model Context Protocol) servers, and skills you enable in `.devcontainer/config/feature_config/feature_config.yaml` (or `feature_config.override.yaml`). See `.devcontainer/config/feature_config/feature_information.md` for the full feature and package reference.
 
 The devcontainer configures tools through `.devcontainer/config/feature_config/feature_config.yaml` (and gitignored `feature_config.override.yaml`), `.devcontainer/config/agents/`, `.devcontainer/Dockerfile`, `.devcontainer/compose.yaml`, `.devcontainer/devcontainer.json`, and workspace `.mise.toml`.
 
 #### Docker Compose
 
-- Core service (`devcontainer`) built from `.devcontainer/Dockerfile` (`minimal` or `devcontainer` target); workspace at `/workspaces`, Docker socket mounted when `docker_cli: true`.
-- Host `initializeCommand` (`.devcontainer/scripts/shell/initializeCommand.sh`) resolves feature flags, agent packages, and host/SSH/architecture Compose files, and may unlock SSH keys; short-lived `devcontainer-init` runs feature-gated initialization (currently projecting enabled agent packages into workspace tool configs and copying the selected profile if `/workspaces/agents.md` is missing); startup then runs `super-projects-startup` (which skips eager `mise install`).
+- One service (`devcontainer`) built from `.devcontainer/Dockerfile`; workspace at `/workspaces`, Docker socket mounted for docker-outside-of-docker. Uses the `super_projects_development` project/container name.
+- Host `initializeCommand` (`.devcontainer/scripts/shell/initializeCommand.sh`) writes `.env` (`DEVELOPER_UID`, `DOCKER_GID`, `HOST_HOME_DIR`, `HOST_SSH_AUTH_SOCK`, `HOST_WORKSPACE_DIR`) and may unlock SSH keys; startup then runs `ensure-auth`, VNC, and `mise install`; noVNC on host port `6081` (+1 vs `super_projects` on 6080).
 - Do not mount whole `/home/developer` — that freezes image-owned installs after the first named-volume create.
 
 #### Persisted files
@@ -124,9 +177,9 @@ The devcontainer configures tools through `.devcontainer/config/feature_config/f
 - `openssh-client`: SSH, `ssh-agent`, `ssh-add`, `ssh-keygen`, and Git-over-SSH support.
 - `vim`: quick terminal edits.
 - `procps`: process and system inspection utilities such as `ps`, `top`, and related tools.
-- `ripgrep` / `rg`: fast recursive search. Follows the gitignore of the directory it is rooted in. A search rooted at the workspace skips nested project directories because the parent `.gitignore` rule is `*`. A search rooted inside a nested repo uses that repo's gitignore and finds its tracked files. `--no-ignore` skips `.gitignore`. Hidden directories such as `.devcontainer` also need `--hidden`. `-uu` is those two flags. An explicit file path overrides ignore rules.
-- Glob: file-name search. Returns no files under a nested project directory ignored by the workspace `.gitignore`, including when that directory is the search root. An empty result does not mean the directory is missing. Read those paths directly.
-- Grep: content search. Returns no matches under a nested project directory ignored by the workspace `.gitignore`, including when the file path is given directly. An empty result does not mean the file is missing. Read those paths directly.
+- `ripgrep` / `rg`: fast recursive search. Follows the gitignore of the directory it is rooted in. A search rooted at `/workspaces` skips `/workspaces/super_projects/` because the parent rule is `*`. A search rooted at `/workspaces/super_projects/` uses that repo's gitignore and finds its tracked files. `--no-ignore` skips `.gitignore`. Hidden directories such as `.devcontainer` also need `--hidden`. `-uu` is those two flags. An explicit file path overrides ignore rules.
+- Glob: file-name search. Returns no files under `/workspaces/super_projects/`, including when that directory is the search root. An empty result does not mean the directory is missing. Read those paths directly.
+- Grep: content search. Returns no matches under `/workspaces/super_projects/`, including when the file path is given directly. An empty result does not mean the file is missing. Read those paths directly.
 - `poppler-utils`: PDF utilities such as `pdftotext`.
 - `ffmpeg`: media probing and audio/video processing.
 - `tzdata`: timezone data.
@@ -201,5 +254,5 @@ The devcontainer configures tools through `.devcontainer/config/feature_config/f
 - `websockify`: WebSocket-to-TCP bridge for noVNC.
 - `x11-xserver-utils`: X11 utilities.
 - `xterm`: lightweight fallback terminal.
-- noVNC is published on host port `6080` when the compose port mapping is enabled (by default).
+- noVNC is published on host port `6081` when the compose port mapping is enabled (by default; container internal 6080).
 - Chrome remote debugging listens on `CHROME_REMOTE_DEBUGGING_PORT` (default `9223`) on `0.0.0.0`. Publishing that port in compose is optional and off by default, for a host-side client.

@@ -72,15 +72,17 @@ t3_code_remote_connect: false
 t3_code_desktop: false
 harness2: false
 
-# Agent profile and packages (auto-discovered from .devcontainer/config/agents/packages/)
-agent_profile: true
-setup_agent_profile: true
-pstack: true
-modern_web_guidance: true
-chrome_extensions_guidance: true
-
-# MCP (Model Context Protocol) server packages
-chrome_devtools_web_mcp: true
+# Agent packages (auto-discovered from .devcontainer/config/agents/packages/)
+# super_projects_default inherits setup_agent_profile, pstack, modern_web_guidance,
+# chrome_extensions_guidance, and chrome_devtools_web_mcp.
+# Later enabled packages overwrite earlier ones (profile, skills, agents, plugins, MCP).
+super_projects_default: true
+super_projects_meta_development: false
+setup_agent_profile: false
+pstack: false
+modern_web_guidance: false
+chrome_extensions_guidance: false
+chrome_devtools_web_mcp: false
 chrome_devtools_dev_mcp: false
 chrome_devtools_pwa_mcp: false
 chrome_devtools_mcp: false

@@ -41,8 +41,6 @@ if [ -r "$resolved_features_file" ] && [ ! -L "$resolved_features_file" ]; then
   done <"$resolved_features_file"
 fi
 
-sh .devcontainer/config/agents/agent_profiles/automated_configuration_processes/create_override_file_if_missing
-
 sh .devcontainer/config/naming/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/miscellaneous_overrides/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/lllm/automated_configuration_processes/create_override_file_if_missing

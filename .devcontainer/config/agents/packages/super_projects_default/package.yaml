@@ -1,0 +1,8 @@
+description: Default super_projects agent package (default agents.md profile, curated skills, and safe Chrome DevTools MCP)
+agent_profile: default_super_projects_agent
+inherits:
+  - setup_agent_profile
+  - pstack
+  - modern_web_guidance
+  - chrome_extensions_guidance
+  - chrome_devtools_web_mcp

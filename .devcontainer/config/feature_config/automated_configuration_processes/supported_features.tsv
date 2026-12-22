@@ -34,7 +34,6 @@ cursor_cli	INSTALL_CURSOR_CLI
 claude_cli	INSTALL_CLAUDE_CLI
 chatgpt_desktop	INSTALL_CHATGPT
 claude_desktop	INSTALL_CLAUDE_DESKTOP
-agent_profile	-
 t3_code	INSTALL_T3_CODE
 auto_start_t3_code	-
 t3_code_lan	-

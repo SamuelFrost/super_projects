@@ -114,23 +114,17 @@ read_manifest_field() {
 
 find_manifest() {
   _target=$1
-  _found=""
-  set +f
-  for _candidate in "$packages_dir"/*/"$_target"/package.yaml; do
-    [ -f "$_candidate" ] || continue
-    if [ -n "$_found" ]; then
-      set -f
-      printf 'fetch-agent-packages: duplicate package "%s" (%s and %s)\n' "$_target" "$_found" "$_candidate" >&2
-      exit 1
-    fi
-    _found=$_candidate
-  done
-  set -f
-  if [ -z "$_found" ]; then
+  _pkg_dir="${packages_dir}/${_target}"
+  _candidate="${_pkg_dir}/package.yaml"
+  if [ -L "$_pkg_dir" ] || [ -L "$_candidate" ]; then
+    printf 'fetch-agent-packages: refusing to read symlinked package "%s"\n' "$_target" >&2
+    exit 1
+  fi
+  if [ ! -f "$_candidate" ]; then
     printf 'fetch-agent-packages: package manifest not found for "%s" under %s\n' "$_target" "$packages_dir" >&2
     exit 1
   fi
-  printf '%s' "$_found"
+  printf '%s' "$_candidate"
 }
 
 ensure_extracted_source() {

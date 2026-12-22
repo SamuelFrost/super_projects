@@ -1,9 +1,18 @@
 #!/usr/bin/env python3
-"""Project enabled super_projects agent packages and profile into workspace tool configs.
+"""Project enabled super_projects agent packages into workspace tool configs.
 
 Runs inside the short-lived `devcontainer-init` container on container startup and
 can also be invoked manually via `super-projects-init`. Uses only the
 Python 3 standard library.
+
+Each package under `.devcontainer/config/agents/packages/<package_name>/` may
+define any combination of:
+- `agent_profile: <stem>` or inline `agents.md` (copied to `/workspaces/agents.md` only if missing)
+- `skills/` (explicit `skills:` list or auto-discovered `<skill>/SKILL.md`)
+- `agents/` (explicit `agents:` list or auto-discovered `<agent>.md` subagents)
+- `plugins/` (explicit `plugins:` list or auto-discovered `<plugin>/` directories)
+- `mcp.json` (MCP server definitions projected to all 7 supported AI tools)
+- `inherits:` (ordered list of parent packages; later entries overwrite earlier ones)
 """
 
 from __future__ import annotations
@@ -27,7 +36,7 @@ FEATURE_ENV_PATH = (
 )
 AGENTS_SOURCE_ROOT = CONFIG_ROOT / "agents"
 PACKAGES_SOURCE_ROOT = AGENTS_SOURCE_ROOT / "packages"
-PROFILES_SOURCE_ROOT = AGENTS_SOURCE_ROOT / "agent_profiles"
+PROFILES_SOURCE_ROOT = WORKSPACE_ROOT / ".devcontainer" / "agent_profiles"
 BAKED_PACKAGES_ROOT = Path(
     os.environ.get(
         "SUPER_PROJECTS_BAKED_PACKAGES_DIR", "/opt/super-projects/agent-packages"
@@ -213,82 +222,121 @@ def discover_packages(packages_root: Path) -> dict[str, dict[str, Any]]:
     packages: dict[str, dict[str, Any]] = {}
     if not packages_root.is_dir():
         return packages
-    for category_dir in sorted(packages_root.iterdir()):
-        if not category_dir.is_dir() or category_dir.is_symlink():
+    if packages_root.is_symlink():
+        raise SyncError(f"Refusing to scan symlinked packages directory: {packages_root}")
+    for pkg_dir in sorted(packages_root.iterdir()):
+        if not pkg_dir.is_dir() or pkg_dir.is_symlink():
             continue
-        for pkg_dir in sorted(category_dir.iterdir()):
-            if not pkg_dir.is_dir() or pkg_dir.is_symlink():
-                continue
-            manifest_path = pkg_dir / "package.yaml"
-            if not manifest_path.is_file():
-                continue
-            name = pkg_dir.name
-            if not VALID_PACKAGE_NAME.match(name):
-                raise SyncError(f"Invalid package folder name: {pkg_dir}")
-            if name in packages:
-                raise SyncError(
-                    f"Duplicate package name '{name}' in {packages[name]['dir']} and {pkg_dir}"
-                )
-            manifest = parse_simple_yaml(manifest_path)
-            packages[name] = {
-                "name": name,
-                "category": category_dir.name,
-                "dir": pkg_dir,
-                "description": str(manifest.get("description", "")).strip(),
-                "requires": as_list(manifest.get("requires")),
-                "includes": as_list(manifest.get("includes")),
-                "source": str(manifest.get("source", "")).strip(),
-                "revision": str(manifest.get("revision", "")).strip(),
-                "path": str(manifest.get("path", "")).strip(),
-                "npm_package": str(manifest.get("npm_package", "")).strip(),
-                "skills": as_list(manifest.get("skills")),
-                "agents": as_list(manifest.get("agents")),
-                "autoload_mcp": as_bool(manifest.get("autoload_mcp"), default=False),
-            }
+        manifest_path = pkg_dir / "package.yaml"
+        if not manifest_path.is_file() and not manifest_path.is_symlink():
+            continue
+        name = pkg_dir.name
+        if not VALID_PACKAGE_NAME.match(name):
+            raise SyncError(f"Invalid package folder name: {pkg_dir}")
+        manifest = parse_simple_yaml(manifest_path)
+        packages[name] = {
+            "name": name,
+            "dir": pkg_dir,
+            "description": str(manifest.get("description", "")).strip(),
+            "requires": as_list(manifest.get("requires")),
+            "inherits": as_list(manifest.get("inherits")),
+            "agent_profile": str(manifest.get("agent_profile", "")).strip(),
+            "source": str(manifest.get("source", "")).strip(),
+            "revision": str(manifest.get("revision", "")).strip(),
+            "path": str(manifest.get("path", "")).strip(),
+            "npm_package": str(manifest.get("npm_package", "")).strip(),
+            "skills": as_list(manifest.get("skills")),
+            "has_skills_key": "skills" in manifest,
+            "agents": as_list(manifest.get("agents")),
+            "has_agents_key": "agents" in manifest,
+            "plugins": as_list(manifest.get("plugins")),
+            "has_plugins_key": "plugins" in manifest,
+            "autoload_mcp": as_bool(manifest.get("autoload_mcp"), default=False),
+        }
     return packages
 
 
-def expand_enabled_packages(
+def resolve_package_order(
     packages: dict[str, dict[str, Any]], features: dict[str, str]
 ) -> list[str]:
-    enabled: set[str] = set()
-    for name in packages:
-        env_key = f"FEATURE_{name.upper()}"
-        if features.get(env_key) == "true":
-            enabled.add(name)
+    """Return enabled packages in deterministic inheritance order.
 
-    changed = True
-    while changed:
-        changed = False
-        for name in sorted(enabled):
-            for included in packages[name]["includes"]:
-                if included not in packages:
-                    raise SyncError(
-                        f"Package '{name}' includes unknown package '{included}'"
-                    )
-                if included not in enabled:
-                    enabled.add(included)
-                    changed = True
+    Inherited parents always precede children, and later declared/enabled entries
+    follow earlier ones so later definitions overwrite earlier ones.
+    """
+    roots: list[str] = []
+    seen_roots: set[str] = set()
+    explicit_order = features.get("FEATURE_ENABLED_AGENT_PACKAGES_ORDER", "").split()
+    for name in explicit_order:
+        if (
+            name in packages
+            and name not in seen_roots
+            and features.get(f"FEATURE_{name.upper()}") == "true"
+        ):
+            roots.append(name)
+            seen_roots.add(name)
 
-    return sorted(enabled)
+    for name in sorted(packages):
+        if name not in seen_roots and features.get(f"FEATURE_{name.upper()}") == "true":
+            roots.append(name)
+            seen_roots.add(name)
+
+    resolved: list[str] = []
+    visited: set[str] = set()
+    visiting: set[str] = set()
+    stack: list[str] = []
+
+    def visit(pkg_name: str) -> None:
+        if pkg_name in visited:
+            return
+        if pkg_name in visiting:
+            cycle_start = stack.index(pkg_name) if pkg_name in stack else 0
+            cycle = " -> ".join([*stack[cycle_start:], pkg_name])
+            raise SyncError(f"Package inheritance cycle detected: {cycle}")
+        if pkg_name not in packages:
+            raise SyncError(f"Unknown inherited package '{pkg_name}'")
+        visiting.add(pkg_name)
+        stack.append(pkg_name)
+        for parent in packages[pkg_name]["inherits"]:
+            if parent not in packages:
+                raise SyncError(
+                    f"Package '{pkg_name}' inherits unknown package '{parent}'"
+                )
+            visit(parent)
+        stack.pop()
+        visiting.remove(pkg_name)
+        visited.add(pkg_name)
+        resolved.append(pkg_name)
+
+    for root in roots:
+        visit(root)
+
+    return resolved
 
 
-def copy_profile_if_missing(features: dict[str, str]) -> None:
-    if features.get("FEATURE_AGENT_PROFILE") != "true":
+def resolve_profile_template(profile_name: str) -> Path:
+    candidate_name = (
+        profile_name if profile_name.endswith(".md") else f"{profile_name}.md"
+    )
+    if candidate_name.startswith("/") or ".." in Path(candidate_name).parts:
+        raise SyncError(f"Invalid agent profile path: {profile_name!r}")
+
+    raw_path = PROFILES_SOURCE_ROOT / candidate_name
+    if raw_path.is_symlink():
+        raise SyncError(f"Refusing to read symlinked agent profile: {raw_path}")
+
+    profiles_real = PROFILES_SOURCE_ROOT.resolve()
+    source_path = raw_path.resolve()
+    if not source_path.is_relative_to(profiles_real) or not source_path.is_file():
+        raise SyncError(
+            f"Agent profile '{profile_name}' not found under {PROFILES_SOURCE_ROOT}"
+        )
+    return source_path
+
+
+def copy_profile_if_missing(source_path: Path | None) -> None:
+    if source_path is None:
         return
-    base_cfg_path = PROFILES_SOURCE_ROOT / "agent_profile.yaml"
-    override_cfg_path = PROFILES_SOURCE_ROOT / "agent_profile.override.yaml"
-    profile_name = ""
-    if base_cfg_path.is_file():
-        profile_name = str(parse_simple_yaml(base_cfg_path).get("profile", "")).strip()
-    if override_cfg_path.is_file():
-        override_data = parse_simple_yaml(override_cfg_path)
-        if "profile" in override_data:
-            profile_name = str(override_data["profile"]).strip()
-
-    if not profile_name or profile_name.lower() == "none":
-        return
-
     dest_path = WORKSPACE_ROOT / "agents.md"
     if dest_path.exists() or dest_path.is_symlink():
         print(
@@ -296,23 +344,11 @@ def copy_profile_if_missing(features: dict[str, str]) -> None:
             flush=True,
         )
         return
-
-    candidate_name = (
-        profile_name if profile_name.endswith(".md") else f"{profile_name}.md"
-    )
-    if candidate_name.startswith("/") or ".." in Path(candidate_name).parts:
-        raise SyncError(f"Invalid agent profile path: {profile_name!r}")
-
-    profiles_real = PROFILES_SOURCE_ROOT.resolve()
-    source_path = (PROFILES_SOURCE_ROOT / candidate_name).resolve()
-    if not source_path.is_relative_to(profiles_real) or not source_path.is_file():
-        raise SyncError(
-            f"Agent profile '{profile_name}' not found under {PROFILES_SOURCE_ROOT}"
-        )
-
+    if source_path.is_symlink():
+        raise SyncError(f"Refusing to copy symlinked agent profile: {source_path}")
     atomic_write_text(dest_path, source_path.read_text(encoding="utf-8"))
     print(
-        f"devcontainer-init: initialized /workspaces/agents.md from {candidate_name}",
+        f"devcontainer-init: initialized /workspaces/agents.md from {source_path.name}",
         flush=True,
     )
 
@@ -488,12 +524,11 @@ def write_vscode_mcp(servers: dict[str, dict[str, Any]]) -> None:
         "// VS Code does not have a per-server disabled flag in .vscode/mcp.json.",
     ]
     if omitted:
-        header_lines.append(
-            f"// Omitted (autoload_mcp: false): {', '.join(omitted)}"
-        )
+        header_lines.append(f"// Omitted (autoload_mcp: false): {', '.join(omitted)}")
     body = json.dumps({"inputs": [], "servers": active}, indent=2)
     atomic_write_text(
-        WORKSPACE_ROOT / ".vscode" / "mcp.json", "\n".join(header_lines) + "\n" + body + "\n"
+        WORKSPACE_ROOT / ".vscode" / "mcp.json",
+        "\n".join(header_lines) + "\n" + body + "\n",
     )
 
 
@@ -511,9 +546,7 @@ def write_gemini_settings(servers: dict[str, dict[str, Any]]) -> None:
         "// Gemini CLI auto-connects every server in mcpServers.",
     ]
     if omitted:
-        header_lines.append(
-            f"// Omitted (autoload_mcp: false): {', '.join(omitted)}"
-        )
+        header_lines.append(f"// Omitted (autoload_mcp: false): {', '.join(omitted)}")
     body = json.dumps({"mcpServers": active}, indent=2)
     atomic_write_text(
         WORKSPACE_ROOT / ".gemini" / "settings.json",
@@ -555,30 +588,58 @@ def write_cursor_mcp(servers: dict[str, dict[str, Any]]) -> None:
 
 
 def write_antigravity_plugins(
-    servers: dict[str, dict[str, Any]], prev_plugins: set[str]
+    plugin_ops: dict[str, tuple[str, Any]], prev_plugins: set[str]
 ) -> list[str]:
     plugins_root = WORKSPACE_ROOT / ".agents" / "plugins"
     ensure_safe_dir(plugins_root)
     new_plugins: set[str] = set()
-    for name, spec in sorted(servers.items()):
+    for name, (kind, payload) in sorted(plugin_ops.items()):
         new_plugins.add(name)
         plugin_dir = plugins_root / name
-        ensure_safe_dir(plugin_dir)
-        plugin_manifest: dict[str, Any] = {
-            "name": name,
-            "displayName": spec.get("displayName") or name,
-            "description": spec.get("description") or f"MCP server {name}",
-        }
-        if not spec["autoload"]:
-            plugin_manifest["disabled"] = True
-        atomic_write_json(plugin_dir / "plugin.json", plugin_manifest)
+        if kind == "dir":
+            copy_directory_replacing(payload, plugin_dir)
+            continue
 
-        server_key = str(spec.get("antigravityServerKey") or name).strip()
-        mcp_config = {
-            "$comment": EDIT_POINTER_TEXT,
-            "mcpServers": {server_key: build_mcp_server_entry(spec, "antigravity")},
-        }
-        atomic_write_json(plugin_dir / "mcp_config.json", mcp_config)
+        spec = payload
+        # Replace directory cleanly so overriding a native plugin with an MCP
+        # plugin does not leave stale files behind.
+        if plugin_dir.is_symlink():
+            raise SyncError(f"Refusing to overwrite symlinked plugin dir: {plugin_dir}")
+        tmp_dir = Path(tempfile.mkdtemp(prefix=f".{name}.", dir=str(plugins_root)))
+        try:
+            plugin_manifest: dict[str, Any] = {
+                "name": name,
+                "displayName": spec.get("displayName") or name,
+                "description": spec.get("description") or f"MCP server {name}",
+            }
+            if not spec["autoload"]:
+                plugin_manifest["disabled"] = True
+            (tmp_dir / "plugin.json").write_text(
+                json.dumps(plugin_manifest, indent=2) + "\n", encoding="utf-8"
+            )
+            server_key = str(spec.get("antigravityServerKey") or name).strip()
+            mcp_config = {
+                "$comment": EDIT_POINTER_TEXT,
+                "mcpServers": {
+                    server_key: build_mcp_server_entry(spec, "antigravity")
+                },
+            }
+            (tmp_dir / "mcp_config.json").write_text(
+                json.dumps(mcp_config, indent=2) + "\n", encoding="utf-8"
+            )
+            backup_dir = None
+            if plugin_dir.exists():
+                backup_dir = plugins_root / f".{name}.old.{os.getpid()}"
+                if backup_dir.exists():
+                    shutil.rmtree(backup_dir)
+                os.replace(plugin_dir, backup_dir)
+            os.replace(tmp_dir, plugin_dir)
+            if backup_dir and backup_dir.exists():
+                shutil.rmtree(backup_dir)
+        except Exception:
+            if tmp_dir.exists():
+                shutil.rmtree(tmp_dir)
+            raise
 
     for stale in sorted(prev_plugins - new_plugins):
         remove_path_if_exists(plugins_root / stale)
@@ -640,9 +701,10 @@ def write_t3_settings(servers: dict[str, dict[str, Any]], features: dict[str, st
 
 
 def write_workspace_agents_readme(
-    enabled_packages: list[str],
+    resolved_packages: list[str],
     skills: list[str],
     subagents: list[str],
+    plugins: list[str],
     servers: dict[str, dict[str, Any]],
 ) -> None:
     lines = [
@@ -652,9 +714,10 @@ def write_workspace_agents_readme(
         "",
         "## Currently projected",
         "",
-        f"- **Enabled packages ({len(enabled_packages)}):** {', '.join(f'`{p}`' for p in enabled_packages) or 'none'}",
+        f"- **Resolved package order ({len(resolved_packages)}):** {', '.join(f'`{p}`' for p in resolved_packages) or 'none'}",
         f"- **On-demand skills ({len(skills)}):** {', '.join(f'`{s}`' for s in skills) or 'none'}",
         f"- **Subagents ({len(subagents)}):** {', '.join(f'`{a}`' for a in subagents) or 'none'}",
+        f"- **Plugins ({len(plugins)}):** {', '.join(f'`{p}`' for p in plugins) or 'none'}",
         f"- **MCP (Model Context Protocol) servers ({len(servers)}):** "
         + (
             ", ".join(
@@ -666,20 +729,42 @@ def write_workspace_agents_readme(
         "",
         "## Where to make changes",
         "",
-        "- **Enable/disable features or packages:** `.devcontainer/config/feature_config/feature_config.yaml` (team) or `feature_config.override.yaml` (local).",
-        "- **Select the default `agents.md` profile:** `.devcontainer/config/agents/agent_profiles/agent_profile.yaml` (or `agent_profile.override.yaml`). Existing `/workspaces/agents.md` is never overwritten.",
-        "- **Add personal or team packages:** place `<package_name>/` under `.devcontainer/config/agents/packages/mcp/`, `prose_packages/`, or `skills/` (gitignored by default; add `!` exceptions in `.gitignore` to track shared packages).",
+        "- **Enable/disable agent packages:** `.devcontainer/config/feature_config/feature_config.yaml` (team) or `feature_config.override.yaml` (local). Later packages overwrite earlier ones (inherited parents run before children).",
+        "- **Profile templates & attributes:** `.devcontainer/agent_profiles/` (and `.devcontainer/agent_profiles/attributes/`). Packages select a template via `agent_profile:` or supply an inline `agents.md`. Existing `/workspaces/agents.md` is never overwritten.",
+        "- **Add personal or team packages:** place `<package_name>/` directly under `.devcontainer/config/agents/packages/` (gitignored by default; add `!` exceptions in `.gitignore` to track shared packages).",
         "- **Re-apply changes:** run `devcontainer up --remove-existing-container` (or `super-projects-init` inside the container for local-only packages).",
     ]
     atomic_write_text(WORKSPACE_ROOT / ".agents" / "README.md", "\n".join(lines) + "\n")
 
 
+def apply_mcp_file(
+    mcp_path: Path,
+    pkg: dict[str, Any],
+    mcp_servers: dict[str, dict[str, Any]],
+    plugin_ops: dict[str, tuple[str, Any]],
+) -> None:
+    raw_mcp = load_json_if_present(mcp_path)
+    raw_servers = raw_mcp.get("mcpServers", {})
+    if not isinstance(raw_servers, dict):
+        raise SyncError(f"Expected 'mcpServers' object in {mcp_path}")
+    for server_name, raw_spec in raw_servers.items():
+        validate_safe_relative_name(server_name, "MCP server")
+        if not isinstance(raw_spec, dict):
+            raise SyncError(
+                f"Expected object for MCP server '{server_name}' in {mcp_path}"
+            )
+        spec = dict(raw_spec)
+        spec["autoload"] = as_bool(
+            raw_spec.get("autoload"), default=pkg["autoload_mcp"]
+        )
+        mcp_servers[server_name] = spec
+        plugin_ops[server_name] = ("mcp", spec)
+
+
 def main() -> int:
     features = parse_resolved_features(FEATURE_ENV_PATH)
-    copy_profile_if_missing(features)
-
     packages = discover_packages(PACKAGES_SOURCE_ROOT)
-    enabled_names = expand_enabled_packages(packages, features)
+    resolved_names = resolve_package_order(packages, features)
 
     prev_state = load_json_if_present(MANAGED_STATE_PATH)
     prev_skills = set(prev_state.get("skills", []))
@@ -687,76 +772,114 @@ def main() -> int:
     prev_agents = set(prev_state.get("agents", []))
     prev_plugins = set(prev_state.get("plugins", []))
 
+    selected_profile_source: Path | None = None
     skill_sources: dict[str, tuple[str, Path]] = {}
     agent_sources: dict[str, tuple[str, Path]] = {}
     doc_sources: dict[str, Path] = {}
     mcp_servers: dict[str, dict[str, Any]] = {}
-    mcp_owners: dict[str, str] = {}
+    plugin_ops: dict[str, tuple[str, Any]] = {}
 
-    for pkg_name in enabled_names:
+    for pkg_name in resolved_names:
         pkg = packages[pkg_name]
-        has_payload = bool(pkg["skills"] or pkg["agents"] or (pkg["dir"] / "mcp.json").is_file() or pkg["source"])
-        if not has_payload:
-            continue
         content_root = resolve_package_content_root(pkg)
 
-        for skill in pkg["skills"]:
-            validate_safe_relative_name(skill, "skill")
-            skill_dir = content_root / "skills" / skill
-            if not (skill_dir / "SKILL.md").is_file():
+        # Profile selection / inline agents.md (later packages overwrite earlier).
+        if pkg["agent_profile"]:
+            if pkg["agent_profile"].lower() == "none":
+                selected_profile_source = None
+            else:
+                selected_profile_source = resolve_profile_template(pkg["agent_profile"])
+
+        content_agents_md = content_root / "agents.md"
+        if content_agents_md.is_symlink():
+            raise SyncError(f"Refusing to read symlinked agents.md: {content_agents_md}")
+        if content_agents_md.is_file():
+            selected_profile_source = content_agents_md
+        if pkg["source"]:
+            local_agents_md = pkg["dir"] / "agents.md"
+            if local_agents_md.is_symlink():
                 raise SyncError(
-                    f"Skill '{skill}' declared by package '{pkg_name}' is missing {skill_dir / 'SKILL.md'}"
+                    f"Refusing to read symlinked agents.md: {local_agents_md}"
                 )
-            if skill in skill_sources:
-                prev_owner, _ = skill_sources[skill]
-                raise SyncError(
-                    f"Skill name collision for '{skill}' between '{prev_owner}' and '{pkg_name}'"
-                )
-            skill_sources[skill] = (pkg_name, skill_dir)
+            if local_agents_md.is_file():
+                selected_profile_source = local_agents_md
+
+        # Skills: explicit list when `skills:` key is present, otherwise auto-discover.
+        if pkg["has_skills_key"]:
+            for skill in pkg["skills"]:
+                validate_safe_relative_name(skill, "skill")
+                skill_dir = content_root / "skills" / skill
+                if not (skill_dir / "SKILL.md").is_file():
+                    raise SyncError(
+                        f"Skill '{skill}' declared by package '{pkg_name}' is missing {skill_dir / 'SKILL.md'}"
+                    )
+                skill_sources[skill] = (pkg_name, skill_dir)
+        else:
+            skills_root = content_root / "skills"
+            if skills_root.is_dir() and not skills_root.is_symlink():
+                for child_dir in sorted(skills_root.iterdir()):
+                    if (
+                        child_dir.is_dir()
+                        and not child_dir.is_symlink()
+                        and (child_dir / "SKILL.md").is_file()
+                    ):
+                        validate_safe_relative_name(child_dir.name, "skill")
+                        skill_sources[child_dir.name] = (pkg_name, child_dir)
 
         docs_dir = content_root / "docs"
-        if docs_dir.is_dir():
+        if docs_dir.is_dir() and not docs_dir.is_symlink():
             doc_sources[pkg_name] = docs_dir
 
-        for agent in pkg["agents"]:
-            validate_safe_relative_name(agent, "subagent")
-            agent_file = content_root / "agents" / f"{agent}.md"
-            if not agent_file.is_file():
-                raise SyncError(
-                    f"Subagent '{agent}' declared by package '{pkg_name}' is missing {agent_file}"
-                )
-            if agent in agent_sources:
-                prev_owner, _ = agent_sources[agent]
-                raise SyncError(
-                    f"Subagent name collision for '{agent}' between '{prev_owner}' and '{pkg_name}'"
-                )
-            agent_sources[agent] = (pkg_name, agent_file)
+        # Subagents: explicit list when `agents:` key is present, otherwise auto-discover.
+        if pkg["has_agents_key"]:
+            for agent in pkg["agents"]:
+                validate_safe_relative_name(agent, "subagent")
+                agent_file = content_root / "agents" / f"{agent}.md"
+                if not agent_file.is_file() or agent_file.is_symlink():
+                    raise SyncError(
+                        f"Subagent '{agent}' declared by package '{pkg_name}' is missing {agent_file}"
+                    )
+                agent_sources[agent] = (pkg_name, agent_file)
+        else:
+            agents_root = content_root / "agents"
+            if agents_root.is_dir() and not agents_root.is_symlink():
+                for md_file in sorted(agents_root.iterdir()):
+                    if (
+                        md_file.is_file()
+                        and not md_file.is_symlink()
+                        and md_file.suffix == ".md"
+                    ):
+                        validate_safe_relative_name(md_file.stem, "subagent")
+                        agent_sources[md_file.stem] = (pkg_name, md_file)
 
-        mcp_path = content_root / "mcp.json"
-        if not mcp_path.is_file():
-            mcp_path = pkg["dir"] / "mcp.json"
-        if mcp_path.is_file():
-            raw_mcp = load_json_if_present(mcp_path)
-            raw_servers = raw_mcp.get("mcpServers", {})
-            if not isinstance(raw_servers, dict):
-                raise SyncError(f"Expected 'mcpServers' object in {mcp_path}")
-            for server_name, raw_spec in raw_servers.items():
-                validate_safe_relative_name(server_name, "MCP server")
-                if not isinstance(raw_spec, dict):
+        # MCP servers (later packages overwrite earlier entries with the same server name).
+        content_mcp = content_root / "mcp.json"
+        if content_mcp.is_file() or content_mcp.is_symlink():
+            apply_mcp_file(content_mcp, pkg, mcp_servers, plugin_ops)
+        if pkg["source"]:
+            local_mcp = pkg["dir"] / "mcp.json"
+            if local_mcp.is_file() or local_mcp.is_symlink():
+                apply_mcp_file(local_mcp, pkg, mcp_servers, plugin_ops)
+
+        # Native plugins directory: explicit list when `plugins:` key is present, otherwise auto-discover.
+        if pkg["has_plugins_key"]:
+            for plugin_name in pkg["plugins"]:
+                validate_safe_relative_name(plugin_name, "plugin")
+                plugin_dir = content_root / "plugins" / plugin_name
+                if not plugin_dir.is_dir() or plugin_dir.is_symlink():
                     raise SyncError(
-                        f"Expected object for MCP server '{server_name}' in {mcp_path}"
+                        f"Plugin '{plugin_name}' declared by package '{pkg_name}' is missing {plugin_dir}"
                     )
-                if server_name in mcp_owners:
-                    raise SyncError(
-                        f"MCP server name collision for '{server_name}' between "
-                        f"'{mcp_owners[server_name]}' and '{pkg_name}'"
-                    )
-                spec = dict(raw_spec)
-                spec["autoload"] = as_bool(
-                    raw_spec.get("autoload"), default=pkg["autoload_mcp"]
-                )
-                mcp_servers[server_name] = spec
-                mcp_owners[server_name] = pkg_name
+                plugin_ops[plugin_name] = ("dir", plugin_dir)
+        else:
+            plugins_root = content_root / "plugins"
+            if plugins_root.is_dir() and not plugins_root.is_symlink():
+                for child_dir in sorted(plugins_root.iterdir()):
+                    if child_dir.is_dir() and not child_dir.is_symlink():
+                        validate_safe_relative_name(child_dir.name, "plugin")
+                        plugin_ops[child_dir.name] = ("dir", child_dir)
+
+    copy_profile_if_missing(selected_profile_source)
 
     # Sync skills into .agents/skills/<name>/ and symlink .claude/skills/<name>.
     agents_skills_dir = WORKSPACE_ROOT / ".agents" / "skills"
@@ -786,7 +909,7 @@ def main() -> int:
         if stale_link.is_symlink():
             stale_link.unlink()
 
-    # Sync optional package docs/ (e.g. pstack/docs/harness/claude-code.md).
+    # Sync optional package docs/.
     packages_docs_root = WORKSPACE_ROOT / ".agents" / "packages"
     for pkg_name, src_docs in sorted(doc_sources.items()):
         copy_directory_replacing(src_docs, packages_docs_root / pkg_name / "docs")
@@ -806,19 +929,19 @@ def main() -> int:
         remove_path_if_exists(claude_agents_dir / f"{stale}.md")
         remove_path_if_exists(cursor_agents_dir / f"{stale}.md")
 
-    # Project MCP server configs to all 7 supported AI tools.
+    # Project MCP server configs to all 7 supported AI tools and copy native plugins.
     write_codex_config(mcp_servers)
     write_vscode_mcp(mcp_servers)
     write_gemini_settings(mcp_servers)
     write_claude_configs(mcp_servers)
     write_cursor_mcp(mcp_servers)
-    projected_plugins = write_antigravity_plugins(mcp_servers, prev_plugins)
+    projected_plugins = write_antigravity_plugins(plugin_ops, prev_plugins)
     write_t3_settings(mcp_servers, features)
 
     atomic_write_json(
         MANAGED_STATE_PATH,
         {
-            "packages": enabled_names,
+            "packages": resolved_names,
             "skills": sorted(skill_sources),
             "docs_packages": sorted(doc_sources),
             "agents": sorted(agent_sources),
@@ -826,10 +949,14 @@ def main() -> int:
         },
     )
     write_workspace_agents_readme(
-        enabled_names, sorted(skill_sources), sorted(agent_sources), mcp_servers
+        resolved_names,
+        sorted(skill_sources),
+        sorted(agent_sources),
+        projected_plugins,
+        mcp_servers,
     )
     print(
-        f"devcontainer-init: projected {len(enabled_names)} package(s), "
+        f"devcontainer-init: projected {len(resolved_names)} package(s), "
         f"{len(skill_sources)} skill(s), {len(agent_sources)} subagent(s), "
         f"{len(mcp_servers)} MCP server(s)",
         flush=True,

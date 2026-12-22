@@ -1,0 +1,19 @@
+#!/bin/sh
+# Create an empty local target_agents_md override file if missing so users can edit it directly.
+set -eu
+
+cd "$(dirname "$0")/.."
+
+if [ -L "./target_agents_md.override.config" ]; then
+  printf 'agent_profiles: refusing to write through symlink ./target_agents_md.override.config\n' >&2
+  exit 1
+fi
+if [ ! -e "./target_agents_md.override.config" ]; then
+  cat <<'EOF' >"./target_agents_md.override.config"
+# Local override for target_agents_md.config (gitignored).
+# Uncomment a line below to override the tracked default profile.
+# See target_agents_md.override.example.config for examples.
+#
+# target_agents_md: meta_development_super_projects_agent
+EOF
+fi

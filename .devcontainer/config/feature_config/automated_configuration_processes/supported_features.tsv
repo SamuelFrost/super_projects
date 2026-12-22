@@ -40,3 +40,5 @@ t3_code_lan	-
 t3_code_remote_connect	-
 t3_code_desktop	INSTALL_T3_CODE_DESKTOP
 harness2	INSTALL_HARNESS2
+copy_agent_profile_to_workspace	-
+use_agents_package	-

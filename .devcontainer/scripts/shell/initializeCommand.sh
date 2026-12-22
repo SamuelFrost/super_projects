@@ -7,6 +7,8 @@ set -eu
 cd "$(dirname "$0")/../../.."
 
 sh .devcontainer/config/feature_config/automated_configuration_processes/create_override_file_if_missing
+sh .devcontainer/agent_profiles/automated_configuration_processes/create_override_file_if_missing
+sh .devcontainer/config/agents/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/feature_config/automated_configuration_processes/write-compose-features
 
 # Parse resolved-features.env as data without dot-sourcing a workspace-writable file.

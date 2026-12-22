@@ -1,13 +1,20 @@
 #!/bin/sh
 # Host initializeCommand hook.
-# Reads the feature catalog, auto-discovered agent packages, and flat single-level
-# feature YAML files under feature_config/:
+# Reads the container feature catalog and flat single-level feature YAML files
+# under feature_config/:
 #   1. automated_configuration_processes/supported_features.tsv (container features and build args)
-#   2. ../agents/packages/*/package.yaml (auto-discovered agent packages, default false)
-#   3. feature_config.yaml (or SUPER_PROJECTS_CONFIG)
-#   4. feature_config.override.yaml (or SUPER_PROJECTS_CONFIG_OVERRIDE)
-#   5. Optional INSTALL_* environment variable overrides
+#   2. feature_config.yaml (or SUPER_PROJECTS_CONFIG)
+#   3. feature_config.override.yaml (or SUPER_PROJECTS_CONFIG_OVERRIDE)
+#   4. Optional INSTALL_* environment variable overrides
 # Features omitted from every source stay false (no built-in default config).
+#
+# When `use_agents_package: true`, also reads target package(s) from
+# .devcontainer/config/agents/target_package.config (and .override.config /
+# SUPER_PROJECTS_TARGET_PACKAGE), discovers packages under
+# .devcontainer/config/agents/packages/*/package.yaml, transitively expands
+# `inherits:` (rejecting cycles), auto-enables `requires:` container features,
+# and passes pinned external/npm agent packages to Docker builds.
+#
 # Writes:
 #   - feature_config/automated_configuration_processes/resolved-features.env
 #   - feature_config/automated_configuration_processes/compose.features.yaml
@@ -21,7 +28,10 @@ cd "$(dirname "$0")/../../../.."
 features_directory=".devcontainer/config/feature_config"
 automation_directory="${features_directory}/automated_configuration_processes"
 catalog_file="${automation_directory}/supported_features.tsv"
-agents_packages_directory=".devcontainer/config/agents/packages"
+agents_config_directory=".devcontainer/config/agents"
+agents_packages_directory="${agents_config_directory}/packages"
+target_package_file="${agents_config_directory}/target_package.config"
+target_package_override_file="${agents_config_directory}/target_package.override.config"
 compose_output="${automation_directory}/compose.features.yaml"
 env_output="${automation_directory}/resolved-features.env"
 compose_tmp=""
@@ -42,22 +52,8 @@ ALL_FEATURES=""
 CATALOG_FEATURES=""
 BUILD_TIME_FEATURES=""
 AGENT_PACKAGES=""
-ENABLED_PACKAGE_ORDER=""
-
-set_package_order() {
-  _ord_pkg=$1
-  _ord_val=$2
-  _new_order=""
-  for _existing in $ENABLED_PACKAGE_ORDER; do
-    if [ "$_existing" != "$_ord_pkg" ]; then
-      _new_order="${_new_order} ${_existing}"
-    fi
-  done
-  if [ "$_ord_val" = true ]; then
-    _new_order="${_new_order} ${_ord_pkg}"
-  fi
-  ENABLED_PACKAGE_ORDER=$(trim_ws "$_new_order")
-}
+TARGET_AGENT_PACKAGES=""
+ACTIVE_AGENT_PACKAGES=""
 
 set_feature() {
   feature_name=$1
@@ -222,10 +218,6 @@ load_agent_package_manifest() {
       exit 1
       ;;
   esac
-  if is_in_list "$pkg_name" "$CATALOG_FEATURES"; then
-    printf 'feature_config: agent package "%s" (%s) collides with container feature in %s\n' "$pkg_name" "$manifest_path" "$catalog_file" >&2
-    exit 1
-  fi
   if is_in_list "$pkg_name" "$AGENT_PACKAGES"; then
     prev_manifest=$(get_pkg_field manifest "$pkg_name")
     printf 'feature_config: duplicate agent package "%s" (%s and %s)\n' "$pkg_name" "$prev_manifest" "$manifest_path" >&2
@@ -299,9 +291,7 @@ load_agent_package_manifest() {
     validate_npm_package "$pkg_npm" "$manifest_path"
   fi
 
-  ALL_FEATURES="${ALL_FEATURES} ${pkg_name}"
   AGENT_PACKAGES="${AGENT_PACKAGES} ${pkg_name}"
-  eval "feature_${pkg_name}=false"
   eval "pkg_manifest_${pkg_name}=\${manifest_path}"
   # shellcheck disable=SC2034
   eval "pkg_requires_${pkg_name}=\${pkg_requires}"
@@ -313,7 +303,7 @@ load_agent_package_manifest() {
 }
 
 discover_agent_packages() {
-  if [ -L ".devcontainer/config/agents" ] || [ -L "$agents_packages_directory" ]; then
+  if [ -L "$agents_config_directory" ] || [ -L "$agents_packages_directory" ]; then
     printf 'feature_config: refusing to scan symlinked directory %s\n' "$agents_packages_directory" >&2
     exit 1
   fi
@@ -325,6 +315,127 @@ discover_agent_packages() {
     fi
   done
   set -f
+}
+
+# Reads target_package from a .config file (supports `target_package: a b`,
+# indented `- item` list, or bare non-comment value lines). Sets TARGET_PARSED_SET=true
+# when the file specifies target_package, and stores space-separated names in TARGET_PARSED_VALUE.
+read_target_package_file() {
+  _cfg=$1
+  TARGET_PARSED_SET=false
+  TARGET_PARSED_VALUE=""
+  if [ -L "$_cfg" ]; then
+    printf 'feature_config: refusing to read symlinked config %s\n' "$_cfg" >&2
+    exit 1
+  fi
+  [ -f "$_cfg" ] || return 0
+  _cr=$(printf '\r')
+  _in_list=false
+  while IFS= read -r _raw_line || [ -n "$_raw_line" ]; do
+    _clean=${_raw_line%"$_cr"}
+    _clean=${_clean%%#*}
+    _trimmed=$(trim_ws "$_clean")
+    [ -n "$_trimmed" ] || continue
+    if [ "$_in_list" = true ]; then
+      case "$_clean" in
+        ' '* | '	'*)
+          case "$_trimmed" in
+            '- '*)
+              _item=$(strip_quotes "$(trim_ws "${_trimmed#- }")")
+              if [ -n "$_item" ]; then
+                TARGET_PARSED_VALUE="${TARGET_PARSED_VALUE} ${_item}"
+              fi
+              continue
+              ;;
+          esac
+          ;;
+      esac
+      _in_list=false
+    fi
+    case "$_clean" in
+      target_package:*)
+        TARGET_PARSED_SET=true
+        _val=$(strip_quotes "$(trim_ws "${_clean#target_package:}")")
+        TARGET_PARSED_VALUE="$_val"
+        [ -z "$_val" ] && _in_list=true
+        ;;
+      *:*)
+        printf 'feature_config: unexpected key in %s: %s (expected target_package:)\n' "$_cfg" "$_trimmed" >&2
+        exit 1
+        ;;
+      *)
+        TARGET_PARSED_SET=true
+        _item=$(strip_quotes "$_trimmed")
+        TARGET_PARSED_VALUE="${TARGET_PARSED_VALUE} ${_item}"
+        ;;
+    esac
+  done <"$_cfg"
+  TARGET_PARSED_VALUE=$(trim_ws "$TARGET_PARSED_VALUE")
+}
+
+load_target_packages() {
+  _resolved_targets=""
+  read_target_package_file "$target_package_file"
+  if [ "$TARGET_PARSED_SET" = true ]; then
+    _resolved_targets="$TARGET_PARSED_VALUE"
+  fi
+  read_target_package_file "$target_package_override_file"
+  if [ "$TARGET_PARSED_SET" = true ]; then
+    _resolved_targets="$TARGET_PARSED_VALUE"
+  fi
+  if [ -n "${SUPER_PROJECTS_TARGET_PACKAGE:-}" ]; then
+    _resolved_targets="$SUPER_PROJECTS_TARGET_PACKAGE"
+  fi
+  TARGET_AGENT_PACKAGES=""
+  for _pkg in $_resolved_targets; do
+    case "$_pkg" in
+      none | NONE) continue ;;
+    esac
+    if ! is_in_list "$_pkg" "$AGENT_PACKAGES"; then
+      printf 'feature_config: target package "%s" not found under %s\n' "$_pkg" "$agents_packages_directory" >&2
+      exit 1
+    fi
+    if ! is_in_list "$_pkg" "$TARGET_AGENT_PACKAGES"; then
+      TARGET_AGENT_PACKAGES="${TARGET_AGENT_PACKAGES} ${_pkg}"
+    fi
+  done
+  TARGET_AGENT_PACKAGES=$(trim_ws "$TARGET_AGENT_PACKAGES")
+}
+
+# DFS post-order expansion of `inherits:` with cycle detection.
+expand_active_packages() {
+  _visiting=""
+  _visited=""
+  ACTIVE_AGENT_PACKAGES=""
+
+  visit_pkg() {
+    _vp=$1
+    if is_in_list "$_vp" "$_visited"; then
+      return 0
+    fi
+    if is_in_list "$_vp" "$_visiting"; then
+      printf 'feature_config: package inheritance cycle detected involving "%s"\n' "$_vp" >&2
+      exit 1
+    fi
+    if ! is_in_list "$_vp" "$AGENT_PACKAGES"; then
+      printf 'feature_config: unknown inherited package "%s"\n' "$_vp" >&2
+      exit 1
+    fi
+    _prev_visiting=$_visiting
+    _visiting="${_visiting} ${_vp}"
+    _parents=$(get_pkg_field inherits "$_vp")
+    for _parent in $_parents; do
+      visit_pkg "$_parent"
+    done
+    _visiting=$_prev_visiting
+    _visited="${_visited} ${_vp}"
+    ACTIVE_AGENT_PACKAGES="${ACTIVE_AGENT_PACKAGES} ${_vp}"
+  }
+
+  for _root in $TARGET_AGENT_PACKAGES; do
+    visit_pkg "$_root"
+  done
+  ACTIVE_AGENT_PACKAGES=$(trim_ws "$ACTIVE_AGENT_PACKAGES")
 }
 
 load_config_file() {
@@ -349,13 +460,10 @@ load_config_file() {
         entry_key=$(trim_ws "${clean_line%%:*}")
         entry_value=$(strip_quotes "$(trim_ws "${clean_line#*:}")")
         if ! is_known_feature "$entry_key"; then
-          printf 'feature_config: unknown feature "%s" at %s:%s (see %s and %s)\n' "$entry_key" "$config_file" "$line_number" "$catalog_file" "$agents_packages_directory" >&2
+          printf 'feature_config: unknown feature "%s" at %s:%s (see %s)\n' "$entry_key" "$config_file" "$line_number" "$catalog_file" >&2
           exit 1
         fi
         set_feature "$entry_key" "$entry_value"
-        if is_in_list "$entry_key" "$AGENT_PACKAGES"; then
-          set_package_order "$entry_key" "$entry_value"
-        fi
         ;;
       *)
         printf 'feature_config: expected key: true|false at %s:%s: %s\n' "$config_file" "$line_number" "$trimmed_line" >&2
@@ -371,9 +479,6 @@ apply_env_override() {
   eval "env_value=\${${env_name}:-}"
   if [ -n "$env_value" ]; then
     set_feature "$feature_name" "$env_value"
-    if is_in_list "$feature_name" "$AGENT_PACKAGES"; then
-      set_package_order "$feature_name" "$env_value"
-    fi
   fi
 }
 
@@ -387,10 +492,8 @@ enable_dependency() {
   fi
 }
 
-# 1. Load container feature catalog + auto-discovered agent packages (all false),
-#    then layer config, override, and env overrides.
+# 1. Load container feature catalog (all false), then layer config, override, and env overrides.
 load_feature_catalog
-discover_agent_packages
 load_config_file "${SUPER_PROJECTS_CONFIG:-${features_directory}/feature_config.yaml}"
 load_config_file "${SUPER_PROJECTS_CONFIG_OVERRIDE:-${features_directory}/feature_config.override.yaml}"
 
@@ -407,7 +510,14 @@ done
 apply_env_override INSTALL_GH github_cli
 apply_env_override INSTALL_CHATGPT_DESKTOP chatgpt_desktop
 
-# 2. Resolve direct and transitive prerequisites until fixed point.
+# 2. When use_agents_package is enabled, resolve target package(s) and inheritance.
+if [ "$(get_feature use_agents_package)" = true ]; then
+  discover_agent_packages
+  load_target_packages
+  expand_active_packages
+fi
+
+# 3. Resolve direct and transitive prerequisites until fixed point.
 dep_changed=true
 while [ "$dep_changed" = true ]; do
   dep_changed=false
@@ -476,18 +586,7 @@ while [ "$dep_changed" = true ]; do
     enable_dependency python harness2
   fi
 
-  for pkg_name in $AGENT_PACKAGES; do
-    if [ "$(get_feature "$pkg_name")" != true ]; then
-      continue
-    fi
-    pkg_inh=$(get_pkg_field inherits "$pkg_name")
-    for inherited_pkg in $pkg_inh; do
-      if ! is_in_list "$inherited_pkg" "$AGENT_PACKAGES"; then
-        printf 'feature_config: package "%s" inherits unknown package "%s"\n' "$pkg_name" "$inherited_pkg" >&2
-        exit 1
-      fi
-      enable_dependency "$inherited_pkg" "$pkg_name"
-    done
+  for pkg_name in $ACTIVE_AGENT_PACKAGES; do
     pkg_req=$(get_pkg_field requires "$pkg_name")
     for req_feature in $pkg_req; do
       if ! is_in_list "$req_feature" "$CATALOG_FEATURES"; then
@@ -504,20 +603,16 @@ if [ "$(get_feature vscode)" = true ] || [ "$(get_feature cursor)" = true ] || [
   any_desktop_ide=true
 fi
 
-any_agent_tooling=false
 enabled_external_agent_packages=""
 enabled_npm_agent_packages=""
-for pkg_name in $AGENT_PACKAGES; do
-  if [ "$(get_feature "$pkg_name")" = true ]; then
-    any_agent_tooling=true
-    pkg_src=$(get_pkg_field source "$pkg_name")
-    if [ -n "$pkg_src" ]; then
-      enabled_external_agent_packages="${enabled_external_agent_packages} ${pkg_name}"
-    fi
-    pkg_npm=$(get_pkg_field npm "$pkg_name")
-    if [ -n "$pkg_npm" ] && ! is_in_list "$pkg_npm" "$enabled_npm_agent_packages"; then
-      enabled_npm_agent_packages="${enabled_npm_agent_packages} ${pkg_npm}"
-    fi
+for pkg_name in $ACTIVE_AGENT_PACKAGES; do
+  pkg_src=$(get_pkg_field source "$pkg_name")
+  if [ -n "$pkg_src" ]; then
+    enabled_external_agent_packages="${enabled_external_agent_packages} ${pkg_name}"
+  fi
+  pkg_npm=$(get_pkg_field npm "$pkg_name")
+  if [ -n "$pkg_npm" ] && ! is_in_list "$pkg_npm" "$enabled_npm_agent_packages"; then
+    enabled_npm_agent_packages="${enabled_npm_agent_packages} ${pkg_npm}"
   fi
 done
 enabled_external_agent_packages=$(trim_ws "$enabled_external_agent_packages")
@@ -532,7 +627,7 @@ if [ -n "$enabled_npm_agent_packages" ]; then
 fi
 
 any_devcontainer_init=false
-if [ "$any_agent_tooling" = true ]; then
+if [ "$(get_feature copy_agent_profile_to_workspace)" = true ] || [ "$(get_feature use_agents_package)" = true ]; then
   any_devcontainer_init=true
 fi
 
@@ -547,7 +642,7 @@ if [ -n "$enabled_npm_agent_packages" ]; then
   build_target=devcontainer
 fi
 
-# 3. Write resolved-features.env for sibling initializeCommand hooks and devcontainer-init.
+# 4. Write resolved-features.env for sibling initializeCommand hooks and devcontainer-init.
 env_tmp=$(mktemp "${automation_directory}/.resolved-features.XXXXXX")
 {
   printf '%s\n' '# Written by write-compose-features. Do not edit.'
@@ -556,13 +651,13 @@ env_tmp=$(mktemp "${automation_directory}/.resolved-features.XXXXXX")
     printf 'FEATURE_%s=%s\n' "$upper_name" "$(get_feature "$feature_name")"
   done
   printf 'FEATURE_ANY_DESKTOP_IDE=%s\n' "$any_desktop_ide"
-  printf 'FEATURE_ANY_AGENT_TOOLING=%s\n' "$any_agent_tooling"
   printf 'FEATURE_ANY_DEVCONTAINER_INIT=%s\n' "$any_devcontainer_init"
-  printf 'FEATURE_ENABLED_AGENT_PACKAGES_ORDER=%s\n' "$(trim_ws "$ENABLED_PACKAGE_ORDER")"
+  printf 'FEATURE_TARGET_AGENT_PACKAGES=%s\n' "$TARGET_AGENT_PACKAGES"
+  printf 'FEATURE_ACTIVE_AGENT_PACKAGES=%s\n' "$ACTIVE_AGENT_PACKAGES"
   printf 'FEATURE_BUILD_TARGET=%s\n' "$build_target"
 } >"$env_tmp"
 
-# 4. Collect enabled named volumes.
+# 5. Collect enabled named volumes.
 declared_volumes=""
 devcontainer_volume_lines=""
 
@@ -644,7 +739,7 @@ if [ "$(get_feature t3_code_desktop)" = true ]; then
   add_dual_volume t3-desktop-state /home/developer/.config/t3code-v2 t3-desktop
 fi
 
-# 5. Write compose.features.yaml.
+# 6. Write compose.features.yaml.
 compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
 {
   printf '%s\n' '# Written by write-compose-features. Do not edit.'
@@ -727,7 +822,7 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
   if [ "$any_devcontainer_init" = true ]; then
     printf '%s\n' '  devcontainer-init:'
     printf '%s\n' '    profiles: !reset []'
-    if [ "$any_agent_tooling" = true ]; then
+    if [ "$(get_feature use_agents_package)" = true ]; then
       printf '%s\n' '    build:'
       printf '%s\n' '      args:'
       printf '        ENABLED_AGENT_PACKAGES: "%s"\n' "$enabled_external_agent_packages"

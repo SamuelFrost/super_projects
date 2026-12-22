@@ -10,21 +10,27 @@ set -eu
 workspace_root="${SUPER_PROJECTS_WORKSPACE:-/workspaces}"
 resolved_features="${workspace_root}/.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env"
 
-FEATURE_ANY_AGENT_TOOLING=false
+FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE=false
+FEATURE_USE_AGENTS_PACKAGE=false
 if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
   while IFS='=' read -r _feature_key _feature_value || [ -n "$_feature_key" ]; do
     case "$_feature_key" in
-      FEATURE_ANY_AGENT_TOOLING)
+      FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE)
         case "$_feature_value" in
-          true | false) FEATURE_ANY_AGENT_TOOLING=$_feature_value ;;
+          true | false) FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE=$_feature_value ;;
+        esac
+        ;;
+      FEATURE_USE_AGENTS_PACKAGE)
+        case "$_feature_value" in
+          true | false) FEATURE_USE_AGENTS_PACKAGE=$_feature_value ;;
         esac
         ;;
     esac
   done <"$resolved_features"
 fi
 
-# Step 1: Project enabled agent packages and initialize agents.md if missing.
-if [ "$FEATURE_ANY_AGENT_TOOLING" = true ]; then
+# Step 1: Copy target agents.md profile (if missing) and/or project target agent package(s).
+if [ "$FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE" = true ] || [ "$FEATURE_USE_AGENTS_PACKAGE" = true ]; then
   if ! command -v python3 >/dev/null 2>&1; then
     printf 'super-projects-init: python3 is not installed in this container.\n' >&2
     printf 'Run "devcontainer up --remove-existing-container" to re-run devcontainer-init instead.\n' >&2

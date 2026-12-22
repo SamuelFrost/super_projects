@@ -14,6 +14,10 @@ if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
       esac
       continue
     fi
+    if [ "$_feature_key" = FEATURE_ACTIVE_AGENT_PACKAGES ]; then
+      FEATURE_ACTIVE_AGENT_PACKAGES=$_feature_value
+      continue
+    fi
     case "$_feature_value" in
       true | false) ;;
       *) continue ;;
@@ -32,10 +36,8 @@ if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
       FEATURE_T3_CODE) FEATURE_T3_CODE=$_feature_value ;;
       FEATURE_AUTO_START_T3_CODE) FEATURE_AUTO_START_T3_CODE=$_feature_value ;;
       FEATURE_HARNESS2) FEATURE_HARNESS2=$_feature_value ;;
-      FEATURE_MODERN_WEB_GUIDANCE) FEATURE_MODERN_WEB_GUIDANCE=$_feature_value ;;
-      FEATURE_PSTACK) FEATURE_PSTACK=$_feature_value ;;
-      FEATURE_CHROME_DEVTOOLS_WEB_MCP) FEATURE_CHROME_DEVTOOLS_WEB_MCP=$_feature_value ;;
-      FEATURE_ANY_AGENT_TOOLING) FEATURE_ANY_AGENT_TOOLING=$_feature_value ;;
+      FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE) FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE=$_feature_value ;;
+      FEATURE_USE_AGENTS_PACKAGE) FEATURE_USE_AGENTS_PACKAGE=$_feature_value ;;
     esac
   done <"$resolved_features"
 fi
@@ -126,7 +128,18 @@ fi
 '
 fi
 
-if [ "${FEATURE_ANY_AGENT_TOOLING:-false}" = true ]; then
+if [ "${FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+test -f /workspaces/agents.md
+test -L /workspaces/AGENTS.md
+test -L /workspaces/CLAUDE.md
+test -L /workspaces/GEMINI.md
+'
+fi
+
+if [ "${FEATURE_USE_AGENTS_PACKAGE:-false}" = true ]; then
   # shellcheck disable=SC2016
   devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
@@ -136,39 +149,42 @@ test -f /workspaces/.codex/config.toml
 test -f /workspaces/.gemini/settings.json
 test -f /workspaces/.vscode/mcp.json
 test -d /workspaces/.agents/skills
-test -L /workspaces/AGENTS.md
-test -L /workspaces/CLAUDE.md
-test -L /workspaces/GEMINI.md
 '
 fi
 
-if [ "${FEATURE_PSTACK:-false}" = true ]; then
-  # shellcheck disable=SC2016
-  devcontainer exec --workspace-folder . bash -c '
+case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
+  *" pstack "*)
+    # shellcheck disable=SC2016
+    devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
 test -f /workspaces/.agents/skills/poteto-mode/SKILL.md
 test -f /workspaces/.claude/skills/poteto-mode/SKILL.md
 test -f /workspaces/.claude/agents/poteto-agent.md
 '
-fi
+    ;;
+esac
 
-if [ "${FEATURE_MODERN_WEB_GUIDANCE:-false}" = true ]; then
-  # shellcheck disable=SC2016
-  devcontainer exec --workspace-folder . bash -c '
+case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
+  *" modern_web_guidance "*)
+    # shellcheck disable=SC2016
+    devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
 test -f /workspaces/.agents/skills/modern-web-guidance/SKILL.md
 modern-web-guidance search "light dismiss dialog" >/dev/null
 '
-fi
+    ;;
+esac
 
-if [ "${FEATURE_CHROME_DEVTOOLS_WEB_MCP:-false}" = true ]; then
-  # shellcheck disable=SC2016
-  devcontainer exec --workspace-folder . bash -c '
+case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
+  *" chrome_devtools_web_mcp "*)
+    # shellcheck disable=SC2016
+    devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
 grep -Fq "\"chrome-devtools-web\"" /workspaces/.mcp.json
 grep -Fq "\"chrome-devtools-web\"" /workspaces/.cursor/mcp.json
 '
-fi
+    ;;
+esac
 
 if [ "${FEATURE_T3_CODE:-false}" = true ] && [ "${FEATURE_AUTO_START_T3_CODE:-false}" = true ]; then
   # shellcheck disable=SC2016

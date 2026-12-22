@@ -8,13 +8,13 @@ Follows [Semantic Versioning](https://semver.org/) and [Keep a Changelog](https:
 
 - **Agent source files moved:** `.agents/agent_profiles/` and `.agents/attributes/` moved to `.devcontainer/agent_profiles/` (with `attributes/` nested under `.devcontainer/agent_profiles/attributes/`). Tracked duplicate tool configs (`.agents/plugins/`, `.codex/config.toml`, `.cursor/mcp.json`, `.gemini/settings.json`, `.vscode/mcp.json`) were replaced by auto-generated outputs from `.devcontainer/config/agents/packages/`.
 - **Generated workspace agent configs are gitignored:** `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.mcp.json`, and `.vscode/mcp.json` are now generated on container startup by the short-lived `devcontainer-init` service and excluded from Git. `.vscode/settings.json` and `.vscode/extensions.json` stay tracked.
-- **Default feature changes:** `figma_mcp` is now `false` (opt-in). `super_projects_default` (inheriting `setup_agent_profile`, `pstack`, `modern_web_guidance`, `chrome_extensions_guidance`, `chrome_devtools_web_mcp`, and `default_super_projects_agent`), `t3_code`, and `auto_start_t3_code` are now `true` by default.
+- **Default feature changes:** `feature_config.yaml` now exposes only two agent boolean flags: `copy_agent_profile_to_workspace: true` (configured by `.devcontainer/agent_profiles/target_agents_md.config`) and `use_agents_package: true` (configured by `.devcontainer/config/agents/target_package.config`, defaulting to `super_projects_default`). `figma_mcp` is opt-in (not in `super_projects_default`), and `t3_code` / `auto_start_t3_code` are now `true` by default.
 
 ### Upgrade Guide (from `0.2.0`)
 
 1. **Back up any custom `/workspaces/agents.md` or local MCP configs** before updating if you edited `.cursor/mcp.json`, `.codex/config.toml`, `.gemini/settings.json`, `.vscode/mcp.json`, or `.agents/plugins/` directly. Existing `/workspaces/agents.md` files are never overwritten by startup.
-2. **Move any personal profiles, skills, subagents, plugins, or MCP servers** into a flat package under `.devcontainer/config/agents/packages/<package_name>/` (gitignored by default; add `!` exceptions in `.gitignore` to commit shared packages) and enable `<package_name>: true` in `.devcontainer/config/feature_config/feature_config.override.yaml`.
-3. **Re-enable `figma_mcp`** if you used Figma MCP: set `figma_mcp: true` in `feature_config.override.yaml`.
+2. **Move any personal profiles, skills, subagents, plugins, or MCP servers** into a flat package under `.devcontainer/config/agents/packages/<package_name>/` (gitignored by default; add `!` exceptions in `.gitignore` to commit shared packages) and select it in `.devcontainer/config/agents/target_package.override.config`.
+3. **Re-enable `figma_mcp`** if you used Figma MCP: set `target_package:` in `.devcontainer/config/agents/target_package.override.config` to include both `super_projects_default` and `figma_mcp`.
 4. **Update `compose.miscellaneous.override.yaml` if it uses `ports: !override`:** add `"127.0.0.1:3773:3773"` (or `"0.0.0.0:3773:3773"` when `t3_code_lan: true`) if you want host browser access to T3 Code.
 5. **Recreate the container:**
    ```sh
@@ -36,7 +36,7 @@ Follows [Semantic Versioning](https://semver.org/) and [Keep a Changelog](https:
 
 ### Changed
 
-- Updated `write-compose-features` to auto-discover flat packages under `.devcontainer/config/agents/packages/*/package.yaml`, track explicit enable order (`FEATURE_ENABLED_AGENT_PACKAGES_ORDER`), and resolve transitive `inherits:` and `requires:`.
+- Updated `write-compose-features` to keep `feature_config.yaml` strictly limited to `supported_features.tsv` (including `copy_agent_profile_to_workspace` and `use_agents_package`), read `.devcontainer/config/agents/target_package.config` / `.override.config`, and resolve transitive `inherits:` and `requires:`.
 - Added `super-projects-init` inside `devcontainer` (and as the `devcontainer-init` entrypoint) for running feature-gated init steps and re-projecting local package changes without restarting.
 - Updated `devcontainer-up.yml` and `startup-checks.sh` to cover auto-discovered packages, generated tool configs, `pstack`, `modern-web-guidance`, T3 Code, and Harness².
 

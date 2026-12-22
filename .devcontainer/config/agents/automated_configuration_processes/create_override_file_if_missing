@@ -1,0 +1,19 @@
+#!/bin/sh
+# Create an empty local target_package override file if missing so users can edit it directly.
+set -eu
+
+cd "$(dirname "$0")/.."
+
+if [ -L "./target_package.override.config" ]; then
+  printf 'agents: refusing to write through symlink ./target_package.override.config\n' >&2
+  exit 1
+fi
+if [ ! -e "./target_package.override.config" ]; then
+  cat <<'EOF' >"./target_package.override.config"
+# Local override for target_package.config (gitignored).
+# Uncomment a line below to override the tracked default package(s).
+# See target_package.override.example.config for examples.
+#
+# target_package: super_projects_meta_development
+EOF
+fi

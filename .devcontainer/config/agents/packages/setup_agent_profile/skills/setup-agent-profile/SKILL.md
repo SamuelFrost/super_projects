@@ -11,7 +11,7 @@ Help the user create or refine `/workspaces/agents.md` so it reflects their actu
 
 1. Read `.devcontainer/agent_profiles/attributes/index.md` for all available atomic attribute guidelines (behavior, code style, communication, documentation, git, testing, pull requests, and tools).
 2. Read the current `/workspaces/agents.md` if it exists (otherwise inspect `.devcontainer/agent_profiles/default_super_projects_agent.md` and `meta_development_super_projects_agent.md`).
-3. Check `.devcontainer/config/feature_config/feature_config.yaml` and `feature_config.override.yaml` (if present) to see which container features, MCP (Model Context Protocol) servers, and skills are enabled.
+3. Check `.devcontainer/config/feature_config/feature_config.yaml` and `feature_config.override.yaml` (plus `.devcontainer/agent_profiles/target_agents_md.config` and `.devcontainer/config/agents/target_package.config` / their `.override.config` files) to see which container features, MCP (Model Context Protocol) servers, and skills are enabled.
 
 ## Workflow
 

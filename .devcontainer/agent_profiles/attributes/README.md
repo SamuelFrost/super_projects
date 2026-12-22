@@ -8,13 +8,13 @@ See the [attribute index](index.md) for all available attributes organized by ca
 
 ### Method 1: Build a custom `agents.md` with an AI agent (recommended)
 
-Ask your AI agent to interview you and build `/workspaces/agents.md` from these attributes and your preferred tools, MCP (Model Context Protocol) servers, and skills. When `setup_agent_profile: true` in `.devcontainer/config/feature_config/feature_config.yaml`, you can invoke the on-demand `setup-agent-profile` skill directly.
+Ask your AI agent to interview you and build `/workspaces/agents.md` from these attributes and your preferred tools, MCP (Model Context Protocol) servers, and skills. When `use_agents_package: true` activates `setup_agent_profile` (included in `super_projects_default`), you can invoke the on-demand `setup-agent-profile` skill directly.
 
 Or copy-paste selected attribute files and ask your agent to combine them into `/workspaces/agents.md` alongside notes about the tools you have enabled.
 
 ### Method 2: Edit an existing copied profile
 
-Container startup copies the winning `agents.md` profile from enabled agent packages under `.devcontainer/config/agents/packages/` (such as `super_projects_default`, which selects `default_super_projects_agent` from `.devcontainer/agent_profiles/`, or a package supplying an inline `agents.md`) to `/workspaces/agents.md` only if `/workspaces/agents.md` does not already exist. Once present, `/workspaces/agents.md` is never overwritten, so edit it freely.
+When `copy_agent_profile_to_workspace: true` in `feature_config.yaml`, container startup copies the profile selected in `.devcontainer/agent_profiles/target_agents_md.config` (overridable by an active package's `agent_profile:` / inline `agents.md` or by gitignored `target_agents_md.override.config`) to `/workspaces/agents.md` only if `/workspaces/agents.md` does not already exist. Once present, `/workspaces/agents.md` is never overwritten, so edit it freely.
 
 ### Method 3: Use the attributes directly in your prompts
 

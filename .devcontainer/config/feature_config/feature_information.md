@@ -1218,11 +1218,11 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 
 ---
 
-## Agent tooling, T3 Code, Harness², and auto-discovered packages (`0.3.0`)
+## Agent workspace initialization, T3 Code, and Harness² (`0.3.0`)
 
-Agent packages under [`.devcontainer/config/agents/packages/`](../agents/packages/.directory_information.md) are **auto-discovered** and toggleable with the same flat `key: true|false` syntax in `feature_config.yaml` / `feature_config.override.yaml`.
+`feature_config.yaml` exposes only two boolean flags for agent workspace initialization. Target selection lives in [`.devcontainer/agent_profiles/target_agents_md.config`](../../agent_profiles/target_agents_md.config) and [`.devcontainer/config/agents/target_package.config`](../agents/target_package.config) (each with a gitignored `.override.config`).
 
-| Feature / Package key | Build arg / Source | Default | Auto-enables | Notes |
+| Feature key | Build arg / Source | Default | Auto-enables | Notes |
 |---|---|---|---|---|
 | `t3_code` | `INSTALL_T3_CODE` (`0.1.17`, SHA-256 verified) | `true` | `curl` | T3 Code CLI/server control plane (`~/.t3` persisted in `t3-data`). Publishes `127.0.0.1:3773:3773`. |
 | `auto_start_t3_code` | — | `true` | `t3_code` | Starts `t3 serve` in the background on container boot. |
@@ -1230,14 +1230,21 @@ Agent packages under [`.devcontainer/config/agents/packages/`](../agents/package
 | `t3_code_remote_connect` | — | `false` | `t3_code` | Prints one-time `t3 connect` setup hint on boot if T3 Connect is not yet linked. |
 | `t3_code_desktop` | `INSTALL_T3_CODE_DESKTOP` (`0.1.17`, SHA-512 verified) | `false` | `desktop_gui`, `t3_code` | Installs T3 Code Linux desktop `.deb` app (`t3code.desktop`, `~/.config/t3code-v2` persisted in `t3-desktop-state`; launches with `T3CODE_HOME=/home/developer/.config/t3code-v2/t3-home` so it persists inside the same volume without colliding with `auto_start_t3_code`). |
 | `harness2` | `INSTALL_HARNESS2` (pinned commit SHA) | `false` | `python` | Installs Google Research Harness² CLI (`harness2`, `harness2-demo`, etc.) + pinned `uv` in `/opt/harness2`. |
-| `super_projects_default` | `packages/super_projects_default/` | `true` | 5 packages below | Composite default package (`agent_profile: default_super_projects_agent` + inherits `setup_agent_profile`, `pstack`, `modern_web_guidance`, `chrome_extensions_guidance`, `chrome_devtools_web_mcp`). |
-| `super_projects_meta_development` | `packages/super_projects_meta_development/` | `false` | `super_projects_default` | Inherits `super_projects_default` and overrides `agent_profile: meta_development_super_projects_agent`. |
-| `setup_agent_profile` | `packages/setup_agent_profile/` | `false` (via default) | — | On-demand skill for interactively crafting `/workspaces/agents.md` from `.devcontainer/agent_profiles/attributes/`. |
-| `pstack` | `packages/pstack/` (`cursor/plugins` pinned SHA) | `false` (via default) | — | 60 on-demand engineering skills + 2 subagents (`poteto-agent`, `comment-sicko`). |
-| `modern_web_guidance` | `packages/modern_web_guidance/` (pinned SHA + npm `1.0.5`) | `false` (via default) | `nodejs` | On-demand `modern-web-guidance` skill + pinned global CLI. |
-| `chrome_extensions_guidance` | `packages/chrome_extensions_guidance/` (pinned SHA) | `false` (via default) | — | On-demand Manifest V3 `chrome-extensions` skill. |
-| `chrome_devtools_web_mcp` | `packages/chrome_devtools_web_mcp/` | `false` (via default) | `chrome`, `mise` | Safe browsing Chrome DevTools MCP server (`autoload_mcp: true`). |
-| `chrome_devtools_dev_mcp` | `packages/chrome_devtools_dev_mcp/` | `false` | `chrome`, `mise` | Experimental insecure dev Chrome DevTools MCP server (`autoload_mcp: false`). |
-| `chrome_devtools_pwa_mcp` | `packages/chrome_devtools_pwa_mcp/` | `false` | `chrome`, `mise` | Separate pipe-launched Chrome DevTools MCP server for PWAs (`autoload_mcp: false`). |
-| `chrome_devtools_mcp` | `packages/chrome_devtools_mcp/` | `false` | all 3 above | Bundle inheriting web, dev, and pwa Chrome DevTools MCP servers. |
-| `figma_mcp` | `packages/figma_mcp/` | `false` | — | Remote Streamable HTTP Figma MCP server (`autoload_mcp: true` when enabled). |
+| `copy_agent_profile_to_workspace` | — (`agent_profiles/target_agents_md.config`) | `true` | — | Copies the winning `agents.md` profile to `/workspaces/agents.md` only if missing; never overwrites. |
+| `use_agents_package` | — (`config/agents/target_package.config`) | `true` | package `requires:` | Activates the target agent package(s) under `.devcontainer/config/agents/packages/`, expands `inherits:`, and projects skills, subagents, plugins, and MCP configs. |
+
+### Built-in packages (selected via `target_package.config`, not `feature_config.yaml`)
+
+| Package | Default | Auto-enables | Notes |
+|---|---|---|---|
+| `super_projects_default` | Active (`target_package.config`) | 5 packages below | Composite default package inheriting `setup_agent_profile`, `pstack`, `modern_web_guidance`, `chrome_extensions_guidance`, and `chrome_devtools_web_mcp`. |
+| `super_projects_meta_development` | Opt-in | `super_projects_default` | Inherits `super_projects_default` and overrides `agent_profile: meta_development_super_projects_agent`. |
+| `setup_agent_profile` | Via default | — | On-demand skill for interactively crafting `/workspaces/agents.md` from `.devcontainer/agent_profiles/attributes/`. |
+| `pstack` | Via default | — | Pinned `cursor/plugins` SHA: 60 on-demand engineering skills + 2 subagents (`poteto-agent`, `comment-sicko`). |
+| `modern_web_guidance` | Via default | `nodejs` | Pinned SHA + npm `1.0.5`: on-demand `modern-web-guidance` skill + pinned global CLI. |
+| `chrome_extensions_guidance` | Via default | — | Pinned SHA: on-demand Manifest V3 `chrome-extensions` skill. |
+| `chrome_devtools_web_mcp` | Via default | `chrome`, `mise` | Safe browsing Chrome DevTools MCP server (`autoload_mcp: true`). |
+| `chrome_devtools_dev_mcp` | Opt-in | `chrome`, `mise` | Experimental insecure dev Chrome DevTools MCP server (`autoload_mcp: false`). |
+| `chrome_devtools_pwa_mcp` | Opt-in | `chrome`, `mise` | Separate pipe-launched Chrome DevTools MCP server for PWAs (`autoload_mcp: false`). |
+| `chrome_devtools_mcp` | Opt-in | all 3 above | Bundle inheriting web, dev, and pwa Chrome DevTools MCP servers. |
+| `figma_mcp` | Opt-in | — | Remote Streamable HTTP Figma MCP server (`autoload_mcp: true` when enabled). |

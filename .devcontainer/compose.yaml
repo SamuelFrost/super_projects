@@ -50,8 +50,9 @@ services:
         fi
 
   # Short-lived environment initialization container activated automatically by
-  # compose.features.yaml when any init task is enabled (currently any enabled
-  # agent package). Additional tasks can be moved here in later releases.
+  # compose.features.yaml when any init task is enabled (currently
+  # copy_agent_profile_to_workspace or use_agents_package). Additional tasks can
+  # be moved here in later releases.
   devcontainer-init:
     build:
       context: ..

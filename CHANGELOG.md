@@ -6,15 +6,15 @@ Follows [Semantic Versioning](https://semver.org/) and [Keep a Changelog](https:
 
 ### Breaking Changes
 
-- **Agent source files moved:** `.agents/agent_profiles/` and `.agents/attributes/` moved to `.devcontainer/agent_profiles/` (with `attributes/` nested under `.devcontainer/agent_profiles/attributes/`). Tracked duplicate tool configs (`.agents/plugins/`, `.codex/config.toml`, `.cursor/mcp.json`, `.gemini/settings.json`, `.vscode/mcp.json`) were replaced by auto-generated outputs from `.devcontainer/config/agents/packages/`.
+- **Agent source files moved:** `.agents/agent_profiles/` and `.agents/attributes/` moved into `.devcontainer/config/agents/packages/agent_profiles/` (with `attributes/` nested under `packages/agent_profiles/attributes/`). Tracked duplicate tool configs (`.agents/plugins/`, `.codex/config.toml`, `.cursor/mcp.json`, `.gemini/settings.json`, `.vscode/mcp.json`) were replaced by auto-generated outputs from `.devcontainer/config/agents/packages/`.
 - **Generated workspace agent configs are gitignored:** `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.mcp.json`, and `.vscode/mcp.json` are now generated on container startup by the short-lived `devcontainer-init` service and excluded from Git. `.vscode/settings.json` and `.vscode/extensions.json` stay tracked.
-- **Default feature changes:** `feature_config.yaml` now exposes only two agent boolean flags: `copy_agent_profile_to_workspace: true` (configured by `.devcontainer/agent_profiles/target_agents_md.config`) and `use_agents_package: true` (configured by `.devcontainer/config/agents/target_package.config`, defaulting to `super_projects_default`). `figma_mcp` is opt-in (not in `super_projects_default`), and `t3_code` / `auto_start_t3_code` are now `true` by default.
+- **Default feature changes:** `feature_config.yaml` now exposes only two agent boolean flags: `copy_agent_profile_to_workspace: true` and `use_agents_package: true`, both configured in `.devcontainer/config/agents/target_package.config.yaml` (`agent_profile: default_super_projects_agent`, `target_package: super_projects_default`). `figma_mcp` is opt-in (not in `super_projects_default`), and `t3_code` / `auto_start_t3_code` are now `true` by default.
 
 ### Upgrade Guide (from `0.2.0`)
 
 1. **Back up any custom `/workspaces/agents.md` or local MCP configs** before updating if you edited `.cursor/mcp.json`, `.codex/config.toml`, `.gemini/settings.json`, `.vscode/mcp.json`, or `.agents/plugins/` directly. Existing `/workspaces/agents.md` files are never overwritten by startup.
-2. **Move any personal profiles, skills, subagents, plugins, or MCP servers** into a flat package under `.devcontainer/config/agents/packages/<package_name>/` (gitignored by default; add `!` exceptions in `.gitignore` to commit shared packages) and select it in `.devcontainer/config/agents/target_package.override.config`.
-3. **Re-enable `figma_mcp`** if you used Figma MCP: set `target_package:` in `.devcontainer/config/agents/target_package.override.config` to include both `super_projects_default` and `figma_mcp`.
+2. **Move any personal profiles, skills, subagents, plugins, or MCP servers** into the matching category under `.devcontainer/config/agents/packages/<category>/<package_name>/` (`agent_profiles/`, `mcps/`, `skills/`, `agents/`, `custom_packages/` — gitignored by default; add `!` exceptions in `.gitignore` to commit shared packages) and select it in `.devcontainer/config/agents/target_package.config.override.yaml`.
+3. **Re-enable `figma_mcp`** if you used Figma MCP: set `target_package:` in `.devcontainer/config/agents/target_package.config.override.yaml` to include both `super_projects_default` and `figma_mcp`.
 4. **Update `compose.miscellaneous.override.yaml` if it uses `ports: !override`:** add `"127.0.0.1:3773:3773"` (or `"0.0.0.0:3773:3773"` when `t3_code_lan: true`) if you want host browser access to T3 Code.
 5. **Recreate the container:**
    ```sh
@@ -24,20 +24,20 @@ Follows [Semantic Versioning](https://semver.org/) and [Keep a Changelog](https:
 
 ### Added
 
-- **Independent agent profiles (`.devcontainer/agent_profiles/`):** Houses `default_super_projects_agent.md`, `meta_development_super_projects_agent.md`, and atomic reference `attributes/`.
-- **Unified agent packages (`.devcontainer/config/agents/packages/`):**
-  - Flat auto-discovered `<package_name>/` directories (gitignored by default with explicit `.gitignore` exceptions for tracked packages).
+- **Categorized agent packages (`.devcontainer/config/agents/packages/`):**
+  - Organized into `agent_profiles/`, `mcps/`, `skills/`, `agents/`, and `custom_packages/` (new package folders inside each category are gitignored by default with explicit `.gitignore` exceptions for tracked packages).
   - Each package can combine `agent_profile:` / inline `agents.md`, `skills/`, `agents/` (subagents), `plugins/`, `mcp.json`, and ordered `inherits:` — later packages overwrite earlier ones.
-  - Projected skills and subagents are automatically namespaced (`<namespace>-<name>`, 64-char cap, frontmatter `name:` synced; `namespace: none` opts out), and relative Markdown links are automatically rewritten while copying referenced package assets into `.agents/packages/<package_name>/` (with a `.claude/packages` symlink).
+  - External packages sharing `(source, revision)` download/extract only once during Docker build, and identical `(source, revision, path)` entries reuse one staged image directory (`/opt/super-projects/agent-packages/<sha256>/`).
+  - Projected skills and subagents are automatically namespaced (`<namespace>-<name>`, 64-char cap, frontmatter `name:` synced; `namespace: none` opts out), and relative Markdown links are automatically rewritten while copying referenced package assets into `.agents/packages/<asset_dir>/` (with a `.claude/packages` symlink).
   - Build-time package fetcher (`fetch-agent-packages`) and generalized short-lived Alpine `devcontainer-init` service (`super-projects-init`), currently running `sync-agent-tooling.py` to project enabled skills, subagents, docs, plugins, and MCP configs into all 7 supported AI tools (Claude Code, Codex, Gemini CLI, Cursor, Antigravity, VS Code, and T3 Code) and extensible for future init tasks.
   - Tracked root symlinks `CLAUDE.md -> agents.md` and `GEMINI.md -> agents.md` alongside `AGENTS.md -> agents.md`.
-- **Built-in packages:** `super_projects_default` (default `true`), `super_projects_meta_development`, `chrome_devtools_web_mcp`, `chrome_devtools_dev_mcp`, `chrome_devtools_pwa_mcp`, `chrome_devtools_mcp` bundle, `figma_mcp`, `pstack` (60 skills + 2 subagents), `modern_web_guidance` (skill + pinned CLI), `chrome_extensions_guidance`, and `setup_agent_profile`.
+- **Built-in packages:** `agent_profiles/{default_super_projects_agent,meta_development_super_projects_agent}` (with reference `attributes/`), `custom_packages/{super_projects_default,super_projects_meta_development,pstack}`, `skills/{setup_agent_profile,pstack_skills,modern_web_guidance,chrome_extensions_guidance}`, `agents/pstack_agents`, and `mcps/{chrome_devtools_web_mcp,chrome_devtools_dev_mcp,chrome_devtools_pwa_mcp,chrome_devtools_mcp,figma_mcp}`.
 - **T3 Code container features:** `t3_code` (CLI/server, default `true`), `auto_start_t3_code` (default `true`), `t3_code_lan`, `t3_code_remote_connect`, and `t3_code_desktop` (Linux GUI app).
 - **Harness² container feature:** `harness2` (opt-in Google Research CLI installed in `/opt/harness2` via pinned `uv`).
 
 ### Changed
 
-- Updated `write-compose-features` to keep `feature_config.yaml` strictly limited to `supported_features.tsv` (including `copy_agent_profile_to_workspace` and `use_agents_package`), read `.devcontainer/config/agents/target_package.config` / `.override.config`, and resolve transitive `inherits:` and `requires:`.
+- Updated `write-compose-features` to keep `feature_config.yaml` strictly limited to `supported_features.tsv` (including `copy_agent_profile_to_workspace` and `use_agents_package`), read `.devcontainer/config/agents/target_package.config.yaml` / `.override.yaml`, discover packages across the 5 category directories, deduplicate external package staging by `(source, revision, path)`, and resolve transitive `inherits:` and `requires:`.
 - Added `super-projects-init` inside `devcontainer` (and as the `devcontainer-init` entrypoint) for running feature-gated init steps and re-projecting local package changes without restarting.
 - Updated `devcontainer-up.yml` and `startup-checks.sh` to cover auto-discovered packages, generated tool configs, `pstack`, `modern-web-guidance`, T3 Code, and Harness².
 

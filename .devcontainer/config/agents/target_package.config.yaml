@@ -1,0 +1,14 @@
+# Target agent profile and package(s) activated on startup.
+#
+# `agent_profile` is used when `copy_agent_profile_to_workspace: true` in
+# feature_config.yaml. Value is a package name under
+# .devcontainer/config/agents/packages/agent_profiles/ (or any package with
+# `agents.md`), or `none`. Existing /workspaces/agents.md files are never
+# overwritten.
+#
+# `target_package` is used when `use_agents_package: true` in
+# feature_config.yaml. Value is one or more package names from any category
+# under .devcontainer/config/agents/packages/ (space-separated or indented
+# `- item` list; later entries overwrite earlier ones), or `none`.
+agent_profile: default_super_projects_agent
+target_package: super_projects_default

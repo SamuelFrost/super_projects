@@ -1,0 +1,11 @@
+# Local override example for target_package.config.yaml.
+# Copy to target_package.config.override.yaml (gitignored) and uncomment to customize.
+#
+# agent_profile: meta_development_super_projects_agent
+# agent_profile: none
+#
+# target_package: super_projects_meta_development
+# target_package:
+#   - super_projects_default
+#   - figma_mcp
+# target_package: none

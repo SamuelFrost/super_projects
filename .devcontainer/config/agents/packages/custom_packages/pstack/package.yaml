@@ -1,0 +1,4 @@
+description: Full pstack bundle inheriting pstack_skills (60 skills) and pstack_agents (2 subagents)
+inherits:
+  - pstack_skills
+  - pstack_agents

@@ -114,17 +114,37 @@ read_manifest_field() {
 
 find_manifest() {
   _target=$1
-  _pkg_dir="${packages_dir}/${_target}"
-  _candidate="${_pkg_dir}/package.yaml"
-  if [ -L "$_pkg_dir" ] || [ -L "$_candidate" ]; then
-    printf 'fetch-agent-packages: refusing to read symlinked package "%s"\n' "$_target" >&2
-    exit 1
-  fi
-  if [ ! -f "$_candidate" ]; then
+  _found=""
+  set +f
+  for _cat_dir in "${packages_dir}"/*; do
+    [ -d "$_cat_dir" ] || continue
+    if [ -L "$_cat_dir" ]; then
+      set -f
+      printf 'fetch-agent-packages: refusing to scan symlinked category "%s"\n' "$_cat_dir" >&2
+      exit 1
+    fi
+    _pkg_dir="${_cat_dir}/${_target}"
+    _candidate="${_pkg_dir}/package.yaml"
+    if [ -L "$_pkg_dir" ] || [ -L "$_candidate" ]; then
+      set -f
+      printf 'fetch-agent-packages: refusing to read symlinked package "%s"\n' "$_target" >&2
+      exit 1
+    fi
+    if [ -f "$_candidate" ]; then
+      if [ -n "$_found" ]; then
+        set -f
+        printf 'fetch-agent-packages: duplicate package "%s" (%s and %s)\n' "$_target" "$_found" "$_candidate" >&2
+        exit 1
+      fi
+      _found="$_candidate"
+    fi
+  done
+  set -f
+  if [ -z "$_found" ]; then
     printf 'fetch-agent-packages: package manifest not found for "%s" under %s\n' "$_target" "$packages_dir" >&2
     exit 1
   fi
-  printf '%s' "$_candidate"
+  printf '%s' "$_found"
 }
 
 ensure_extracted_source() {
@@ -204,6 +224,13 @@ for pkg_name in $enabled_packages; do
   validate_revision "$revision"
   validate_subpath "$subpath"
 
+  content_hash=$(printf '%s@%s#%s' "$source_url" "$revision" "$subpath" | sha256sum | cut -d' ' -f1)
+  dest_dir="${output_root}/${content_hash}"
+  if [ -d "$dest_dir" ]; then
+    printf 'fetch-agent-packages: reusing already-staged %s for %s\n' "$content_hash" "$pkg_name" >&2
+    continue
+  fi
+
   extracted_root=$(ensure_extracted_source "$source_url" "$revision")
   if [ -n "$subpath" ]; then
     src_dir="${extracted_root}/${subpath}"
@@ -216,8 +243,6 @@ for pkg_name in $enabled_packages; do
     exit 1
   fi
 
-  dest_dir="${output_root}/${pkg_name}"
-  rm -rf "$dest_dir"
   mkdir -p "$dest_dir"
   cp -a "${src_dir}/." "$dest_dir/"
   rm -rf "${dest_dir}/.git" "${dest_dir}/.complete"

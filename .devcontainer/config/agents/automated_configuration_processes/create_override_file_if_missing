@@ -1,19 +1,20 @@
 #!/bin/sh
-# Create an empty local target_package override file if missing so users can edit it directly.
+# Create an empty local target_package.config override file if missing so users can edit it directly.
 set -eu
 
 cd "$(dirname "$0")/.."
 
-if [ -L "./target_package.override.config" ]; then
-  printf 'agents: refusing to write through symlink ./target_package.override.config\n' >&2
+if [ -L "./target_package.config.override.yaml" ]; then
+  printf 'agents: refusing to write through symlink ./target_package.config.override.yaml\n' >&2
   exit 1
 fi
-if [ ! -e "./target_package.override.config" ]; then
-  cat <<'EOF' >"./target_package.override.config"
-# Local override for target_package.config (gitignored).
-# Uncomment a line below to override the tracked default package(s).
-# See target_package.override.example.config for examples.
+if [ ! -e "./target_package.config.override.yaml" ]; then
+  cat <<'EOF' >"./target_package.config.override.yaml"
+# Local override for target_package.config.yaml (gitignored).
+# Uncomment lines below to override the tracked default profile or package(s).
+# See target_package.config.override.example.yaml for examples.
 #
+# agent_profile: meta_development_super_projects_agent
 # target_package: super_projects_meta_development
 EOF
 fi

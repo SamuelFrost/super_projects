@@ -73,7 +73,7 @@ t3_code_desktop: false
 harness2: false
 
 # Agent workspace initialization
-# Configure targets in .devcontainer/agent_profiles/target_agents_md.config
-# and .devcontainer/config/agents/target_package.config (or their .override.config files).
+# Configure targets in .devcontainer/config/agents/target_package.config.yaml
+# (or target_package.config.override.yaml).
 copy_agent_profile_to_workspace: true
 use_agents_package: true

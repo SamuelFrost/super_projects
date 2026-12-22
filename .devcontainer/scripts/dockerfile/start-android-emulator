@@ -91,6 +91,7 @@ done
 export ANDROID_HOME="${ANDROID_HOME:-/home/developer/Android/Sdk}"
 export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
 export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-/home/developer/.android/avd}"
+export AVDMANAGER_OPTS="${AVDMANAGER_OPTS:--Dcom.android.sdkmanager.toolsdir=${ANDROID_HOME}/cmdline-tools/latest}"
 export PATH="/opt/android-cmdline-tools/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${ANDROID_HOME}/emulator:${PATH}"
 
 host_arch=$(uname -m)
@@ -149,7 +150,8 @@ fi
 
 set -- -avd "$avd_name" -gpu swiftshader_indirect -no-audio -no-boot-anim "$@"
 if [ "$allow_no_accel" = true ] && [ ! -c /dev/kvm ]; then
-  set -- -no-accel "$@"
+  export ANDROID_I_WANT_MY_TCG=yes
+  set -- -accel off "$@"
 fi
 
 display_ready=false

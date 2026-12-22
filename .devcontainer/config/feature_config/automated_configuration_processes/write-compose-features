@@ -411,6 +411,7 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
     printf '%s\n' '      ANDROID_HOME: "/home/developer/Android/Sdk"'
     printf '%s\n' '      ANDROID_SDK_ROOT: "/home/developer/Android/Sdk"'
     printf '%s\n' '      ANDROID_AVD_HOME: "/home/developer/.android/avd"'
+    printf '%s\n' '      AVDMANAGER_OPTS: "-Dcom.android.sdkmanager.toolsdir=/home/developer/Android/Sdk/cmdline-tools/latest"'
   fi
   if [ "$(get_feature artemis)" = true ]; then
     printf '%s\n' '      ARTEMIS_APP_DIR: "/home/developer/.artemis"'

@@ -336,6 +336,15 @@ By default, `lllm` downloads `GEMMA_MODEL` lazily on first use (set `OLLAMA_PULL
 
 </details>
 
+### Android emulator and Artemis (opt-in)
+
+iOS Simulator requires macOS and Xcode, so it cannot run inside this Linux devcontainer. Two opt-in Android features are available in `.devcontainer/config/feature_config/feature_config.override.yaml` (both `false` by default):
+
+- `android_emulator: true` installs `adb`, Java, Android SDK Command-line Tools, and `start-android-emulator`. The emulator binary and system image download lazily on first run into the `android-sdk-state` volume after you accept Google's Android SDK licenses interactively. On a local `x86_64` Linux Docker host with `/dev/kvm`, `initializeCommand` automatically passes `/dev/kvm` into the container.
+- `artemis: true` installs [Google Artemis](https://github.com/google/artemis) (`artemis` CLI, MCP server, and web console on port `8080`) plus `adb`. Supply an LLM provider API key (for example `GEMINI_API_KEY` or `OPENAI_API_KEY`) in `~/.artemis/.env` or container environment variables.
+
+On Docker Desktop (macOS, Windows, WSL2) without `/dev/kvm`, or on `arm64` Linux hosts, run the Android emulator or connect a physical Android phone on the host and point `adb` and `artemis` at the host `adb` server using `ADB_SERVER_SOCKET`, `ADB_HOST`, and `ADB_PORT` (see the commented example in `.devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.example.yaml`).
+
 ### Persistent storage and cleanup
 
 <details>

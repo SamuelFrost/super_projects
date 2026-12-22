@@ -1,0 +1,101 @@
+#!/bin/sh
+# Writes android_kvm/compose.android-kvm.yaml so the devcontainer receives
+# /dev/kvm when android_emulator is enabled and the local Linux Docker host
+# exposes KVM hardware virtualization. On Docker Desktop (macOS, Windows,
+# WSL2), remote Docker hosts, or hosts without /dev/kvm, writes an empty layer
+# so `docker compose up` succeeds and users can connect via a host adb server.
+set -eu
+
+cd "$(dirname "$0")/../../../.."
+
+COMPOSE_DIR=.devcontainer/config/automated_configuration_processes/android_kvm
+COMPOSE_FILE="${COMPOSE_DIR}/compose.android-kvm.yaml"
+RESOLVED_FEATURES=.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
+
+if [ -L "$COMPOSE_DIR" ]; then
+  echo "android kvm: refusing to write through symlinked directory $COMPOSE_DIR" >&2
+  exit 1
+fi
+
+compose_tmp=""
+cleanup_tmp_file() {
+  [ -n "$compose_tmp" ] && rm -f "$compose_tmp"
+  return 0
+}
+trap cleanup_tmp_file EXIT HUP INT TERM
+
+write_empty_layer() {
+  if [ -n "${1:-}" ]; then
+    echo "android kvm: $1" >&2
+  fi
+  compose_tmp=$(mktemp "${COMPOSE_DIR}/.compose.android-kvm.XXXXXX")
+  printf '%s\n' \
+    '# Written by write-compose-android-kvm. Do not edit.' \
+    'services:' \
+    '  devcontainer: {}' >"$compose_tmp"
+  mv -f "$compose_tmp" "$COMPOSE_FILE"
+  compose_tmp=""
+  exit 0
+}
+
+# Parse resolved-features.env as data without dot-sourcing a workspace-writable file.
+FEATURE_ANDROID_EMULATOR=false
+if [ -r "$RESOLVED_FEATURES" ] && [ ! -L "$RESOLVED_FEATURES" ]; then
+  while IFS='=' read -r _feature_key _feature_value || [ -n "$_feature_key" ]; do
+    if [ "$_feature_key" = "FEATURE_ANDROID_EMULATOR" ]; then
+      case "$_feature_value" in
+        true | false) FEATURE_ANDROID_EMULATOR=$_feature_value ;;
+      esac
+    fi
+  done <"$RESOLVED_FEATURES"
+fi
+
+if [ "$FEATURE_ANDROID_EMULATOR" != true ]; then
+  write_empty_layer
+fi
+
+if [ "$(uname -s)" != "Linux" ]; then
+  write_empty_layer "host OS is not Linux; skipping /dev/kvm passthrough"
+fi
+
+# A remote Docker daemon or Docker Desktop VM does not share this shell's /dev/kvm.
+docker_endpoint=${DOCKER_HOST:-}
+if [ -z "$docker_endpoint" ]; then
+  docker_endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null) || docker_endpoint=
+fi
+case "$docker_endpoint" in
+  '' | ssh://* | tcp://* | http://* | https://*)
+    write_empty_layer "Docker endpoint is unavailable or remote; skipping /dev/kvm passthrough"
+    ;;
+esac
+
+docker_os=$(docker info --format '{{.OperatingSystem}}' 2>/dev/null) || docker_os=
+case "$docker_os" in
+  *"Docker Desktop"*)
+    write_empty_layer "Docker Desktop does not expose host /dev/kvm; use host adb server forwarding"
+    ;;
+esac
+
+if [ ! -c /dev/kvm ]; then
+  write_empty_layer "/dev/kvm not found; skipping passthrough (use host adb server forwarding or software emulation)"
+fi
+
+kvm_gid=$(stat -c '%g' /dev/kvm 2>/dev/null) || kvm_gid=
+case "$kvm_gid" in
+  '' | *[!0-9]*)
+    write_empty_layer "could not determine numeric GID for /dev/kvm; skipping passthrough"
+    ;;
+esac
+
+echo "android kvm: passing through /dev/kvm (gid ${kvm_gid})" >&2
+compose_tmp=$(mktemp "${COMPOSE_DIR}/.compose.android-kvm.XXXXXX")
+printf '%s\n' \
+  '# Written by write-compose-android-kvm. Do not edit.' \
+  'services:' \
+  '  devcontainer:' \
+  '    devices:' \
+  '      - "/dev/kvm:/dev/kvm"' \
+  '    group_add:' \
+  "      - \"${kvm_gid}\"" >"$compose_tmp"
+mv -f "$compose_tmp" "$COMPOSE_FILE"
+compose_tmp=""

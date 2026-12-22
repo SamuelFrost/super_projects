@@ -35,6 +35,8 @@ ARG INSTALL_CURSOR_CLI=false
 ARG INSTALL_CLAUDE_CLI=false
 ARG INSTALL_CHATGPT=false
 ARG INSTALL_CLAUDE_DESKTOP=false
+ARG INSTALL_ANDROID_EMULATOR=false
+ARG INSTALL_ARTEMIS=false
 
 # ------------------------------------------------------------------------------
 # Minimal target (< 100 MB total on Ubuntu 24.04).
@@ -66,6 +68,9 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.cursor \
        /home/developer/.config/cursor \
        /home/developer/.config/antigravity \
+       /home/developer/.android \
+       /home/developer/Android/Sdk \
+       /home/developer/.artemis \
   && touch /home/developer/.ssh/known_hosts \
   && chown -R developer:developer /home/developer
 
@@ -399,6 +404,60 @@ FROM empty-dir AS ollama-bin-true
 COPY --from=ollama-raw /usr/bin/ollama /stage/usr/local/bin/ollama
 FROM ollama-bin-${INSTALL_LOCAL_LLM} AS ollama-bin
 
+# Android SDK Command-line Tools (only downloaded when INSTALL_ANDROID_EMULATOR=true).
+FROM empty-dir AS android-cmdline-tools-false
+FROM installer-base AS android-cmdline-tools-true
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG ANDROID_CMDLINE_TOOLS_VERSION=17093898
+ARG ANDROID_CMDLINE_TOOLS_SHA1=004febf4fc1c08a429c3a8bb9811ce5b48c69652
+RUN apt-get update -qq \
+  && apt-get install -y --no-install-recommends unzip \
+  && rm -rf /var/lib/apt/lists/* \
+  && curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_TOOLS_VERSION}_latest.zip" \
+      -o /tmp/android-cmdline-tools.zip \
+  && echo "${ANDROID_CMDLINE_TOOLS_SHA1}  /tmp/android-cmdline-tools.zip" | sha1sum -c - \
+  && mkdir -p /tmp/android-extract /stage/opt/android-cmdline-tools/cmdline-tools \
+  && unzip -q /tmp/android-cmdline-tools.zip -d /tmp/android-extract \
+  && mv /tmp/android-extract/cmdline-tools /stage/opt/android-cmdline-tools/cmdline-tools/latest \
+  && rm -rf /tmp/android-cmdline-tools.zip /tmp/android-extract
+FROM android-cmdline-tools-${INSTALL_ANDROID_EMULATOR} AS android-cmdline-tools
+
+# Google Artemis source, Angular Showcase UI, and Python venv (only built when INSTALL_ARTEMIS=true).
+FROM empty-dir AS artemis-source-false
+FROM installer-base AS artemis-source-true
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG ARTEMIS_COMMIT=351ca8422f7b5b54e80a9c1ce03a222e02415b6b
+RUN mkdir -p /stage/src \
+  && curl -fsSL "https://github.com/google/artemis/archive/${ARTEMIS_COMMIT}.tar.gz" \
+      | tar --extract --gzip --strip-components=1 --directory /stage/src
+FROM artemis-source-${INSTALL_ARTEMIS} AS artemis-source
+
+FROM empty-dir AS artemis-frontend-builder-false
+FROM node:22-bookworm-slim AS artemis-frontend-builder-true
+WORKDIR /build/apps/showcase_ui
+COPY --from=artemis-source /stage/src/apps/showcase_ui/package.json /stage/src/apps/showcase_ui/package-lock.json ./
+RUN npm ci
+COPY --from=artemis-source /stage/src/apps/showcase_ui/angular.json /stage/src/apps/showcase_ui/tsconfig*.json ./
+COPY --from=artemis-source /stage/src/apps/showcase_ui/public/ ./public/
+COPY --from=artemis-source /stage/src/apps/showcase_ui/src/ ./src/
+RUN npm run build
+FROM artemis-frontend-builder-${INSTALL_ARTEMIS} AS artemis-frontend-builder
+
+FROM empty-dir AS artemis-venv-false
+FROM builder-toolchain AS artemis-venv-true
+WORKDIR /build
+COPY --from=artemis-source /stage/src/ ./
+COPY --from=artemis-frontend-builder /build/apps/showcase_ui/dist/ ./apps/showcase_ui/dist/
+RUN python3 -m venv /opt/artemis \
+  && /opt/artemis/bin/pip install --no-cache-dir --upgrade pip \
+  && /opt/artemis/bin/pip wheel --no-cache-dir --no-deps --wheel-dir /wheels ./packages/artemis-client \
+  && /opt/artemis/bin/pip wheel --no-cache-dir --no-deps --wheel-dir /wheels . \
+  && /opt/artemis/bin/pip install --no-cache-dir /wheels/artemis_client-*.whl /wheels/artemis-*.whl \
+  && rm -rf /wheels /build \
+  && mkdir -p /stage/opt \
+  && mv /opt/artemis /stage/opt/artemis
+FROM artemis-venv-${INSTALL_ARTEMIS} AS artemis-venv
+
 # ------------------------------------------------------------------------------
 # Modular Ubuntu 24.04 runtime image.
 # Every feature is its own independent conditional layer; shared BuildKit
@@ -673,6 +732,52 @@ RUN if [ "$INSTALL_DEVCONTAINERS_CLI" = "true" ]; then \
       && npm cache clean --force; \
     fi
 
+# Android Emulator runtime dependencies (SDK platform-tools, emulator binary, and system images install lazily into android-sdk-state).
+ARG INSTALL_ANDROID_EMULATOR=false
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
+    if [ "$INSTALL_ANDROID_EMULATOR" = "true" ]; then \
+      { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
+      && apt-get install -y --no-install-recommends \
+        adb \
+        openjdk-21-jre-headless \
+        unzip \
+        libdbus-1-3 \
+        libegl1 \
+        libexpat1 \
+        libfontconfig1 \
+        libfreetype6 \
+        libgl1 \
+        libnspr4 \
+        libnss3 \
+        libpulse0 \
+        libxcb-cursor0 \
+        libxcb-icccm4 \
+        libxcb-image0 \
+        libxcb-keysyms1 \
+        libxcb-render-util0 \
+        libxcb-shape0 \
+        libxcb-xinerama0 \
+        libxcomposite1 \
+        libxcursor1 \
+        libxdamage1 \
+        libxfixes3 \
+        libxi6 \
+        libxkbcommon0 \
+        libxrandr2 \
+        libxtst6; \
+    fi
+
+# Google Artemis runtime dependencies (adb plus shared libraries required by opencv-python).
+ARG INSTALL_ARTEMIS=false
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
+    if [ "$INSTALL_ARTEMIS" = "true" ]; then \
+      { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
+      && apt-get install -y --no-install-recommends \
+        adb \
+        libglib2.0-0 \
+        libgl1; \
+    fi
+
 # ------------------------------------------------------------------------------
 # Final user-assembly stage.
 # Host UID/GID changes rebuild only this fast final section while all package
@@ -707,6 +812,9 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.cursor \
        /home/developer/.config/cursor \
        /home/developer/.config/antigravity \
+       /home/developer/.android \
+       /home/developer/Android/Sdk \
+       /home/developer/.artemis \
        /home/developer/.config/Cursor \
        /home/developer/.config/Cursor/User \
        /home/developer/.cursor-server \
@@ -730,6 +838,8 @@ COPY --from=claude-cli --chown=developer:developer /stage/ /home/developer/.loca
 COPY --from=antigravity-cli --chown=developer:developer /stage/ /home/developer/.local/
 COPY --link --from=google-adk /stage/ /
 COPY --link --from=ollama-bin /stage/ /
+COPY --link --from=android-cmdline-tools /stage/ /
+COPY --link --from=artemis-venv /stage/ /
 
 ARG INSTALL_NODEJS=false
 ARG INSTALL_MISE=false
@@ -741,8 +851,10 @@ ARG INSTALL_ANTIGRAVITY_CLI=false
 ARG INSTALL_CODEX_CLI=false
 ARG INSTALL_CURSOR_CLI=false
 ARG INSTALL_CLAUDE_CLI=false
+ARG INSTALL_ANDROID_EMULATOR=false
+ARG INSTALL_ARTEMIS=false
 
-ENV PATH="/home/developer/.npm-global/bin:/home/developer/.local/bin:${PATH}" \
+ENV PATH="/home/developer/.npm-global/bin:/home/developer/.local/bin:/opt/android-cmdline-tools/cmdline-tools/latest/bin:/home/developer/Android/Sdk/platform-tools:/home/developer/Android/Sdk/emulator:${PATH}" \
     CLAUDE_CONFIG_DIR=/home/developer/.claude \
     DONT_PROMPT_WSL_INSTALL=1 \
     MISE_TRUSTED_CONFIG_PATHS=/workspaces/.mise.toml \
@@ -777,12 +889,16 @@ COPY --chmod=0755 \
   .devcontainer/scripts/dockerfile/start-vnc \
   .devcontainer/scripts/dockerfile/report-desktop-launcher-errors \
   .devcontainer/scripts/dockerfile/start-desktop-browser \
+  .devcontainer/scripts/dockerfile/start-android-emulator \
+  .devcontainer/scripts/dockerfile/artemis \
   /usr/local/bin/
 
 RUN if [ "$INSTALL_CHROME" != "true" ]; then rm -f /usr/local/bin/chrome /usr/local/bin/start-desktop-browser; fi \
   && if [ "$INSTALL_LOCAL_LLM" != "true" ]; then rm -f /usr/local/bin/lllm; fi \
   && if [ "$INSTALL_CURSOR_CLI" != "true" ]; then rm -f /usr/local/bin/print-cursor-worker-hint; fi \
-  && if [ "$INSTALL_DESKTOP_GUI" != "true" ]; then rm -f /usr/local/bin/start-vnc /usr/local/bin/report-desktop-launcher-errors; fi
+  && if [ "$INSTALL_DESKTOP_GUI" != "true" ]; then rm -f /usr/local/bin/start-vnc /usr/local/bin/report-desktop-launcher-errors; fi \
+  && if [ "$INSTALL_ANDROID_EMULATOR" != "true" ]; then rm -f /usr/local/bin/start-android-emulator; fi \
+  && if [ "$INSTALL_ARTEMIS" != "true" ]; then rm -f /usr/local/bin/artemis; fi
 
 # Privacy defaults outside persisted profiles (tiny config files).
 COPY .devcontainer/privacy/codex/config.toml /etc/codex/config.toml
@@ -838,6 +954,14 @@ RUN if [ "$INSTALL_CHROME" = "true" ] && [ -f /usr/share/applications/google-chr
        if [ "$INSTALL_LOCAL_LLM" != "true" ]; then \
          rm -f /usr/local/share/applications/super-projects-lllm*.desktop \
                /home/developer/Desktop/super-projects-lllm*.desktop; \
+       fi; \
+       if [ "$INSTALL_ANDROID_EMULATOR" != "true" ]; then \
+         rm -f /usr/local/share/applications/super-projects-android-emulator.desktop \
+               /home/developer/Desktop/super-projects-android-emulator.desktop; \
+       fi; \
+       if [ "$INSTALL_ARTEMIS" != "true" ]; then \
+         rm -f /usr/local/share/applications/super-projects-artemis.desktop \
+               /home/developer/Desktop/super-projects-artemis.desktop; \
        fi; \
        for desktop_entry in /usr/share/applications/cursor.desktop /usr/share/applications/chatgpt.desktop /usr/share/applications/com.anthropic.Claude.desktop /usr/share/applications/antigravity-ide.desktop; do \
          [ -f "$desktop_entry" ] || continue; \

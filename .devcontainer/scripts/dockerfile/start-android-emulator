@@ -1,0 +1,251 @@
+#!/bin/sh
+# Lazily install the Android Emulator and system image into the persisted
+# android-sdk-state volume, create an AVD if missing, and boot it.
+set -eu
+
+usage() {
+  cat <<'USAGE'
+Usage: start-android-emulator [OPTIONS] [-- EMULATOR_ARGS...]
+
+Options:
+  --avd NAME           AVD name (default: ANDROID_AVD_NAME or super_projects_phone)
+  --api-level LEVEL    Android API level (default: ANDROID_API_LEVEL or 35)
+  --variant VARIANT    System image variant (default: ANDROID_SYSTEM_IMAGE_VARIANT or google_apis)
+  --device PROFILE     Device profile (default: ANDROID_DEVICE_PROFILE or pixel_6)
+  --headless           Force -no-window even when DISPLAY is available
+  --no-accel           Allow slow, unsupported software emulation (TCG) when /dev/kvm is absent
+  -h, --help           Show this help
+
+On Docker Desktop (macOS, Windows, WSL2) without /dev/kvm, run the emulator or
+connect a physical Android phone on the host and point adb/artemis at the host
+adb server via ADB_SERVER_SOCKET=tcp:host.docker.internal:5037 (and ADB_HOST /
+ADB_PORT for artemis).
+USAGE
+}
+
+avd_name=${ANDROID_AVD_NAME:-super_projects_phone}
+api_level=${ANDROID_API_LEVEL:-35}
+variant=${ANDROID_SYSTEM_IMAGE_VARIANT:-google_apis}
+device_profile=${ANDROID_DEVICE_PROFILE:-pixel_6}
+api_level_explicit=false
+variant_explicit=false
+device_profile_explicit=false
+[ -n "${ANDROID_API_LEVEL:-}" ] && api_level_explicit=true
+[ -n "${ANDROID_SYSTEM_IMAGE_VARIANT:-}" ] && variant_explicit=true
+[ -n "${ANDROID_DEVICE_PROFILE:-}" ] && device_profile_explicit=true
+headless=false
+allow_no_accel=false
+
+read_avd_config_value() {
+  awk -F= -v key="$2" '$1 == key { sub(/^[^=]*=/, ""); sub(/\r$/, ""); print; exit }' "$1"
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --avd)
+      [ "$#" -ge 2 ] || {
+        printf 'Expected a value after --avd.\n' >&2
+        exit 2
+      }
+      avd_name=$2
+      shift 2
+      ;;
+    --api-level)
+      [ "$#" -ge 2 ] || {
+        printf 'Expected a value after --api-level.\n' >&2
+        exit 2
+      }
+      api_level=$2
+      api_level_explicit=true
+      shift 2
+      ;;
+    --variant)
+      [ "$#" -ge 2 ] || {
+        printf 'Expected a value after --variant.\n' >&2
+        exit 2
+      }
+      variant=$2
+      variant_explicit=true
+      shift 2
+      ;;
+    --device)
+      [ "$#" -ge 2 ] || {
+        printf 'Expected a value after --device.\n' >&2
+        exit 2
+      }
+      device_profile=$2
+      device_profile_explicit=true
+      shift 2
+      ;;
+    --headless)
+      headless=true
+      shift
+      ;;
+    --no-accel)
+      allow_no_accel=true
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *)
+      printf 'Unknown option: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+export ANDROID_HOME="${ANDROID_HOME:-/home/developer/Android/Sdk}"
+export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-/home/developer/.android/avd}"
+export AVDMANAGER_OPTS="${AVDMANAGER_OPTS:--Dcom.android.sdkmanager.toolsdir=${ANDROID_HOME}/cmdline-tools/latest}"
+export PATH="/opt/android-cmdline-tools/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${ANDROID_HOME}/emulator:${PATH}"
+
+host_arch=$(uname -m)
+case "$host_arch" in
+  x86_64 | amd64)
+    abi=x86_64
+    ;;
+  aarch64 | arm64)
+    printf '%s\n' \
+      "Google does not publish an official Linux arm64 Android Emulator binary." \
+      "Run the emulator or connect a phone on the host and connect from this container via:" \
+      "  export ADB_SERVER_SOCKET=tcp:host.docker.internal:5037" \
+      "  export ADB_HOST=host.docker.internal ADB_PORT=5037" >&2
+    exit 1
+    ;;
+  *)
+    printf 'Unsupported architecture for Android Emulator: %s\n' "$host_arch" >&2
+    exit 1
+    ;;
+esac
+
+if [ ! -c /dev/kvm ] && [ "$allow_no_accel" != true ]; then
+  printf '%s\n' \
+    "/dev/kvm is not available in this container." \
+    "Hardware acceleration is required for usable Android Emulator performance." \
+    "On Docker Desktop (macOS, Windows, WSL2), run the emulator or connect a phone on the host instead:" \
+    "  export ADB_SERVER_SOCKET=tcp:host.docker.internal:5037" \
+    "  export ADB_HOST=host.docker.internal ADB_PORT=5037" \
+    "On a native Linux Docker host with KVM, verify /dev/kvm exists and recreate the container." \
+    "Pass --no-accel to override and run slow, unsupported software emulation (TCG; may crash in QEMU)." >&2
+  exit 1
+fi
+
+system_image="system-images;android-${api_level};${variant};${abi}"
+system_image_dir="${ANDROID_HOME}/system-images/android-${api_level}/${variant}/${abi}"
+
+mkdir -p "$ANDROID_HOME" "$ANDROID_AVD_HOME"
+
+avd_dir="${ANDROID_AVD_HOME}/${avd_name}.avd"
+avd_config="${avd_dir}/config.ini"
+if [ -r "$avd_config" ]; then
+  existing_sysdir=$(read_avd_config_value "$avd_config" image.sysdir.1)
+  existing_sysdir=${existing_sysdir%/}
+  existing_target=$(read_avd_config_value "$avd_config" target)
+  existing_variant=$(read_avd_config_value "$avd_config" tag.id)
+  existing_abi=$(read_avd_config_value "$avd_config" abi.type)
+  existing_device=$(read_avd_config_value "$avd_config" hw.device.name)
+
+  existing_api=""
+  case "$existing_target" in
+    android-*) existing_api=${existing_target#android-} ;;
+  esac
+  if [ -z "$existing_api" ] && [ -n "$existing_sysdir" ]; then
+    sysdir_rest=${existing_sysdir#system-images/android-}
+    if [ "$sysdir_rest" != "$existing_sysdir" ]; then
+      existing_api=${sysdir_rest%%/*}
+    fi
+  fi
+  if [ -z "$existing_variant" ] && [ -n "$existing_sysdir" ]; then
+    sysdir_rest=${existing_sysdir#system-images/android-*/}
+    if [ "$sysdir_rest" != "$existing_sysdir" ]; then
+      existing_variant=${sysdir_rest%%/*}
+    fi
+  fi
+
+  mismatch=""
+  if [ "$api_level_explicit" = true ] && [ "$api_level" != "$existing_api" ]; then
+    mismatch="${mismatch}  - API level: requested '${api_level}', existing '${existing_api:-unknown}'\n"
+  fi
+  if [ "$variant_explicit" = true ] && [ "$variant" != "$existing_variant" ]; then
+    mismatch="${mismatch}  - variant: requested '${variant}', existing '${existing_variant:-unknown}'\n"
+  fi
+  if [ "$device_profile_explicit" = true ] && [ "$device_profile" != "$existing_device" ]; then
+    mismatch="${mismatch}  - device: requested '${device_profile}', existing '${existing_device:-unknown}'\n"
+  fi
+  if [ -n "$mismatch" ]; then
+    printf 'Existing AVD "%s" does not match requested options:\n%b' "$avd_name" "$mismatch" >&2
+    printf 'Existing AVD data was left unchanged. Pass a distinct --avd NAME to create or boot a different configuration.\n' >&2
+    exit 1
+  fi
+
+  if [ -n "$existing_sysdir" ]; then
+    system_image_dir="${ANDROID_HOME}/${existing_sysdir}"
+    if [ -n "$existing_api" ] && [ -n "$existing_variant" ] && [ -n "$existing_abi" ]; then
+      system_image="system-images;android-${existing_api};${existing_variant};${existing_abi}"
+    fi
+  fi
+fi
+
+if [ ! -x "${ANDROID_HOME}/emulator/emulator" ] || [ ! -x "${ANDROID_HOME}/platform-tools/adb" ] || [ ! -d "$system_image_dir" ]; then
+  if [ ! -t 0 ]; then
+    printf 'Android SDK packages missing (%s). Run start-android-emulator in an interactive terminal to review and accept Google SDK licenses.\n' "$system_image" >&2
+    exit 1
+  fi
+  printf 'Installing Android SDK platform-tools, emulator, and %s into %s...\n' "$system_image" "$ANDROID_HOME"
+  sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "emulator" "$system_image"
+fi
+
+if [ ! -d "$avd_dir" ]; then
+  printf 'Creating AVD %s (%s, %s)...\n' "$avd_name" "$device_profile" "$system_image"
+  printf 'no\n' | avdmanager create avd \
+    --name "$avd_name" \
+    --package "$system_image" \
+    --device "$device_profile" \
+    --force
+fi
+
+set -- -avd "$avd_name" -gpu swiftshader_indirect -no-audio -no-boot-anim "$@"
+if [ "$allow_no_accel" = true ] && [ ! -c /dev/kvm ]; then
+  printf '%s\n' \
+    "Warning: running Android Emulator without /dev/kvm using software CPU emulation (TCG)." \
+    "Google marks -accel off (ANDROID_I_WANT_MY_TCG=yes) as unsupported in Android Emulator 37+;" \
+    "expect slow performance. Prefer running the emulator on the host with:" \
+    "  export ADB_SERVER_SOCKET=tcp:host.docker.internal:5037" >&2
+  export ANDROID_I_WANT_MY_TCG=yes
+  # Disable HasSharedSlotsHostMemoryAllocator under TCG: its global static
+  # MemBlock map tears down during __cxa_atexit after QEMU releases
+  # system_memory, causing a SIGSEGV in memory_region_del_subregion via
+  # tcg_user_ram_slot_unmap. Disable Quick Boot snapshots under TCG too,
+  # since tcg-user-backed RAM blocks fail to reload with a length mismatch.
+  set -- -accel off -no-snapshot -feature -HasSharedSlotsHostMemoryAllocator "$@"
+fi
+
+display_ready=false
+if [ "$headless" != true ] && [ -n "${DISPLAY:-}" ]; then
+  if command -v xdpyinfo >/dev/null 2>&1; then
+    if xdpyinfo >/dev/null 2>&1; then
+      display_ready=true
+    fi
+  else
+    display_num=${DISPLAY#:}
+    display_num=${display_num%%.*}
+    case "$display_num" in
+      '' | *[!0-9]*) ;;
+      *) [ -S "/tmp/.X11-unix/X${display_num}" ] && display_ready=true ;;
+    esac
+  fi
+fi
+
+if [ "$display_ready" != true ]; then
+  set -- -no-window "$@"
+fi
+
+exec "${ANDROID_HOME}/emulator/emulator" "$@"

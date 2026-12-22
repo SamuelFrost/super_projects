@@ -65,3 +65,7 @@ cursor_cli: false
 claude_cli: false
 chatgpt_desktop: false
 claude_desktop: false
+
+# Mobile emulation and testing (opt-in; Android only — iOS Simulator requires macOS + Xcode)
+android_emulator: false
+artemis: false

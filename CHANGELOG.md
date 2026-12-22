@@ -12,15 +12,16 @@ Follows [Semantic Versioning](https://semver.org/) and [Keep a Changelog](https:
 
 ### Upgrade Guide (from `0.2.0`)
 
-1. **Back up any custom `/workspaces/agents.md` or local MCP configs** before updating if you edited `.cursor/mcp.json`, `.codex/config.toml`, `.gemini/settings.json`, `.vscode/mcp.json`, or `.agents/plugins/` directly. Existing `/workspaces/agents.md` files are never overwritten by startup.
-2. **Move any personal profiles, skills, subagents, plugins, or MCP servers** into the matching category under `.devcontainer/config/agents/packages/<category>/<package_name>/` (`agent_profiles/`, `mcps/`, `skills/`, `agents/`, `custom_packages/` — gitignored by default; add `!` exceptions in `.gitignore` to commit shared packages) and select it in `.devcontainer/config/agents/target_package.config.override.yaml`.
-3. **Re-enable `figma_mcp`** if you used Figma MCP: set `target_package:` in `.devcontainer/config/agents/target_package.config.override.yaml` to include both `super_projects_default` and `figma_mcp`.
-4. **Update `compose.miscellaneous.override.yaml` if it uses `ports: !override`:** add `"127.0.0.1:3773:3773"` (or `"0.0.0.0:3773:3773"` for LAN access) if you want host browser access to T3 Code. You can also configure `publish_port`, `start_command`, `remote_connect_hint`, and `extra_ca_certs` in `.devcontainer/config/t3-code/t3-code.config.override.yaml`.
-5. **Recreate the container:**
+1. **Back up and clear edits to removed tracked configs before switching branches:** Local changes to previously tracked `.cursor/mcp.json`, `.codex/config.toml`, `.gemini/settings.json`, `.vscode/mcp.json`, or `.agents/plugins/*` will block `git checkout` / `git pull` until backed up or discarded. Untracked local files such as `.cursor/plans/` and an existing `/workspaces/agents.md` are preserved.
+2. **Update stale `.agents/attributes/` paths in existing `/workspaces/agents.md`:** Startup never overwrites an existing `agents.md`, so any references to `.agents/attributes/...` (for example `emulate_user_input_on_the_virtual_desktop.md`) break after upgrading until updated to `.devcontainer/config/agents/packages/agent_profiles/attributes/...`.
+3. **Move personal assets and select your target profile/package:** Place any personal profiles, skills, subagents, plugins, or MCP servers under `.devcontainer/config/agents/packages/<category>/<package_name>/` (`agent_profiles/`, `mcps/`, `skills/`, `agents/`, `custom_packages/` — gitignored by default; add `!` exceptions in `.gitignore` to commit shared packages) and select them in `.devcontainer/config/agents/target_package.config.override.yaml` (for example, `agent_profile: meta_development_super_projects_agent` and `custom_packages: [super_projects_meta_development]` on a meta-development wrapper). If you used Figma MCP, add `mcps: [figma_mcp]` there as well.
+4. **Add T3 Code ports inside `compose.miscellaneous.override.yaml` if it uses `ports: !override`:** Because `compose.miscellaneous.override.yaml` loads *after* `compose.t3-code.yaml`, a `ports: !override` block discards `publish_port` from `t3-code.config(.override).yaml`. Add `"127.0.0.1:3773:3773"` (or `"127.0.0.1:3774:3773"` for a side-by-side wrapper, or `"0.0.0.0:3773:3773"` for LAN access) under `ports: !override` as well as in `.devcontainer/config/t3-code/t3-code.config.override.yaml`.
+5. **Check `remote_connect_email` when enabling `auto_request_remote_connect: true`:** `remote_connect_email: "git"` reads repo-local `.git/config` before global git config. If the repository uses a GitHub noreply address (`*@users.noreply.github.com`), set an explicit `remote_connect_email` in `.devcontainer/config/t3-code/t3-code.config.override.yaml`.
+6. **Rebuild the container (do not just reopen/reload):** Switching to `0.3.0` removes the old tracked `.agents/`, `.codex/`, `.gemini/`, and `.vscode/mcp.json` files from the working tree immediately; they remain absent until the host runs `initializeCommand.sh` and rebuilds the container (creating `devcontainer-init`, installing `t3` and `cloudflared`, mounting `.devcontainer/persist/t3/` and `t3-data`, and running `devcontainer-init` plus `postStartCommand`):
    ```sh
    devcontainer up --remove-existing-container --workspace-folder .
    ```
-   (Or run **Rebuild Container** in your IDE.)
+   (Or run **Rebuild Container** in your IDE.) Note: if you are migrating a running wrapper from inside the container, run the rebuild from the host or IDE so the host `initializeCommand.sh` writes host bind paths properly.
 
 ### Added
 

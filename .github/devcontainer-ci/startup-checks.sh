@@ -157,9 +157,16 @@ case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
     # shellcheck disable=SC2016
     devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
-test -f /workspaces/.agents/skills/poteto-mode/SKILL.md
-test -f /workspaces/.claude/skills/poteto-mode/SKILL.md
-test -f /workspaces/.claude/agents/poteto-agent.md
+test -f /workspaces/.agents/skills/pstack-poteto-mode/SKILL.md
+test -f /workspaces/.claude/skills/pstack-poteto-mode/SKILL.md
+grep -Fq "name: pstack-poteto-mode" /workspaces/.agents/skills/pstack-poteto-mode/SKILL.md
+test -f /workspaces/.claude/agents/pstack-poteto-agent.md
+grep -Fq "name: pstack-poteto-agent" /workspaces/.claude/agents/pstack-poteto-agent.md
+test -L /workspaces/.claude/packages
+test -f /workspaces/.agents/packages/pstack/README.md
+test -f /workspaces/.agents/skills/pstack-poteto-help/../../packages/pstack/docs/guide/01-setup.md
+test -f /workspaces/.agents/skills/pstack-poteto-help/../pstack-poteto-mode/SKILL.md
+test -f /workspaces/.claude/skills/pstack-poteto-help/../../packages/pstack/docs/guide/01-setup.md
 '
     ;;
 esac

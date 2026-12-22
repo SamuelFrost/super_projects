@@ -1240,9 +1240,9 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 | `super_projects_default` | Active (`target_package.config`) | 5 packages below | Composite default package inheriting `setup_agent_profile`, `pstack`, `modern_web_guidance`, `chrome_extensions_guidance`, and `chrome_devtools_web_mcp`. |
 | `super_projects_meta_development` | Opt-in | `super_projects_default` | Inherits `super_projects_default` and overrides `agent_profile: meta_development_super_projects_agent`. |
 | `setup_agent_profile` | Via default | — | On-demand skill for interactively crafting `/workspaces/agents.md` from `.devcontainer/agent_profiles/attributes/`. |
-| `pstack` | Via default | — | Pinned `cursor/plugins` SHA: 60 on-demand engineering skills + 2 subagents (`poteto-agent`, `comment-sicko`). |
+| `pstack` | Via default | — | Pinned `cursor/plugins` SHA: 60 on-demand engineering skills (`pstack-*`) + 2 subagents (`pstack-poteto-agent`, `pstack-comment-sicko`). |
 | `modern_web_guidance` | Via default | `nodejs` | Pinned SHA + npm `1.0.5`: on-demand `modern-web-guidance` skill + pinned global CLI. |
-| `chrome_extensions_guidance` | Via default | — | Pinned SHA: on-demand Manifest V3 `chrome-extensions` skill. |
+| `chrome_extensions_guidance` | Via default | — | Pinned SHA: on-demand Manifest V3 `chrome-extensions-guidance-chrome-extensions` skill. |
 | `chrome_devtools_web_mcp` | Via default | `chrome`, `mise` | Safe browsing Chrome DevTools MCP server (`autoload_mcp: true`). |
 | `chrome_devtools_dev_mcp` | Opt-in | `chrome`, `mise` | Experimental insecure dev Chrome DevTools MCP server (`autoload_mcp: false`). |
 | `chrome_devtools_pwa_mcp` | Opt-in | `chrome`, `mise` | Separate pipe-launched Chrome DevTools MCP server for PWAs (`autoload_mcp: false`). |

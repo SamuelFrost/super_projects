@@ -153,10 +153,15 @@ if [ "$allow_no_accel" = true ] && [ ! -c /dev/kvm ]; then
   printf '%s\n' \
     "Warning: running Android Emulator without /dev/kvm using software CPU emulation (TCG)." \
     "Google marks -accel off (ANDROID_I_WANT_MY_TCG=yes) as unsupported in Android Emulator 37+;" \
-    "expect slow performance and potential QEMU crashes (especially under SwiftShader)." \
-    "Prefer running the emulator on the host with ADB_SERVER_SOCKET=tcp:host.docker.internal:5037." >&2
+    "expect slow performance. Prefer running the emulator on the host with:" \
+    "  export ADB_SERVER_SOCKET=tcp:host.docker.internal:5037" >&2
   export ANDROID_I_WANT_MY_TCG=yes
-  set -- -accel off -no-snapshot "$@"
+  # Disable HasSharedSlotsHostMemoryAllocator under TCG: its global static
+  # MemBlock map tears down during __cxa_atexit after QEMU releases
+  # system_memory, causing a SIGSEGV in memory_region_del_subregion via
+  # tcg_user_ram_slot_unmap. Disable Quick Boot snapshots under TCG too,
+  # since tcg-user-backed RAM blocks fail to reload with a length mismatch.
+  set -- -accel off -no-snapshot -feature -HasSharedSlotsHostMemoryAllocator "$@"
 fi
 
 display_ready=false
@@ -178,10 +183,5 @@ fi
 if [ "$display_ready" != true ]; then
   set -- -no-window "$@"
 fi
-
-# Omit anonymous memory mappings from core dumps (e.g. multi-GB guest RAM)
-# so an emulator crash cannot exhaust host disk space under WSL2's piped
-# kernel.core_pattern handler (see issue #94).
-printf '0x0\n' >/proc/self/coredump_filter 2>/dev/null || true
 
 exec "${ANDROID_HOME}/emulator/emulator" "$@"

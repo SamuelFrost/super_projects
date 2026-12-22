@@ -1241,14 +1241,14 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 | `agent_profiles/` | `meta_development_super_projects_agent` | Opt-in | — | Meta-development `/workspaces/agents.md` template. |
 | `custom_packages/` | `super_projects_default` | Active (`target_package:`) | 5 packages below | Composite default package inheriting `build_customized_agent_profile_from_attributes`, `pstack`, `modern_web_guidance`, `chrome_extensions_guidance`, and `chrome_devtools_web_mcp`. |
 | `custom_packages/` | `super_projects_meta_development` | Opt-in | `super_projects_default`, `meta_development_super_projects_agent` | Inherits `super_projects_default` and `meta_development_super_projects_agent`. |
-| `custom_packages/` | `pstack` | Via default | `pstack_skills`, `pstack_agents` | Bundle inheriting both split `pstack` packages (shares one cached/staged archive and `.agents/packages/pstack/` dir). |
+| `custom_packages/` | `pstack` | Via default | `skills/pstack`, `agents/pstack` | Bundle inheriting both split `pstack` packages (shares one cached/staged archive and `.agents/packages/pstack/` dir). |
 | `skills/` | `build_customized_agent_profile_from_attributes` | Via default | — | On-demand skill (root `SKILL.md`) for interactively crafting `/workspaces/agents.md` from `packages/agent_profiles/attributes/`. |
-| `skills/` | `pstack_skills` | Via `pstack` | — | Pinned `cursor/plugins` SHA (`agents: none`, `namespace: pstack`): 60 on-demand engineering skills (`pstack-*`). |
+| `skills/` | `pstack` | Via `pstack` | — | Pinned `cursor/plugins` SHA (`agents: none`): 60 on-demand engineering skills (`pstack-*`). |
 | `skills/` | `modern_web_guidance` | Via default | `nodejs` | Pinned SHA + npm `1.0.5`: on-demand `modern-web-guidance` skill + pinned global CLI. |
 | `skills/` | `chrome_extensions_guidance` | Via default | — | Pinned SHA: on-demand Manifest V3 `chrome-extensions-guidance-chrome-extensions` skill. |
-| `agents/` | `pstack_agents` | Via `pstack` | — | Pinned `cursor/plugins` SHA (`skills: none`, `namespace: pstack`): 2 subagents (`pstack-poteto-agent`, `pstack-comment-sicko`). |
-| `mcps/` | `chrome_devtools_web_mcp` | Via default | `chrome`, `mise` | Safe browsing Chrome DevTools MCP server (`autoload_mcp: true`). |
-| `mcps/` | `chrome_devtools_dev_mcp` | Opt-in | `chrome`, `mise` | Experimental insecure dev Chrome DevTools MCP server (`autoload_mcp: false`). |
-| `mcps/` | `chrome_devtools_pwa_mcp` | Opt-in | `chrome`, `mise` | Separate pipe-launched Chrome DevTools MCP server for PWAs (`autoload_mcp: false`). |
+| `agents/` | `pstack` | Via `pstack` | — | Pinned `cursor/plugins` SHA (`skills: none`): 2 subagents (`pstack-poteto-agent`, `pstack-comment-sicko`). |
+| `mcps/` | `chrome_devtools_web_mcp` | Via default | `chrome`, `mise` | Safe browsing Chrome DevTools MCP server (`autoload: true`). |
+| `mcps/` | `chrome_devtools_dev_mcp` | Opt-in | `chrome`, `mise` | Experimental insecure dev Chrome DevTools MCP server (`autoload: false`). |
+| `mcps/` | `chrome_devtools_pwa_mcp` | Opt-in | `chrome`, `mise` | Separate pipe-launched Chrome DevTools MCP server for PWAs (`autoload: false`). |
 | `mcps/` | `chrome_devtools_mcp` | Opt-in | all 3 above | Bundle inheriting web, dev, and pwa Chrome DevTools MCP servers. |
-| `mcps/` | `figma_mcp` | Opt-in | — | Remote Streamable HTTP Figma MCP server (`autoload_mcp: true` when enabled). |
+| `mcps/` | `figma_mcp` | Opt-in | — | Remote Streamable HTTP Figma MCP server (`autoload: true` when enabled). |

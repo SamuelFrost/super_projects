@@ -54,6 +54,7 @@ fi
 ALL_FEATURES=""
 CATALOG_FEATURES=""
 BUILD_TIME_FEATURES=""
+VALID_AGENT_CATEGORIES="agent_profiles mcps skills agents custom_packages"
 AGENT_PACKAGES=""
 TARGET_AGENT_PACKAGES=""
 ACTIVE_AGENT_PACKAGES=""
@@ -76,7 +77,42 @@ get_feature() {
 }
 
 get_pkg_field() {
-  eval "printf '%s' \"\${pkg_${1}_${2}:-}\""
+  _gk=$(pkg_var_key "$2")
+  eval "printf '%s' \"\${pkg_${1}_${_gk}:-}\""
+}
+
+pkg_var_key() {
+  case "$1" in
+    */*) printf '%s__%s' "${1%%/*}" "${1#*/}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+is_valid_agent_category() {
+  is_in_list "$1" "$VALID_AGENT_CATEGORIES"
+}
+
+count_leading_spaces() {
+  _s=$1
+  _file=$2
+  _lno=$3
+  _n=0
+  while :; do
+    case "$_s" in
+      ' '*)
+        _n=$((_n + 1))
+        _s=${_s# }
+        ;;
+      '	'*)
+        printf 'feature_config: tab indentation not supported at %s:%s; use spaces\n' "$_file" "$_lno" >&2
+        exit 1
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
+  printf '%s' "$_n"
 }
 
 get_build_arg_name() {
@@ -209,6 +245,7 @@ validate_npm_package() {
 
 load_agent_package_manifest() {
   manifest_path=$1
+  category_name=$2
   pkg_dir=${manifest_path%/package.yaml}
   pkg_name=${pkg_dir##*/}
   if [ -L "$manifest_path" ] || [ -L "$pkg_dir" ]; then
@@ -221,9 +258,11 @@ load_agent_package_manifest() {
       exit 1
       ;;
   esac
-  if is_in_list "$pkg_name" "$AGENT_PACKAGES"; then
-    prev_manifest=$(get_pkg_field manifest "$pkg_name")
-    printf 'feature_config: duplicate agent package "%s" (%s and %s)\n' "$pkg_name" "$prev_manifest" "$manifest_path" >&2
+  pkg_id="${category_name}/${pkg_name}"
+  pkg_key=$(pkg_var_key "$pkg_id")
+  if is_in_list "$pkg_id" "$AGENT_PACKAGES"; then
+    prev_manifest=$(get_pkg_field manifest "$pkg_id")
+    printf 'feature_config: duplicate agent package "%s" (%s and %s)\n' "$pkg_id" "$prev_manifest" "$manifest_path" >&2
     exit 1
   fi
 
@@ -234,13 +273,120 @@ load_agent_package_manifest() {
   pkg_path=""
   pkg_npm=""
   current_list_key=""
+  in_inherits_block=false
+  ref_cat_indent=""
+  ref_current_cat=""
+  ref_seen_cats=""
+  ref_item_indent=""
+  ref_cat_has_item=false
+  ref_in_options=false
 
   cr=$(printf '\r')
+  lno=0
   while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+    lno=$((lno + 1))
     clean_line=${raw_line%"$cr"}
     clean_line=${clean_line%%#*}
     trimmed_line=$(trim_ws "$clean_line")
     [ -n "$trimmed_line" ] || continue
+
+    if [ "$in_inherits_block" = true ]; then
+      line_indent=$(count_leading_spaces "$clean_line" "$manifest_path" "$lno")
+      if [ "$line_indent" -gt 0 ]; then
+        if [ "$ref_in_options" = true ] && [ -n "$ref_item_indent" ] && [ "$line_indent" -gt "$ref_item_indent" ]; then
+          continue
+        fi
+        if [ -z "$ref_cat_indent" ]; then
+          ref_cat_indent=$line_indent
+        fi
+        if [ "$line_indent" -eq "$ref_cat_indent" ]; then
+          if [ -n "$ref_current_cat" ] && [ "$ref_cat_has_item" != true ]; then
+            printf 'feature_config: empty category "%s:" under inherits: at %s:%s\n' "$ref_current_cat" "$manifest_path" "$lno" >&2
+            exit 1
+          fi
+          case "$trimmed_line" in
+            '- '* | *:?* )
+              printf 'feature_config: expected category heading "<category>:" under inherits: at %s:%s: %s\n' "$manifest_path" "$lno" "$trimmed_line" >&2
+              exit 1
+              ;;
+            *:)
+              _cat=${trimmed_line%:}
+              _cat=$(trim_ws "$_cat")
+              if ! is_valid_agent_category "$_cat"; then
+                printf 'feature_config: unknown category "%s" under inherits: at %s:%s\n' "$_cat" "$manifest_path" "$lno" >&2
+                exit 1
+              fi
+              if is_in_list "$_cat" "$ref_seen_cats"; then
+                printf 'feature_config: duplicate category "%s" under inherits: at %s:%s\n' "$_cat" "$manifest_path" "$lno" >&2
+                exit 1
+              fi
+              ref_current_cat=$_cat
+              ref_seen_cats="${ref_seen_cats} ${_cat}"
+              ref_item_indent=""
+              ref_cat_has_item=false
+              ref_in_options=false
+              continue
+              ;;
+            *)
+              printf 'feature_config: expected category heading "<category>:" under inherits: at %s:%s: %s\n' "$manifest_path" "$lno" "$trimmed_line" >&2
+              exit 1
+              ;;
+          esac
+        elif [ "$line_indent" -gt "$ref_cat_indent" ]; then
+          if [ -z "$ref_current_cat" ]; then
+            printf 'feature_config: unexpected indentation under inherits: at %s:%s\n' "$manifest_path" "$lno" >&2
+            exit 1
+          fi
+          if [ -z "$ref_item_indent" ]; then
+            ref_item_indent=$line_indent
+          fi
+          if [ "$line_indent" -ne "$ref_item_indent" ]; then
+            printf 'feature_config: inconsistent package item indentation under inherits: at %s:%s\n' "$manifest_path" "$lno" >&2
+            exit 1
+          fi
+          case "$trimmed_line" in
+            '- '*)
+              _item=$(trim_ws "${trimmed_line#- }")
+              ref_in_options=false
+              case "$_item" in
+                *:)
+                  _item=$(trim_ws "${_item%:}")
+                  ref_in_options=true
+                  ;;
+                *:*)
+                  printf 'feature_config: put options on indented lines below "- <package>:" at %s:%s\n' "$manifest_path" "$lno" >&2
+                  exit 1
+                  ;;
+              esac
+              _item=$(strip_quotes "$_item")
+              case "$_item" in
+                '' | [!a-z]* | *[!a-z0-9_]*)
+                  printf 'feature_config: invalid package name "%s" under %s: at %s:%s\n' "$_item" "$ref_current_cat" "$manifest_path" "$lno" >&2
+                  exit 1
+                  ;;
+              esac
+              pkg_inherits="${pkg_inherits} ${ref_current_cat}/${_item}"
+              ref_cat_has_item=true
+              continue
+              ;;
+            *)
+              printf 'feature_config: expected "- <package_name>" under "%s:" at %s:%s\n' "$ref_current_cat" "$manifest_path" "$lno" >&2
+              exit 1
+              ;;
+          esac
+        else
+          printf 'feature_config: invalid indentation under inherits: at %s:%s\n' "$manifest_path" "$lno" >&2
+          exit 1
+        fi
+      else
+        if [ -n "$ref_current_cat" ] && [ "$ref_cat_has_item" != true ]; then
+          printf 'feature_config: empty category "%s:" under inherits: at %s:%s\n' "$ref_current_cat" "$manifest_path" "$lno" >&2
+          exit 1
+        fi
+        in_inherits_block=false
+      fi
+    fi
+
     case "$clean_line" in
       ' '* | '	'*)
         case "$trimmed_line" in
@@ -249,7 +395,6 @@ load_agent_package_manifest() {
             if [ -n "$list_item" ]; then
               case "$current_list_key" in
                 requires) pkg_requires="${pkg_requires} ${list_item}" ;;
-                inherits) pkg_inherits="${pkg_inherits} ${list_item}" ;;
               esac
             fi
             ;;
@@ -268,8 +413,28 @@ load_agent_package_manifest() {
             [ -z "$entry_value" ] && current_list_key=requires
             ;;
           inherits)
-            pkg_inherits=$entry_value
-            [ -z "$entry_value" ] && current_list_key=inherits
+            if [ -n "$entry_value" ]; then
+              case "$entry_value" in
+                none | NONE) pkg_inherits="" ;;
+                *)
+                  printf 'feature_config: inherits: in %s:%s must be grouped by category or set to none\n' "$manifest_path" "$lno" >&2
+                  exit 1
+                  ;;
+              esac
+            else
+              pkg_inherits=""
+              in_inherits_block=true
+              ref_cat_indent=""
+              ref_current_cat=""
+              ref_seen_cats=""
+              ref_item_indent=""
+              ref_cat_has_item=false
+              ref_in_options=false
+            fi
+            ;;
+          autoload_mcp)
+            printf 'feature_config: "autoload_mcp" was renamed to "autoload" in %s:%s\n' "$manifest_path" "$lno" >&2
+            exit 1
             ;;
           source) pkg_source=$entry_value ;;
           revision) pkg_revision=$entry_value ;;
@@ -279,13 +444,17 @@ load_agent_package_manifest() {
         ;;
     esac
   done <"$manifest_path"
+  if [ "$in_inherits_block" = true ] && [ -n "$ref_current_cat" ] && [ "$ref_cat_has_item" != true ]; then
+    printf 'feature_config: empty category "%s:" under inherits: in %s\n' "$ref_current_cat" "$manifest_path" >&2
+    exit 1
+  fi
   pkg_requires=$(trim_ws "$pkg_requires")
   pkg_inherits=$(trim_ws "$pkg_inherits")
 
   if [ -n "$pkg_source" ]; then
     validate_source_url "$pkg_source" "$manifest_path"
     if [ -z "$pkg_revision" ]; then
-      printf 'feature_config: external package "%s" (%s) must pin revision:\n' "$pkg_name" "$manifest_path" >&2
+      printf 'feature_config: external package "%s" (%s) must pin revision:\n' "$pkg_id" "$manifest_path" >&2
       exit 1
     fi
     validate_subpath "$pkg_path" "$manifest_path"
@@ -294,16 +463,16 @@ load_agent_package_manifest() {
     validate_npm_package "$pkg_npm" "$manifest_path"
   fi
 
-  AGENT_PACKAGES="${AGENT_PACKAGES} ${pkg_name}"
-  eval "pkg_manifest_${pkg_name}=\${manifest_path}"
+  AGENT_PACKAGES="${AGENT_PACKAGES} ${pkg_id}"
+  eval "pkg_manifest_${pkg_key}=\${manifest_path}"
   # shellcheck disable=SC2034
-  eval "pkg_requires_${pkg_name}=\${pkg_requires}"
+  eval "pkg_requires_${pkg_key}=\${pkg_requires}"
   # shellcheck disable=SC2034
-  eval "pkg_inherits_${pkg_name}=\${pkg_inherits}"
-  eval "pkg_source_${pkg_name}=\${pkg_source}"
-  eval "pkg_revision_${pkg_name}=\${pkg_revision}"
-  eval "pkg_path_${pkg_name}=\${pkg_path}"
-  eval "pkg_npm_${pkg_name}=\${pkg_npm}"
+  eval "pkg_inherits_${pkg_key}=\${pkg_inherits}"
+  eval "pkg_source_${pkg_key}=\${pkg_source}"
+  eval "pkg_revision_${pkg_key}=\${pkg_revision}"
+  eval "pkg_path_${pkg_key}=\${pkg_path}"
+  eval "pkg_npm_${pkg_key}=\${pkg_npm}"
   : "$pkg_requires" "$pkg_inherits" "$pkg_source" "$pkg_revision" "$pkg_path" "$pkg_npm"
 }
 
@@ -314,7 +483,8 @@ discover_agent_packages() {
   fi
   [ -d "$agents_packages_directory" ] || return 0
   set +f
-  for category_dir in "$agents_packages_directory"/*; do
+  for category_name in $VALID_AGENT_CATEGORIES; do
+    category_dir="${agents_packages_directory}/${category_name}"
     [ -d "$category_dir" ] || continue
     if [ -L "$category_dir" ]; then
       printf 'feature_config: refusing to scan symlinked category directory %s\n' "$category_dir" >&2
@@ -322,15 +492,14 @@ discover_agent_packages() {
     fi
     for manifest_candidate in "$category_dir"/*/package.yaml; do
       if [ -f "$manifest_candidate" ] || [ -L "$manifest_candidate" ]; then
-        load_agent_package_manifest "$manifest_candidate"
+        load_agent_package_manifest "$manifest_candidate" "$category_name"
       fi
     done
   done
   set -f
 }
 
-# Reads `target_package` and `agent_profile` from target_package.config(.override).yaml.
-# Supports `target_package: a b`, indented `- item` lists, and `agent_profile: name`.
+# Reads category-grouped `target_package` and `agent_profile` from target_package.config(.override).yaml.
 read_target_package_file() {
   _cfg=$1
   TARGET_PARSED_SET=false
@@ -343,34 +512,137 @@ read_target_package_file() {
   fi
   [ -f "$_cfg" ] || return 0
   _cr=$(printf '\r')
-  _in_list=false
+  _in_target_block=false
+  _cat_indent=""
+  _current_cat=""
+  _seen_cats=""
+  _item_indent=""
+  _cat_has_item=false
+  _in_options=false
+  _lno=0
   while IFS= read -r _raw_line || [ -n "$_raw_line" ]; do
+    _lno=$((_lno + 1))
     _clean=${_raw_line%"$_cr"}
     _clean=${_clean%%#*}
     _trimmed=$(trim_ws "$_clean")
     [ -n "$_trimmed" ] || continue
-    if [ "$_in_list" = true ]; then
-      case "$_clean" in
-        ' '* | '	'*)
+    if [ "$_in_target_block" = true ]; then
+      _line_indent=$(count_leading_spaces "$_clean" "$_cfg" "$_lno")
+      if [ "$_line_indent" -gt 0 ]; then
+        if [ "$_in_options" = true ] && [ -n "$_item_indent" ] && [ "$_line_indent" -gt "$_item_indent" ]; then
+          continue
+        fi
+        if [ -z "$_cat_indent" ]; then
+          _cat_indent=$_line_indent
+        fi
+        if [ "$_line_indent" -eq "$_cat_indent" ]; then
+          if [ -n "$_current_cat" ] && [ "$_cat_has_item" != true ]; then
+            printf 'feature_config: empty category "%s:" under target_package: at %s:%s\n' "$_current_cat" "$_cfg" "$_lno" >&2
+            exit 1
+          fi
           case "$_trimmed" in
-            '- '*)
-              _item=$(strip_quotes "$(trim_ws "${_trimmed#- }")")
-              if [ -n "$_item" ]; then
-                TARGET_PARSED_VALUE="${TARGET_PARSED_VALUE} ${_item}"
+            '- '* | *:?* )
+              printf 'feature_config: expected category heading "<category>:" under target_package: at %s:%s: %s\n' "$_cfg" "$_lno" "$_trimmed" >&2
+              exit 1
+              ;;
+            *:)
+              _cat=$(trim_ws "${_trimmed%:}")
+              if ! is_valid_agent_category "$_cat"; then
+                printf 'feature_config: unknown category "%s" under target_package: at %s:%s\n' "$_cat" "$_cfg" "$_lno" >&2
+                exit 1
               fi
+              if is_in_list "$_cat" "$_seen_cats"; then
+                printf 'feature_config: duplicate category "%s" under target_package: at %s:%s\n' "$_cat" "$_cfg" "$_lno" >&2
+                exit 1
+              fi
+              _current_cat=$_cat
+              _seen_cats="${_seen_cats} ${_cat}"
+              _item_indent=""
+              _cat_has_item=false
+              _in_options=false
               continue
               ;;
+            *)
+              printf 'feature_config: expected category heading "<category>:" under target_package: at %s:%s: %s\n' "$_cfg" "$_lno" "$_trimmed" >&2
+              exit 1
+              ;;
           esac
-          ;;
-      esac
-      _in_list=false
+        elif [ "$_line_indent" -gt "$_cat_indent" ]; then
+          if [ -z "$_current_cat" ]; then
+            printf 'feature_config: unexpected indentation under target_package: at %s:%s\n' "$_cfg" "$_lno" >&2
+            exit 1
+          fi
+          if [ -z "$_item_indent" ]; then
+            _item_indent=$_line_indent
+          fi
+          if [ "$_line_indent" -ne "$_item_indent" ]; then
+            printf 'feature_config: inconsistent package item indentation under target_package: at %s:%s\n' "$_cfg" "$_lno" >&2
+            exit 1
+          fi
+          case "$_trimmed" in
+            '- '*)
+              _item=$(trim_ws "${_trimmed#- }")
+              _in_options=false
+              case "$_item" in
+                *:)
+                  _item=$(trim_ws "${_item%:}")
+                  _in_options=true
+                  ;;
+                *:*)
+                  printf 'feature_config: put options on indented lines below "- <package>:" at %s:%s\n' "$_cfg" "$_lno" >&2
+                  exit 1
+                  ;;
+              esac
+              _item=$(strip_quotes "$_item")
+              case "$_item" in
+                '' | [!a-z]* | *[!a-z0-9_]*)
+                  printf 'feature_config: invalid package name "%s" under %s: at %s:%s\n' "$_item" "$_current_cat" "$_cfg" "$_lno" >&2
+                  exit 1
+                  ;;
+              esac
+              TARGET_PARSED_VALUE="${TARGET_PARSED_VALUE} ${_current_cat}/${_item}"
+              _cat_has_item=true
+              continue
+              ;;
+            *)
+              printf 'feature_config: expected "- <package_name>" under "%s:" at %s:%s\n' "$_current_cat" "$_cfg" "$_lno" >&2
+              exit 1
+              ;;
+          esac
+        else
+          printf 'feature_config: invalid indentation under target_package: at %s:%s\n' "$_cfg" "$_lno" >&2
+          exit 1
+        fi
+      else
+        if [ -n "$_current_cat" ] && [ "$_cat_has_item" != true ]; then
+          printf 'feature_config: empty category "%s:" under target_package: at %s:%s\n' "$_current_cat" "$_cfg" "$_lno" >&2
+          exit 1
+        fi
+        _in_target_block=false
+      fi
     fi
     case "$_clean" in
       target_package:*)
         TARGET_PARSED_SET=true
         _val=$(strip_quotes "$(trim_ws "${_clean#target_package:}")")
-        TARGET_PARSED_VALUE="$_val"
-        [ -z "$_val" ] && _in_list=true
+        if [ -n "$_val" ]; then
+          case "$_val" in
+            none | NONE) TARGET_PARSED_VALUE="" ;;
+            *)
+              printf 'feature_config: target_package: in %s:%s must be grouped by category or set to none\n' "$_cfg" "$_lno" >&2
+              exit 1
+              ;;
+          esac
+        else
+          TARGET_PARSED_VALUE=""
+          _in_target_block=true
+          _cat_indent=""
+          _current_cat=""
+          _seen_cats=""
+          _item_indent=""
+          _cat_has_item=false
+          _in_options=false
+        fi
         ;;
       agent_profile:*)
         PROFILE_PARSED_SET=true
@@ -387,6 +659,10 @@ read_target_package_file() {
         ;;
     esac
   done <"$_cfg"
+  if [ "$_in_target_block" = true ] && [ -n "$_current_cat" ] && [ "$_cat_has_item" != true ]; then
+    printf 'feature_config: empty category "%s:" under target_package: in %s\n' "$_current_cat" "$_cfg" >&2
+    exit 1
+  fi
   TARGET_PARSED_VALUE=$(trim_ws "$TARGET_PARSED_VALUE")
   PROFILE_PARSED_VALUE=$(trim_ws "$PROFILE_PARSED_VALUE")
 }
@@ -422,11 +698,15 @@ load_target_packages() {
         none | NONE) TARGET_AGENT_PROFILE="" ;;
         *)
           _profile_stem=${TARGET_AGENT_PROFILE%.md}
-          if ! is_in_list "$_profile_stem" "$AGENT_PACKAGES"; then
-            printf 'feature_config: agent_profile "%s" not found under %s\n' "$TARGET_AGENT_PROFILE" "$agents_packages_directory" >&2
+          case "$_profile_stem" in
+            */*) _profile_id="$_profile_stem" ;;
+            *) _profile_id="agent_profiles/${_profile_stem}" ;;
+          esac
+          if ! is_in_list "$_profile_id" "$AGENT_PACKAGES"; then
+            printf 'feature_config: agent_profile "%s" (%s) not found under %s\n' "$TARGET_AGENT_PROFILE" "$_profile_id" "$agents_packages_directory" >&2
             exit 1
           fi
-          TARGET_AGENT_PROFILE="$_profile_stem"
+          TARGET_AGENT_PROFILE="$_profile_id"
           ;;
       esac
     fi
@@ -436,6 +716,13 @@ load_target_packages() {
     for _pkg in $_resolved_targets; do
       case "$_pkg" in
         none | NONE) continue ;;
+      esac
+      case "$_pkg" in
+        */*) ;;
+        *)
+          printf 'feature_config: target package "%s" must use "<category>/<name>"\n' "$_pkg" >&2
+          exit 1
+          ;;
       esac
       if ! is_in_list "$_pkg" "$AGENT_PACKAGES"; then
         printf 'feature_config: target package "%s" not found under %s\n' "$_pkg" "$agents_packages_directory" >&2
@@ -449,34 +736,40 @@ load_target_packages() {
   fi
 }
 
-# DFS post-order expansion of `inherits:` with cycle detection.
+# DFS post-order expansion of `inherits:` with cycle detection and depth-indexed locals.
 expand_active_packages() {
   _visiting=""
   _visited=""
   ACTIVE_AGENT_PACKAGES=""
+  _depth=0
 
   visit_pkg() {
-    _vp=$1
-    if is_in_list "$_vp" "$_visited"; then
+    _depth=$((_depth + 1))
+    eval "_vp_${_depth}=\$1"
+    eval "_cur_vp=\$_vp_${_depth}"
+    if is_in_list "$_cur_vp" "$_visited"; then
+      _depth=$((_depth - 1))
       return 0
     fi
-    if is_in_list "$_vp" "$_visiting"; then
-      printf 'feature_config: package inheritance cycle detected involving "%s"\n' "$_vp" >&2
+    if is_in_list "$_cur_vp" "$_visiting"; then
+      printf 'feature_config: package inheritance cycle detected involving "%s"\n' "$_cur_vp" >&2
       exit 1
     fi
-    if ! is_in_list "$_vp" "$AGENT_PACKAGES"; then
-      printf 'feature_config: unknown inherited package "%s"\n' "$_vp" >&2
+    if ! is_in_list "$_cur_vp" "$AGENT_PACKAGES"; then
+      printf 'feature_config: unknown inherited package "%s"\n' "$_cur_vp" >&2
       exit 1
     fi
-    _prev_visiting=$_visiting
-    _visiting="${_visiting} ${_vp}"
-    _parents=$(get_pkg_field inherits "$_vp")
+    eval "_prev_vis_${_depth}=\$_visiting"
+    _visiting="${_visiting} ${_cur_vp}"
+    _parents=$(get_pkg_field inherits "$_cur_vp")
     for _parent in $_parents; do
       visit_pkg "$_parent"
     done
-    _visiting=$_prev_visiting
-    _visited="${_visited} ${_vp}"
-    ACTIVE_AGENT_PACKAGES="${ACTIVE_AGENT_PACKAGES} ${_vp}"
+    eval "_visiting=\$_prev_vis_${_depth}"
+    eval "_cur_vp=\$_vp_${_depth}"
+    _visited="${_visited} ${_cur_vp}"
+    ACTIVE_AGENT_PACKAGES="${ACTIVE_AGENT_PACKAGES} ${_cur_vp}"
+    _depth=$((_depth - 1))
   }
 
   for _root in $TARGET_AGENT_PACKAGES; do

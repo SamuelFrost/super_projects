@@ -82,12 +82,12 @@
 !.devcontainer/config/agents/packages/skills/modern_web_guidance/**
 !.devcontainer/config/agents/packages/skills/chrome_extensions_guidance/
 !.devcontainer/config/agents/packages/skills/chrome_extensions_guidance/**
-!.devcontainer/config/agents/packages/skills/pstack_skills/
-!.devcontainer/config/agents/packages/skills/pstack_skills/**
+!.devcontainer/config/agents/packages/skills/pstack/
+!.devcontainer/config/agents/packages/skills/pstack/**
 .devcontainer/config/agents/packages/agents/*
 !.devcontainer/config/agents/packages/agents/.directory_information.md
-!.devcontainer/config/agents/packages/agents/pstack_agents/
-!.devcontainer/config/agents/packages/agents/pstack_agents/**
+!.devcontainer/config/agents/packages/agents/pstack/
+!.devcontainer/config/agents/packages/agents/pstack/**
 .devcontainer/config/agents/packages/custom_packages/*
 !.devcontainer/config/agents/packages/custom_packages/.directory_information.md
 !.devcontainer/config/agents/packages/custom_packages/pstack/

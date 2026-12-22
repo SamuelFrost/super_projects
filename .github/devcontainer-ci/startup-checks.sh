@@ -153,7 +153,7 @@ test -d /workspaces/.agents/skills
 fi
 
 case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
-  *" pstack "*)
+  *" custom_packages/pstack "*)
     # shellcheck disable=SC2016
     devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
@@ -172,7 +172,7 @@ test -f /workspaces/.claude/skills/pstack-poteto-help/../../packages/pstack/docs
 esac
 
 case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
-  *" modern_web_guidance "*)
+  *" skills/modern_web_guidance "*)
     # shellcheck disable=SC2016
     devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
@@ -183,7 +183,7 @@ modern-web-guidance search "light dismiss dialog" >/dev/null
 esac
 
 case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
-  *" chrome_devtools_web_mcp "*)
+  *" mcps/chrome_devtools_web_mcp "*)
     # shellcheck disable=SC2016
     devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail

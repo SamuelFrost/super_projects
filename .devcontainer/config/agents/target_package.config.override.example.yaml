@@ -4,8 +4,22 @@
 # agent_profile: meta_development_super_projects_agent
 # agent_profile: none
 #
-# target_package: super_projects_meta_development
 # target_package:
-#   - super_projects_default
-#   - figma_mcp
+#   custom_packages:
+#     - super_projects_meta_development
+#
+# target_package:
+#   custom_packages:
+#     - super_projects_default
+#   skills:
+#     - pstack:
+#         include:
+#           - poteto-mode
+#         disable_model_invocation: false
+#   mcps:
+#     - chrome_devtools_web_mcp:
+#         autoload: false
+#     - figma_mcp:
+#         autoload: true
+#
 # target_package: none

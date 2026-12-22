@@ -55,10 +55,23 @@ VALID_PACKAGE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 VALID_NAMESPACE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 VALID_SERVER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 VALID_ENV_KEY = re.compile(r"^[A-Z][A-Z0-9_]*$")
+VALID_CATEGORIES = frozenset(
+    {"agent_profiles", "mcps", "skills", "agents", "custom_packages"}
+)
+CATEGORY_ENTRY_OPTIONS: dict[str, frozenset[str]] = {
+    "mcps": frozenset({"autoload"}),
+    "skills": frozenset({"namespace", "include", "disable_model_invocation"}),
+    "agents": frozenset({"namespace", "include"}),
+    "agent_profiles": frozenset(),
+    "custom_packages": frozenset(),
+}
 MAX_AGENT_ITEM_NAME_LEN = 64
 
 FRONTMATTER_RE = re.compile(r"\A(---\r?\n)(.*?)(\r?\n---(?=\r?\n|\Z))", re.DOTALL)
 FRONTMATTER_NAME_RE = re.compile(r"^name:[ \t]*.*$", re.MULTILINE)
+FRONTMATTER_DISABLE_MODEL_INVOCATION_RE = re.compile(
+    r"^disable-model-invocation:[ \t]*.*$", re.MULTILINE
+)
 URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 INLINE_MD_LINK_RE = re.compile(
@@ -145,12 +158,11 @@ def parse_resolved_features(path: Path) -> dict[str, str]:
     return values
 
 
-def parse_simple_yaml(path: Path) -> dict[str, Any]:
-    """Parse the constrained flat key/value + indented `- item` list YAML subset."""
+def prepare_yaml_lines(path: Path) -> list[tuple[int, str, str]]:
+    """Return non-empty comment-stripped (line_no, cleaned, stripped) lines."""
     if path.is_symlink():
-        raise SyncError(f"Refusing to read symlinked manifest: {path}")
-    data: dict[str, Any] = {}
-    current_list_key: str | None = None
+        raise SyncError(f"Refusing to read symlinked YAML file: {path}")
+    entries: list[tuple[int, str, str]] = []
     for line_no, raw_line in enumerate(
         path.read_text(encoding="utf-8").splitlines(), start=1
     ):
@@ -158,25 +170,274 @@ def parse_simple_yaml(path: Path) -> dict[str, Any]:
         stripped = cleaned.strip()
         if not stripped:
             continue
-        if cleaned[0] in (" ", "\t"):
-            if current_list_key is None or not stripped.startswith("- "):
+        entries.append((line_no, cleaned, stripped))
+    return entries
+
+
+def leading_space_count(line: str, path: Path, line_no: int) -> int:
+    count = 0
+    for ch in line:
+        if ch == " ":
+            count += 1
+        elif ch == "\t":
+            raise SyncError(
+                f"Tab indentation is not supported at {path}:{line_no}; use spaces"
+            )
+        else:
+            break
+    return count
+
+
+def parse_category_refs(
+    entries: list[tuple[int, str, str]],
+    start_idx: int,
+    base_indent: int,
+    path: Path,
+    key_name: str,
+) -> tuple[list[dict[str, Any]], int]:
+    """Parse a category-grouped reference block for `inherits:` or `target_package:`.
+
+    Shape:
+      <key_name>:
+        <category>:
+          - <package_name>
+          - <package_name>:
+              <option>: <value>
+    """
+    refs: list[dict[str, Any]] = []
+    idx = start_idx
+    cat_indent: int | None = None
+    seen_categories: set[str] = set()
+
+    while idx < len(entries):
+        line_no, cleaned, stripped = entries[idx]
+        indent = leading_space_count(cleaned, path, line_no)
+        if indent <= base_indent:
+            break
+        if cat_indent is None:
+            cat_indent = indent
+        elif indent != cat_indent:
+            raise SyncError(
+                f"Expected category heading indentation ({cat_indent} spaces) at {path}:{line_no}: {stripped}"
+            )
+        if stripped.startswith("- ") or ":" not in stripped:
+            raise SyncError(
+                f"Entries under '{key_name}:' must be grouped by category at {path}:{line_no}: {stripped}"
+            )
+        cat_name, cat_rest = stripped.split(":", 1)
+        cat_name = cat_name.strip()
+        if cat_name not in VALID_CATEGORIES:
+            raise SyncError(
+                f"Unknown category '{cat_name}' under '{key_name}:' at {path}:{line_no} "
+                f"(expected one of {', '.join(sorted(VALID_CATEGORIES))})"
+            )
+        if cat_rest.strip():
+            raise SyncError(
+                f"Category '{cat_name}:' under '{key_name}:' must have indented '- <package>' lines at {path}:{line_no}"
+            )
+        if cat_name in seen_categories:
+            raise SyncError(
+                f"Duplicate category '{cat_name}' under '{key_name}:' at {path}:{line_no}"
+            )
+        seen_categories.add(cat_name)
+        idx += 1
+
+        item_indent: int | None = None
+        cat_items_start = len(refs)
+        while idx < len(entries):
+            i_line_no, i_cleaned, i_stripped = entries[idx]
+            i_indent = leading_space_count(i_cleaned, path, i_line_no)
+            if i_indent <= cat_indent:
+                break
+            if item_indent is None:
+                item_indent = i_indent
+            elif i_indent != item_indent:
                 raise SyncError(
-                    f"Unsupported indentation at {path}:{line_no}: {stripped}"
+                    f"Expected package item indentation ({item_indent} spaces) at {path}:{i_line_no}: {i_stripped}"
                 )
-            item = strip_quotes(stripped[2:].strip())
-            if item:
-                data[current_list_key].append(item)
-            continue
-        if ":" not in cleaned:
+            if not i_stripped.startswith("- "):
+                raise SyncError(
+                    f"Expected '- <package_name>' under '{cat_name}:' at {path}:{i_line_no}: {i_stripped}"
+                )
+            item_body = i_stripped[2:].strip()
+            has_options = False
+            if item_body.endswith(":"):
+                pkg_name = item_body[:-1].strip()
+                has_options = True
+            elif ":" in item_body:
+                raise SyncError(
+                    f"Put options on indented lines below '- <package>:' at {path}:{i_line_no}: {i_stripped}"
+                )
+            else:
+                pkg_name = strip_quotes(item_body)
+            pkg_name = strip_quotes(pkg_name)
+            if not VALID_PACKAGE_NAME.match(pkg_name):
+                raise SyncError(
+                    f"Invalid package name '{pkg_name}' under '{cat_name}:' at {path}:{i_line_no}"
+                )
+            idx += 1
+
+            options: dict[str, Any] = {}
+            if has_options:
+                allowed_opts = CATEGORY_ENTRY_OPTIONS[cat_name]
+                opt_indent: int | None = None
+                while idx < len(entries):
+                    o_line_no, o_cleaned, o_stripped = entries[idx]
+                    o_indent = leading_space_count(o_cleaned, path, o_line_no)
+                    if o_indent <= item_indent:
+                        break
+                    if opt_indent is None:
+                        opt_indent = o_indent
+                    elif o_indent != opt_indent:
+                        raise SyncError(
+                            f"Expected option indentation ({opt_indent} spaces) at {path}:{o_line_no}: {o_stripped}"
+                        )
+                    if ":" not in o_stripped:
+                        raise SyncError(
+                            f"Expected option 'key: value' for '{cat_name}/{pkg_name}' at {path}:{o_line_no}: {o_stripped}"
+                        )
+                    opt_key, opt_raw_val = o_stripped.split(":", 1)
+                    opt_key = opt_key.strip()
+                    opt_val = opt_raw_val.strip()
+                    if opt_key not in allowed_opts:
+                        allowed_desc = (
+                            ", ".join(sorted(allowed_opts))
+                            if allowed_opts
+                            else "none"
+                        )
+                        raise SyncError(
+                            f"Option '{opt_key}' is not allowed for '{cat_name}/{pkg_name}' at {path}:{o_line_no} "
+                            f"(allowed for '{cat_name}': {allowed_desc})"
+                        )
+                    if opt_key in options:
+                        raise SyncError(
+                            f"Duplicate option '{opt_key}' for '{cat_name}/{pkg_name}' at {path}:{o_line_no}"
+                        )
+                    idx += 1
+                    if opt_key in ("autoload", "disable_model_invocation"):
+                        if not opt_val:
+                            raise SyncError(
+                                f"Option '{opt_key}' requires true or false at {path}:{o_line_no}"
+                            )
+                        options[opt_key] = as_bool(strip_quotes(opt_val))
+                    elif opt_key == "namespace":
+                        ns_val = strip_quotes(opt_val)
+                        if not ns_val:
+                            raise SyncError(
+                                f"Option 'namespace' requires a kebab-case value or 'none' at {path}:{o_line_no}"
+                            )
+                        if ns_val.lower() == "none":
+                            options[opt_key] = ""
+                        elif not VALID_NAMESPACE.match(ns_val):
+                            raise SyncError(
+                                f"Invalid namespace {ns_val!r} at {path}:{o_line_no} "
+                                "(expected lowercase kebab-case or 'none')"
+                            )
+                        else:
+                            options[opt_key] = ns_val
+                    elif opt_key == "include":
+                        items: list[str] = []
+                        if opt_val:
+                            items = [
+                                strip_quotes(tok) for tok in opt_val.split() if tok
+                            ]
+                        else:
+                            list_indent: int | None = None
+                            while idx < len(entries):
+                                l_line_no, l_cleaned, l_stripped = entries[idx]
+                                l_indent = leading_space_count(
+                                    l_cleaned, path, l_line_no
+                                )
+                                if l_indent <= opt_indent:
+                                    break
+                                if list_indent is None:
+                                    list_indent = l_indent
+                                elif l_indent != list_indent:
+                                    raise SyncError(
+                                        f"Expected list indentation ({list_indent} spaces) at {path}:{l_line_no}: {l_stripped}"
+                                    )
+                                if not l_stripped.startswith("- "):
+                                    raise SyncError(
+                                        f"Expected '- <item>' under 'include:' at {path}:{l_line_no}: {l_stripped}"
+                                    )
+                                inc_item = strip_quotes(l_stripped[2:].strip())
+                                if inc_item:
+                                    items.append(inc_item)
+                                idx += 1
+                        if not items:
+                            raise SyncError(
+                                f"Option 'include' for '{cat_name}/{pkg_name}' must list at least one item at {path}:{o_line_no}"
+                            )
+                        for inc_item in items:
+                            validate_safe_relative_name(inc_item, "include item")
+                        options[opt_key] = items
+            refs.append(
+                {
+                    "category": cat_name,
+                    "name": pkg_name,
+                    "id": f"{cat_name}/{pkg_name}",
+                    "options": options,
+                }
+            )
+        if len(refs) == cat_items_start:
+            raise SyncError(
+                f"Category '{cat_name}:' under '{key_name}:' has no packages at {path}:{line_no}"
+            )
+
+    return refs, idx
+
+
+def parse_package_manifest(path: Path) -> dict[str, Any]:
+    """Parse package.yaml with flat keys, simple `- item` lists, and grouped `inherits:`."""
+    entries = prepare_yaml_lines(path)
+    data: dict[str, Any] = {}
+    idx = 0
+    while idx < len(entries):
+        line_no, cleaned, stripped = entries[idx]
+        indent = leading_space_count(cleaned, path, line_no)
+        if indent != 0:
+            raise SyncError(
+                f"Unexpected indentation at {path}:{line_no}: {stripped}"
+            )
+        if ":" not in stripped:
             raise SyncError(f"Expected key: value at {path}:{line_no}: {stripped}")
-        key, raw_value = cleaned.split(":", 1)
+        key, raw_value = stripped.split(":", 1)
         key = key.strip()
         value = raw_value.strip()
+        if key == "autoload_mcp":
+            raise SyncError(
+                f"'autoload_mcp' was renamed to 'autoload' at {path}:{line_no}"
+            )
+        idx += 1
+        if key == "inherits":
+            if value:
+                if strip_quotes(value).lower() == "none":
+                    data[key] = []
+                    continue
+                raise SyncError(
+                    f"'inherits:' in {path}:{line_no} must be grouped by category "
+                    f"({', '.join(sorted(VALID_CATEGORIES))}) or set to 'none'"
+                )
+            refs, idx = parse_category_refs(entries, idx, 0, path, "inherits")
+            data[key] = refs
+            continue
         if not value:
-            data[key] = []
-            current_list_key = key
+            items: list[str] = []
+            while idx < len(entries):
+                l_line_no, l_cleaned, l_stripped = entries[idx]
+                l_indent = leading_space_count(l_cleaned, path, l_line_no)
+                if l_indent == 0:
+                    break
+                if not l_stripped.startswith("- "):
+                    raise SyncError(
+                        f"Expected '- <item>' under '{key}:' at {path}:{l_line_no}: {l_stripped}"
+                    )
+                item = strip_quotes(l_stripped[2:].strip())
+                if item:
+                    items.append(item)
+                idx += 1
+            data[key] = items
         else:
-            current_list_key = None
             data[key] = strip_quotes(value)
     return data
 
@@ -268,6 +529,9 @@ def discover_packages(packages_root: Path) -> dict[str, dict[str, Any]]:
     for category_dir in sorted(packages_root.iterdir()):
         if not category_dir.is_dir():
             continue
+        category = category_dir.name
+        if category not in VALID_CATEGORIES:
+            continue
         if category_dir.is_symlink():
             raise SyncError(
                 f"Refusing to scan symlinked category directory: {category_dir}"
@@ -285,18 +549,23 @@ def discover_packages(packages_root: Path) -> dict[str, dict[str, Any]]:
             name = pkg_dir.name
             if not VALID_PACKAGE_NAME.match(name):
                 raise SyncError(f"Invalid package folder name: {pkg_dir}")
-            if name in packages:
-                raise SyncError(
-                    f"Duplicate package '{name}' ({packages[name]['dir']} and {pkg_dir})"
-                )
-            manifest = parse_simple_yaml(manifest_path)
-            packages[name] = {
+            pkg_id = f"{category}/{name}"
+            manifest = parse_package_manifest(manifest_path)
+            raw_inherits = manifest.get("inherits", [])
+            if not isinstance(raw_inherits, list):
+                raise SyncError(f"Invalid 'inherits:' in {manifest_path}")
+            raw_dmi = manifest.get("disable_model_invocation")
+            disable_model_invocation = (
+                None if raw_dmi in (None, "", []) else as_bool(raw_dmi)
+            )
+            packages[pkg_id] = {
+                "id": pkg_id,
                 "name": name,
-                "category": category_dir.name,
+                "category": category,
                 "dir": pkg_dir,
                 "description": str(manifest.get("description", "")).strip(),
                 "requires": as_list(manifest.get("requires")),
-                "inherits": as_list(manifest.get("inherits")),
+                "inherits": raw_inherits,
                 "agent_profile": str(manifest.get("agent_profile", "")).strip(),
                 "source": str(manifest.get("source", "")).strip(),
                 "revision": str(manifest.get("revision", "")).strip(),
@@ -310,7 +579,8 @@ def discover_packages(packages_root: Path) -> dict[str, dict[str, Any]]:
                 "has_plugins_key": "plugins" in manifest,
                 "namespace": str(manifest.get("namespace", "")).strip(),
                 "has_namespace_key": "namespace" in manifest,
-                "autoload_mcp": as_bool(manifest.get("autoload_mcp"), default=False),
+                "autoload": as_bool(manifest.get("autoload"), default=False),
+                "disable_model_invocation": disable_model_invocation,
             }
     return packages
 
@@ -318,113 +588,147 @@ def discover_packages(packages_root: Path) -> dict[str, dict[str, Any]]:
 ALLOWED_TARGET_CONFIG_KEYS = frozenset({"target_package", "agent_profile"})
 
 
-def parse_target_config_file(path: Path) -> dict[str, list[str]]:
-    """Parse target_package.config(.override).yaml for `agent_profile` and `target_package`."""
+def parse_target_config_file(path: Path) -> dict[str, Any]:
+    """Parse target_package.config(.override).yaml for `agent_profile` and grouped `target_package`."""
     if path.is_symlink():
         raise SyncError(f"Refusing to read symlinked config file: {path}")
     if not path.is_file():
         return {}
-    result: dict[str, list[str]] = {}
-    current_list_key: str | None = None
-    for line_no, raw_line in enumerate(
-        path.read_text(encoding="utf-8").splitlines(), start=1
-    ):
-        cleaned = strip_inline_comment(raw_line.rstrip("\r"))
-        stripped = cleaned.strip()
-        if not stripped:
-            continue
-        if current_list_key is not None and cleaned[0] in (" ", "\t"):
-            if not stripped.startswith("- "):
-                raise SyncError(
-                    f"Unsupported indentation at {path}:{line_no}: {stripped}"
-                )
-            item = strip_quotes(stripped[2:].strip())
-            if item:
-                result[current_list_key].append(item)
-            continue
-        current_list_key = None
-        if ":" not in cleaned:
+    entries = prepare_yaml_lines(path)
+    result: dict[str, Any] = {}
+    idx = 0
+    while idx < len(entries):
+        line_no, cleaned, stripped = entries[idx]
+        indent = leading_space_count(cleaned, path, line_no)
+        if indent != 0:
+            raise SyncError(
+                f"Unexpected indentation at {path}:{line_no}: {stripped}"
+            )
+        if ":" not in stripped:
             raise SyncError(f"Expected key: value at {path}:{line_no}: {stripped}")
-        entry_key, raw_value = cleaned.split(":", 1)
+        entry_key, raw_value = stripped.split(":", 1)
         key = entry_key.strip()
+        val = strip_quotes(raw_value.strip())
         if key not in ALLOWED_TARGET_CONFIG_KEYS:
             raise SyncError(
                 f"Unexpected key '{key}' at {path}:{line_no} "
                 "(expected 'agent_profile' or 'target_package')"
             )
-        val = strip_quotes(raw_value.strip())
-        if val:
-            result[key] = [token for token in val.split() if token]
-        else:
-            result[key] = []
-            if key == "target_package":
-                current_list_key = key
+        idx += 1
+        if key == "agent_profile":
+            result[key] = val
+        elif key == "target_package":
+            if val:
+                if val.lower() == "none":
+                    result[key] = []
+                    continue
+                raise SyncError(
+                    f"'target_package:' in {path}:{line_no} must be grouped by category "
+                    f"({', '.join(sorted(VALID_CATEGORIES))}) or set to 'none'"
+                )
+            refs, idx = parse_category_refs(entries, idx, 0, path, "target_package")
+            result[key] = refs
     return result
 
 
-def resolve_package_order(
-    packages: dict[str, dict[str, Any]], target_names: list[str]
-) -> list[str]:
-    """Return enabled packages in deterministic inheritance order.
+def parse_env_target_packages(env_value: str) -> list[dict[str, Any]]:
+    refs: list[dict[str, Any]] = []
+    for token in env_value.split():
+        if token.lower() == "none":
+            continue
+        if "/" not in token:
+            raise SyncError(
+                f"SUPER_PROJECTS_TARGET_PACKAGE entry '{token}' must be '<category>/<name>'"
+            )
+        cat_name, pkg_name = token.split("/", 1)
+        if cat_name not in VALID_CATEGORIES or not VALID_PACKAGE_NAME.match(pkg_name):
+            raise SyncError(
+                f"Invalid SUPER_PROJECTS_TARGET_PACKAGE entry '{token}'"
+            )
+        refs.append(
+            {
+                "category": cat_name,
+                "name": pkg_name,
+                "id": f"{cat_name}/{pkg_name}",
+                "options": {},
+            }
+        )
+    return refs
+
+
+def canonical_options(options: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
+    items: list[tuple[str, Any]] = []
+    for key in sorted(options):
+        val = options[key]
+        items.append((key, tuple(val) if isinstance(val, list) else val))
+    return tuple(items)
+
+
+def resolve_package_steps(
+    packages: dict[str, dict[str, Any]], target_refs: list[dict[str, Any]]
+) -> list[tuple[str, dict[str, Any]]]:
+    """Return enabled `(pkg_id, effective_options)` steps in inheritance order.
 
     Inherited parents always precede children, and later declared/enabled entries
-    follow earlier ones so later definitions overwrite earlier ones.
+    follow earlier ones so later definitions or option overrides win.
     """
-    roots: list[str] = []
-    seen_roots: set[str] = set()
-    for name in target_names:
-        if name.lower() == "none":
-            continue
-        if name not in packages:
-            raise SyncError(
-                f"Target package '{name}' not found under {PACKAGES_SOURCE_ROOT}"
-            )
-        if name not in seen_roots:
-            roots.append(name)
-            seen_roots.add(name)
-
-    resolved: list[str] = []
-    visited: set[str] = set()
+    steps: list[tuple[str, dict[str, Any]]] = []
+    last_opts: dict[str, tuple[tuple[str, Any], ...]] = {}
     visiting: set[str] = set()
     stack: list[str] = []
 
-    def visit(pkg_name: str) -> None:
-        if pkg_name in visited:
-            return
-        if pkg_name in visiting:
-            cycle_start = stack.index(pkg_name) if pkg_name in stack else 0
-            cycle = " -> ".join([*stack[cycle_start:], pkg_name])
+    def visit(pkg_id: str, entry_options: dict[str, Any]) -> None:
+        if pkg_id in visiting:
+            cycle_start = stack.index(pkg_id) if pkg_id in stack else 0
+            cycle = " -> ".join([*stack[cycle_start:], pkg_id])
             raise SyncError(f"Package inheritance cycle detected: {cycle}")
-        if pkg_name not in packages:
-            raise SyncError(f"Unknown inherited package '{pkg_name}'")
-        visiting.add(pkg_name)
-        stack.append(pkg_name)
-        for parent in packages[pkg_name]["inherits"]:
-            if parent not in packages:
+        if pkg_id not in packages:
+            raise SyncError(
+                f"Package '{pkg_id}' not found under {PACKAGES_SOURCE_ROOT}"
+            )
+        opt_key = canonical_options(entry_options)
+        if last_opts.get(pkg_id) == opt_key:
+            return
+        visiting.add(pkg_id)
+        stack.append(pkg_id)
+        pkg = packages[pkg_id]
+        propagate_autoload = (
+            pkg["category"] == "mcps" and "autoload" in entry_options
+        )
+        for parent_ref in pkg["inherits"]:
+            parent_id = parent_ref["id"]
+            if parent_id not in packages:
                 raise SyncError(
-                    f"Package '{pkg_name}' inherits unknown package '{parent}'"
+                    f"Package '{pkg_id}' inherits unknown package '{parent_id}'"
                 )
-            visit(parent)
+            child_opts = dict(parent_ref["options"])
+            if propagate_autoload and parent_ref["category"] == "mcps":
+                child_opts["autoload"] = entry_options["autoload"]
+            visit(parent_id, child_opts)
         stack.pop()
-        visiting.remove(pkg_name)
-        visited.add(pkg_name)
-        resolved.append(pkg_name)
+        visiting.remove(pkg_id)
+        last_opts[pkg_id] = opt_key
+        steps.append((pkg_id, entry_options))
 
-    for root in roots:
-        visit(root)
+    for ref in target_refs:
+        visit(ref["id"], dict(ref["options"]))
 
-    return resolved
+    return steps
 
 
 def resolve_profile_template(
     profile_name: str, packages: dict[str, dict[str, Any]]
 ) -> Path:
     stem = profile_name[:-3] if profile_name.endswith(".md") else profile_name
-    if stem not in packages:
+    if "/" in stem:
+        pkg_id = stem
+    else:
+        pkg_id = f"agent_profiles/{stem}"
+    if pkg_id not in packages:
         raise SyncError(
-            f"Agent profile package '{profile_name}' not found under {PACKAGES_SOURCE_ROOT}"
+            f"Agent profile package '{profile_name}' ({pkg_id}) not found under {PACKAGES_SOURCE_ROOT}"
         )
-    pkg = packages[stem]
+    pkg = packages[pkg_id]
     candidates: list[Path] = []
     if pkg["source"]:
         candidates.append(pkg["dir"] / "agents.md")
@@ -529,7 +833,11 @@ def validate_safe_relative_name(name: str, label: str) -> None:
         raise SyncError(f"Invalid {label} name: {name!r}")
 
 
-def resolve_package_namespace(pkg: dict[str, Any]) -> str:
+def resolve_package_namespace(
+    pkg: dict[str, Any], entry_options: dict[str, Any] | None = None
+) -> str:
+    if entry_options and "namespace" in entry_options:
+        return str(entry_options["namespace"])
     if not pkg["has_namespace_key"]:
         return pkg["name"].replace("_", "-")
     namespace = pkg["namespace"]
@@ -537,7 +845,7 @@ def resolve_package_namespace(pkg: dict[str, Any]) -> str:
         return ""
     if not VALID_NAMESPACE.match(namespace):
         raise SyncError(
-            f"Invalid namespace {namespace!r} in package '{pkg['name']}' "
+            f"Invalid namespace {namespace!r} in package '{pkg['id']}' "
             "(expected lowercase kebab-case or 'none')"
         )
     return namespace
@@ -557,18 +865,30 @@ def apply_namespace(raw_name: str, namespace: str) -> str:
     return candidate
 
 
-def rewrite_frontmatter_name(content: str, projected_name: str) -> str:
+def rewrite_frontmatter(
+    content: str,
+    projected_name: str,
+    disable_model_invocation: bool | None = None,
+) -> str:
     match = FRONTMATTER_RE.match(content)
     if not match:
         return content
     opening, body, closing = match.groups()
+    newline = "\r\n" if opening.endswith("\r\n") else "\n"
     if FRONTMATTER_NAME_RE.search(body):
         new_body = FRONTMATTER_NAME_RE.sub(
             lambda _m: f"name: {projected_name}", body, count=1
         )
     else:
-        newline = "\r\n" if opening.endswith("\r\n") else "\n"
         new_body = f"name: {projected_name}{newline}{body}"
+    if disable_model_invocation is not None:
+        dmi_line = f"disable-model-invocation: {'true' if disable_model_invocation else 'false'}"
+        if FRONTMATTER_DISABLE_MODEL_INVOCATION_RE.search(new_body):
+            new_body = FRONTMATTER_DISABLE_MODEL_INVOCATION_RE.sub(
+                lambda _m: dmi_line, new_body, count=1
+            )
+        else:
+            new_body = f"{new_body}{newline}{dmi_line}"
     return f"{opening}{new_body}{closing}{content[match.end():]}"
 
 
@@ -1037,11 +1357,11 @@ def write_vscode_mcp(servers: dict[str, dict[str, Any]]) -> None:
     omitted = [name for name, spec in sorted(servers.items()) if not spec["autoload"]]
     header_lines = [
         f"// {EDIT_POINTER_TEXT}",
-        "// Only MCP servers with autoload_mcp: true are included here because",
+        "// Only MCP servers with autoload: true are included here because",
         "// VS Code does not have a per-server disabled flag in .vscode/mcp.json.",
     ]
     if omitted:
-        header_lines.append(f"// Omitted (autoload_mcp: false): {', '.join(omitted)}")
+        header_lines.append(f"// Omitted (autoload: false): {', '.join(omitted)}")
     body = json.dumps({"inputs": [], "servers": active}, indent=2)
     atomic_write_text(
         WORKSPACE_ROOT / ".vscode" / "mcp.json",
@@ -1059,11 +1379,11 @@ def write_gemini_settings(servers: dict[str, dict[str, Any]]) -> None:
     header_lines = [
         f"// {EDIT_POINTER_TEXT}",
         "// Commands are relative to this project. Gemini does not expand ${workspaceFolder}.",
-        "// Only MCP servers with autoload_mcp: true are included here because",
+        "// Only MCP servers with autoload: true are included here because",
         "// Gemini CLI auto-connects every server in mcpServers.",
     ]
     if omitted:
-        header_lines.append(f"// Omitted (autoload_mcp: false): {', '.join(omitted)}")
+        header_lines.append(f"// Omitted (autoload: false): {', '.join(omitted)}")
     body = json.dumps({"mcpServers": active}, indent=2)
     atomic_write_text(
         WORKSPACE_ROOT / ".gemini" / "settings.json",
@@ -1258,6 +1578,7 @@ def write_workspace_agents_readme(
 def apply_mcp_file(
     mcp_path: Path,
     pkg: dict[str, Any],
+    entry_options: dict[str, Any],
     mcp_servers: dict[str, dict[str, Any]],
     plugin_ops: dict[str, tuple[str, Any]],
 ) -> None:
@@ -1272,9 +1593,12 @@ def apply_mcp_file(
                 f"Expected object for MCP server '{server_name}' in {mcp_path}"
             )
         spec = dict(raw_spec)
-        spec["autoload"] = as_bool(
-            raw_spec.get("autoload"), default=pkg["autoload_mcp"]
-        )
+        if "autoload" in entry_options:
+            spec["autoload"] = bool(entry_options["autoload"])
+        else:
+            spec["autoload"] = as_bool(
+                raw_spec.get("autoload"), default=pkg["autoload"]
+            )
         mcp_servers[server_name] = spec
         plugin_ops[server_name] = ("mcp", spec)
 
@@ -1298,15 +1622,20 @@ def main() -> int:
     if use_packages:
         env_target_pkgs = os.environ.get("SUPER_PROJECTS_TARGET_PACKAGE", "").strip()
         if env_target_pkgs:
-            target_names = env_target_pkgs.split()
+            target_refs = parse_env_target_packages(env_target_pkgs)
         elif "target_package" in override_cfg:
-            target_names = override_cfg["target_package"]
+            target_refs = override_cfg["target_package"]
         elif "target_package" in base_cfg:
-            target_names = base_cfg["target_package"]
+            target_refs = base_cfg["target_package"]
         else:
-            target_names = []
+            target_refs = []
 
-        resolved_names = resolve_package_order(packages, target_names)
+        resolved_steps = resolve_package_steps(packages, target_refs)
+        seen_resolved_ids: set[str] = set()
+        for step_id, _step_opts in resolved_steps:
+            if step_id not in seen_resolved_ids:
+                seen_resolved_ids.add(step_id)
+                resolved_names.append(step_id)
 
         prev_state = load_json_if_present(MANAGED_STATE_PATH)
         prev_skills = set(prev_state.get("skills", []))
@@ -1316,31 +1645,43 @@ def main() -> int:
         prev_agents = set(prev_state.get("agents", []))
         prev_plugins = set(prev_state.get("plugins", []))
 
-        pkg_meta: dict[str, dict[str, Any]] = {}
         group_infos: dict[Any, dict[str, Any]] = {}
         used_asset_dir_names: dict[str, Any] = {}
-        skill_sources: dict[str, tuple[str, str, Path, bool]] = {}
-        agent_sources: dict[str, tuple[str, str, Path, bool]] = {}
+        skill_sources: dict[
+            str, tuple[str, str, Path, bool, dict[str, Any], bool | None]
+        ] = {}
+        agent_sources: dict[str, tuple[str, str, Path, bool, dict[str, Any]]] = {}
         group_assets: dict[str, set[str]] = {}
         mcp_servers: dict[str, dict[str, Any]] = {}
         plugin_ops: dict[str, tuple[str, Any]] = {}
 
-        for pkg_name in resolved_names:
-            pkg = packages[pkg_name]
+        for pkg_id, entry_options in resolved_steps:
+            pkg = packages[pkg_id]
             content_root = resolve_package_content_root(pkg)
             content_root_real = content_root.resolve()
-            namespace = resolve_package_namespace(pkg)
+            namespace = resolve_package_namespace(pkg, entry_options)
             group_key: Any = (
-                (content_root_real, namespace) if namespace else ("pkg", pkg_name)
+                (content_root_real, namespace) if namespace else ("pkg", pkg_id)
             )
             if group_key not in group_infos:
-                preferred_dir = namespace.replace("-", "_") if namespace else pkg_name
+                preferred_dir = (
+                    namespace.replace("-", "_")
+                    if namespace
+                    else f"{pkg['category']}__{pkg['name']}"
+                )
                 asset_dir_name = preferred_dir
                 if (
                     asset_dir_name in used_asset_dir_names
                     and used_asset_dir_names[asset_dir_name] != group_key
                 ):
-                    asset_dir_name = pkg_name
+                    asset_dir_name = f"{pkg['category']}__{pkg['name']}"
+                    suffix = 2
+                    while (
+                        asset_dir_name in used_asset_dir_names
+                        and used_asset_dir_names[asset_dir_name] != group_key
+                    ):
+                        asset_dir_name = f"{pkg['category']}__{pkg['name']}_{suffix}"
+                        suffix += 1
                 used_asset_dir_names[asset_dir_name] = group_key
                 group_infos[group_key] = {
                     "content_root": content_root,
@@ -1352,7 +1693,6 @@ def main() -> int:
                 }
                 group_assets.setdefault(asset_dir_name, set())
             pkg_info = group_infos[group_key]
-            pkg_meta[pkg_name] = pkg_info
             assets_for_group = group_assets[pkg_info["asset_dir_name"]]
 
             # Profile selection / inline agents.md (later packages overwrite earlier).
@@ -1398,7 +1738,7 @@ def main() -> int:
                         raw_skill_entries.append((skill, content_root, True))
                     else:
                         raise SyncError(
-                            f"Skill '{skill}' declared by package '{pkg_name}' is missing {skill_dir / 'SKILL.md'}"
+                            f"Skill '{skill}' declared by package '{pkg_id}' is missing {skill_dir / 'SKILL.md'}"
                         )
             else:
                 skills_root = content_root / "skills"
@@ -1416,12 +1756,29 @@ def main() -> int:
                         (pkg["name"].replace("_", "-"), content_root, True)
                     )
 
+            if pkg["category"] == "skills" and "include" in entry_options:
+                by_name = {entry[0]: entry for entry in raw_skill_entries}
+                filtered_skills: list[tuple[str, Path, bool]] = []
+                for req_skill in entry_options["include"]:
+                    if req_skill not in by_name:
+                        raise SyncError(
+                            f"Included skill '{req_skill}' not found in package '{pkg_id}'"
+                        )
+                    filtered_skills.append(by_name[req_skill])
+                raw_skill_entries = filtered_skills
+
+            eff_disable_model_invocation: bool | None = (
+                entry_options["disable_model_invocation"]
+                if "disable_model_invocation" in entry_options
+                else pkg["disable_model_invocation"]
+            )
+
             seen_projected_skills: dict[str, str] = {}
             for raw_skill, skill_dir, is_root_skill in raw_skill_entries:
                 projected_skill = apply_namespace(raw_skill, namespace)
                 if projected_skill in seen_projected_skills:
                     raise SyncError(
-                        f"Package '{pkg_name}' has colliding projected skill name '{projected_skill}' "
+                        f"Package '{pkg_id}' has colliding projected skill name '{projected_skill}' "
                         f"from '{seen_projected_skills[projected_skill]}' and '{raw_skill}'"
                     )
                 seen_projected_skills[projected_skill] = raw_skill
@@ -1429,10 +1786,12 @@ def main() -> int:
                 if is_root_skill:
                     pkg_info["root_skill_projected"] = projected_skill
                 skill_sources[projected_skill] = (
-                    pkg_name,
+                    pkg_id,
                     raw_skill,
                     skill_dir,
                     is_root_skill,
+                    pkg_info,
+                    eff_disable_model_invocation,
                 )
 
             if not pkg_info.get("root_skill_projected"):
@@ -1458,7 +1817,7 @@ def main() -> int:
                         raw_agent_entries.append((agent, root_agent_md, True))
                     else:
                         raise SyncError(
-                            f"Subagent '{agent}' declared by package '{pkg_name}' is missing {agent_file}"
+                            f"Subagent '{agent}' declared by package '{pkg_id}' is missing {agent_file}"
                         )
             else:
                 agents_root = content_root / "agents"
@@ -1476,31 +1835,47 @@ def main() -> int:
                         (pkg["name"].replace("_", "-"), root_agent_md, True)
                     )
 
+            if pkg["category"] == "agents" and "include" in entry_options:
+                by_name = {entry[0]: entry for entry in raw_agent_entries}
+                filtered_agents: list[tuple[str, Path, bool]] = []
+                for req_agent in entry_options["include"]:
+                    if req_agent not in by_name:
+                        raise SyncError(
+                            f"Included subagent '{req_agent}' not found in package '{pkg_id}'"
+                        )
+                    filtered_agents.append(by_name[req_agent])
+                raw_agent_entries = filtered_agents
+
             seen_projected_agents: dict[str, str] = {}
             for raw_agent, agent_file, is_root_agent in raw_agent_entries:
                 projected_agent = apply_namespace(raw_agent, namespace)
                 if projected_agent in seen_projected_agents:
                     raise SyncError(
-                        f"Package '{pkg_name}' has colliding projected subagent name '{projected_agent}' "
+                        f"Package '{pkg_id}' has colliding projected subagent name '{projected_agent}' "
                         f"from '{seen_projected_agents[projected_agent]}' and '{raw_agent}'"
                     )
                 seen_projected_agents[projected_agent] = raw_agent
                 pkg_info["agent_map"][raw_agent] = projected_agent
                 agent_sources[projected_agent] = (
-                    pkg_name,
+                    pkg_id,
                     raw_agent,
                     agent_file,
                     is_root_agent,
+                    pkg_info,
                 )
 
             # MCP servers (later packages overwrite earlier entries with the same server name).
             content_mcp = content_root / "mcp.json"
             if content_mcp.is_file() or content_mcp.is_symlink():
-                apply_mcp_file(content_mcp, pkg, mcp_servers, plugin_ops)
+                apply_mcp_file(
+                    content_mcp, pkg, entry_options, mcp_servers, plugin_ops
+                )
             if pkg["source"]:
                 local_mcp = pkg["dir"] / "mcp.json"
                 if local_mcp.is_file() or local_mcp.is_symlink():
-                    apply_mcp_file(local_mcp, pkg, mcp_servers, plugin_ops)
+                    apply_mcp_file(
+                        local_mcp, pkg, entry_options, mcp_servers, plugin_ops
+                    )
 
             # Native plugins directory: explicit list when `plugins:` key is present, otherwise auto-discover.
             if pkg["has_plugins_key"]:
@@ -1509,7 +1884,7 @@ def main() -> int:
                     plugin_dir = content_root / "plugins" / plugin_name
                     if not plugin_dir.is_dir() or plugin_dir.is_symlink():
                         raise SyncError(
-                            f"Plugin '{plugin_name}' declared by package '{pkg_name}' is missing {plugin_dir}"
+                            f"Plugin '{plugin_name}' declared by package '{pkg_id}' is missing {plugin_dir}"
                         )
                     plugin_ops[plugin_name] = ("dir", plugin_dir)
             else:
@@ -1526,9 +1901,14 @@ def main() -> int:
         ensure_safe_dir(agents_skills_dir)
         ensure_safe_dir(claude_skills_dir)
 
-        for projected_skill, (pkg_name, raw_skill, src_dir, is_root_skill) in sorted(
-            skill_sources.items()
-        ):
+        for projected_skill, (
+            _pkg_id,
+            raw_skill,
+            src_dir,
+            is_root_skill,
+            pkg_info,
+            eff_dmi,
+        ) in sorted(skill_sources.items()):
             dest_dir = agents_skills_dir / projected_skill
             copy_directory_replacing(
                 src_dir,
@@ -1537,7 +1917,6 @@ def main() -> int:
                     ROOT_SKILL_EXCLUDED_TOP_ENTRIES if is_root_skill else frozenset()
                 ),
             )
-            pkg_info = pkg_meta[pkg_name]
             asset_dir_name = pkg_info["asset_dir_name"]
             assets_for_group = group_assets[asset_dir_name]
             for md_file in sorted(dest_dir.rglob("*.md")):
@@ -1547,8 +1926,10 @@ def main() -> int:
                 original_text = md_file.read_text(encoding="utf-8", errors="replace")
                 updated_text = original_text
                 if inner_rel == "SKILL.md":
-                    updated_text = rewrite_frontmatter_name(
-                        updated_text, projected_skill
+                    updated_text = rewrite_frontmatter(
+                        updated_text,
+                        projected_skill,
+                        disable_model_invocation=eff_dmi,
                     )
                 updated_text = rewrite_markdown_content(
                     updated_text,
@@ -1589,12 +1970,15 @@ def main() -> int:
         cursor_agents_dir = WORKSPACE_ROOT / ".cursor" / "agents"
         ensure_safe_dir(claude_agents_dir)
         ensure_safe_dir(cursor_agents_dir)
-        for projected_agent, (pkg_name, raw_agent, src_file, is_root_agent) in sorted(
-            agent_sources.items()
-        ):
+        for projected_agent, (
+            _pkg_id,
+            raw_agent,
+            src_file,
+            is_root_agent,
+            pkg_info,
+        ) in sorted(agent_sources.items()):
             raw_content = src_file.read_text(encoding="utf-8")
-            named_content = rewrite_frontmatter_name(raw_content, projected_agent)
-            pkg_info = pkg_meta[pkg_name]
+            named_content = rewrite_frontmatter(raw_content, projected_agent)
             asset_dir_name = pkg_info["asset_dir_name"]
             assets_for_group = group_assets[asset_dir_name]
             agent_src_rel = "agent.md" if is_root_agent else f"agents/{raw_agent}.md"
@@ -1687,20 +2071,18 @@ def main() -> int:
     if copy_profile:
         env_profile = os.environ.get("SUPER_PROJECTS_AGENT_PROFILE", "").strip()
         selected_profile_source: Path | None = None
-        if "agent_profile" in base_cfg and base_cfg["agent_profile"]:
-            base_name = base_cfg["agent_profile"][-1]
+        if base_cfg.get("agent_profile"):
+            base_name = base_cfg["agent_profile"]
             if base_name.lower() != "none":
                 selected_profile_source = resolve_profile_template(base_name, packages)
         if pkg_profile_set:
             selected_profile_source = pkg_profile_source
         if "agent_profile" in override_cfg:
-            ov_vals = override_cfg["agent_profile"]
-            if not ov_vals or ov_vals[-1].lower() == "none":
+            ov_val = override_cfg["agent_profile"]
+            if not ov_val or ov_val.lower() == "none":
                 selected_profile_source = None
             else:
-                selected_profile_source = resolve_profile_template(
-                    ov_vals[-1], packages
-                )
+                selected_profile_source = resolve_profile_template(ov_val, packages)
         if env_profile:
             if env_profile.lower() == "none":
                 selected_profile_source = None

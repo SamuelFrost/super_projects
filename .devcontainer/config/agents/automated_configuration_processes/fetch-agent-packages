@@ -2,7 +2,7 @@
 # Build-time fetcher for pinned external agent packages (runs in Dockerfile `agent-packages` stage).
 #
 # Environment / arguments:
-#   ENABLED_AGENT_PACKAGES  Space-separated package names that declare `source:` in package.yaml
+#   ENABLED_AGENT_PACKAGES  Space-separated `<category>/<name>` package IDs that declare `source:` in package.yaml
 #   PACKAGES_DIR            Root of package directories (default: /src/packages)
 #   STAGE_DIR               Output staging root (default: /stage)
 #   CACHE_DIR               Cache directory for downloaded archives (default: /tmp/agent-pkg-cache)
@@ -46,10 +46,25 @@ strip_quotes() {
   printf '%s' "$_val"
 }
 
-validate_package_name() {
+validate_package_id() {
   case "$1" in
+    agent_profiles/* | mcps/* | skills/* | agents/* | custom_packages/*) ;;
+    *)
+      printf 'fetch-agent-packages: package id "%s" must be "<category>/<name>"\n' "$1" >&2
+      exit 1
+      ;;
+  esac
+  _cat=${1%%/*}
+  _name=${1#*/}
+  case "$_name" in
     '' | [!a-z]* | *[!a-z0-9_]*)
-      printf 'fetch-agent-packages: invalid package name "%s"\n' "$1" >&2
+      printf 'fetch-agent-packages: invalid package name "%s" in "%s"\n' "$_name" "$1" >&2
+      exit 1
+      ;;
+  esac
+  case "$_name" in
+    */*)
+      printf 'fetch-agent-packages: invalid package id "%s"\n' "$1" >&2
       exit 1
       ;;
   esac
@@ -114,37 +129,24 @@ read_manifest_field() {
 
 find_manifest() {
   _target=$1
-  _found=""
-  set +f
-  for _cat_dir in "${packages_dir}"/*; do
-    [ -d "$_cat_dir" ] || continue
-    if [ -L "$_cat_dir" ]; then
-      set -f
-      printf 'fetch-agent-packages: refusing to scan symlinked category "%s"\n' "$_cat_dir" >&2
-      exit 1
-    fi
-    _pkg_dir="${_cat_dir}/${_target}"
-    _candidate="${_pkg_dir}/package.yaml"
-    if [ -L "$_pkg_dir" ] || [ -L "$_candidate" ]; then
-      set -f
-      printf 'fetch-agent-packages: refusing to read symlinked package "%s"\n' "$_target" >&2
-      exit 1
-    fi
-    if [ -f "$_candidate" ]; then
-      if [ -n "$_found" ]; then
-        set -f
-        printf 'fetch-agent-packages: duplicate package "%s" (%s and %s)\n' "$_target" "$_found" "$_candidate" >&2
-        exit 1
-      fi
-      _found="$_candidate"
-    fi
-  done
-  set -f
-  if [ -z "$_found" ]; then
-    printf 'fetch-agent-packages: package manifest not found for "%s" under %s\n' "$_target" "$packages_dir" >&2
+  _cat=${_target%%/*}
+  _name=${_target#*/}
+  _cat_dir="${packages_dir}/${_cat}"
+  _pkg_dir="${_cat_dir}/${_name}"
+  _candidate="${_pkg_dir}/package.yaml"
+  if [ -L "$_cat_dir" ]; then
+    printf 'fetch-agent-packages: refusing to scan symlinked category "%s"\n' "$_cat_dir" >&2
     exit 1
   fi
-  printf '%s' "$_found"
+  if [ -L "$_pkg_dir" ] || [ -L "$_candidate" ]; then
+    printf 'fetch-agent-packages: refusing to read symlinked package "%s"\n' "$_target" >&2
+    exit 1
+  fi
+  if [ ! -f "$_candidate" ]; then
+    printf 'fetch-agent-packages: package manifest not found for "%s" at %s\n' "$_target" "$_candidate" >&2
+    exit 1
+  fi
+  printf '%s' "$_candidate"
 }
 
 ensure_extracted_source() {
@@ -205,7 +207,7 @@ ensure_extracted_source() {
 }
 
 for pkg_name in $enabled_packages; do
-  validate_package_name "$pkg_name"
+  validate_package_id "$pkg_name"
   manifest_path=$(find_manifest "$pkg_name")
   source_url=$(read_manifest_field "$manifest_path" source)
   revision=$(read_manifest_field "$manifest_path" revision)

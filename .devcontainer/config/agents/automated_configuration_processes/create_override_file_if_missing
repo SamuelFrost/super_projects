@@ -15,6 +15,8 @@ if [ ! -e "./target_package.config.override.yaml" ]; then
 # See target_package.config.override.example.yaml for examples.
 #
 # agent_profile: meta_development_super_projects_agent
-# target_package: super_projects_meta_development
+# target_package:
+#   custom_packages:
+#     - super_projects_meta_development
 EOF
 fi

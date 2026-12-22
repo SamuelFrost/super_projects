@@ -10,7 +10,7 @@ Each package under `.devcontainer/config/agents/packages/<category>/<package_nam
 projects only the asset type for its category; `custom_packages/` may combine any
 mix of:
 - `agent_profile: <pkg>` or inline `agents.md` (copied to `/workspaces/agents.md` only if missing)
-- `skills/` (explicit `skills:` list, `skills: none`, or auto-discovered `<skill>/skill.md` / upstream `SKILL.md`; projected as `SKILL.md`)
+- `skills/` (explicit `skills:` list, `skills: none`, or auto-discovered `<skill>/SKILL.md`)
 - `agents/` (explicit `agents:` list, `agents: none`, or auto-discovered `<agent>.md` subagents)
 - `plugins/` (explicit `plugins:` list, `plugins: none`, or auto-discovered `<plugin>/` directories)
 - `mcp.json` (MCP server definitions projected to all 7 supported AI tools; `mcp: none` skips in `custom_packages/`)
@@ -87,9 +87,7 @@ INLINE_MD_LINK_RE = re.compile(
 )
 REF_MD_LINK_RE = re.compile(r"^([ \t]*\[[^\]]+\]:[ \t]*)(<?)([^\s>]+)(>?)(.*)$")
 BACKTICK_REL_PATH_RE = re.compile(r"`(\.\.?/[^`\s]+)`")
-TEMPLATE_SKILL_REL_RE = re.compile(
-    r"^\.\./(<(?:name|skill|skill-name)>)/(?:SKILL|skill)\.md$"
-)
+TEMPLATE_SKILL_REL_RE = re.compile(r"^\.\./(<(?:name|skill|skill-name)>)/SKILL\.md$")
 
 EXCLUDED_ASSET_TOP_DIRS = frozenset(
     {
@@ -972,27 +970,6 @@ def is_excluded_asset_rel(rel_path: str) -> bool:
     return False
 
 
-def find_skill_entry_file(directory: Path) -> Path | None:
-    """Return lowercase `skill.md` or uppercase `SKILL.md` in directory, rejecting symlinks/ambiguity."""
-    lower = directory / "skill.md"
-    upper = directory / "SKILL.md"
-    if lower.is_symlink() or upper.is_symlink():
-        raise SyncError(f"Refusing to read symlinked skill file in {directory}")
-    has_lower = lower.is_file()
-    has_upper = upper.is_file()
-    if has_lower and has_upper:
-        if not os.path.samefile(lower, upper):
-            raise SyncError(
-                f"Ambiguous skill directory {directory}: contains both skill.md and SKILL.md"
-            )
-        return lower
-    if has_lower:
-        return lower
-    if has_upper:
-        return upper
-    return None
-
-
 def resolve_relative_url(
     raw_url: str,
     src_rel: str,
@@ -1038,10 +1015,7 @@ def resolve_relative_url(
         if raw_skill not in pkg_info["skill_map"]:
             return raw_url
         projected_skill = pkg_info["skill_map"][raw_skill]
-        rest_parts = list(parts[2:])
-        if len(rest_parts) == 1 and rest_parts[0] == "skill.md":
-            rest_parts[0] = "SKILL.md"
-        rest = "/".join(rest_parts)
+        rest = "/".join(parts[2:])
         dest_target_rel = (
             f".agents/skills/{projected_skill}/{rest}"
             if rest
@@ -1063,9 +1037,8 @@ def resolve_relative_url(
         and parts[0] not in ROOT_SKILL_EXCLUDED_TOP_ENTRIES
         and not is_excluded_asset_rel(resolved_src)
     ):
-        target_rel = "SKILL.md" if resolved_src == "skill.md" else resolved_src
         dest_target_rel = (
-            f".agents/skills/{pkg_info['root_skill_projected']}/{target_rel}"
+            f".agents/skills/{pkg_info['root_skill_projected']}/{resolved_src}"
         )
     else:
         if is_excluded_asset_rel(resolved_src):
@@ -1722,7 +1695,7 @@ def main() -> int:
         group_infos: dict[Any, dict[str, Any]] = {}
         used_asset_dir_names: dict[str, Any] = {}
         skill_sources: dict[
-            str, tuple[str, str, Path, bool, dict[str, Any], bool | None, str]
+            str, tuple[str, str, Path, bool, dict[str, Any], bool | None]
         ] = {}
         agent_sources: dict[str, tuple[str, str, Path, bool, dict[str, Any]]] = {}
         group_assets: dict[str, set[str]] = {}
@@ -1800,60 +1773,46 @@ def main() -> int:
                         pkg_profile_source = local_agents_md
 
             # Skills: explicit list when `skills:` key is present, otherwise auto-discover.
-            # Supports both `skills/<skill>/skill.md` (or upstream `SKILL.md`) and root `skill.md` / `SKILL.md`.
+            # Supports both `skills/<skill>/SKILL.md` and single-skill root `SKILL.md`.
             if "skills" in projected_kinds:
-                raw_skill_entries: list[tuple[str, Path, bool, str]] = []
-                root_skill_file = find_skill_entry_file(content_root)
+                raw_skill_entries: list[tuple[str, Path, bool]] = []
+                root_skill_md = content_root / "SKILL.md"
+                has_root_skill = (
+                    root_skill_md.is_file() and not root_skill_md.is_symlink()
+                )
                 if pkg["has_skills_key"]:
                     for skill in pkg["skills"]:
                         validate_safe_relative_name(skill, "skill")
                         skill_dir = content_root / "skills" / skill
-                        skill_entry = (
-                            find_skill_entry_file(skill_dir)
-                            if skill_dir.is_dir() and not skill_dir.is_symlink()
-                            else None
-                        )
-                        if skill_entry is not None:
-                            raw_skill_entries.append(
-                                (skill, skill_dir, False, skill_entry.name)
-                            )
-                        elif len(pkg["skills"]) == 1 and root_skill_file is not None:
-                            raw_skill_entries.append(
-                                (skill, content_root, True, root_skill_file.name)
-                            )
+                        if (skill_dir / "SKILL.md").is_file():
+                            raw_skill_entries.append((skill, skill_dir, False))
+                        elif len(pkg["skills"]) == 1 and has_root_skill:
+                            raw_skill_entries.append((skill, content_root, True))
                         else:
                             raise SyncError(
-                                f"Skill '{skill}' declared by package '{pkg_id}' is missing {skill_dir / 'skill.md'} (or SKILL.md)"
+                                f"Skill '{skill}' declared by package '{pkg_id}' is missing {skill_dir / 'SKILL.md'}"
                             )
                 else:
                     skills_root = content_root / "skills"
                     if skills_root.is_dir() and not skills_root.is_symlink():
                         for child_dir in sorted(skills_root.iterdir()):
-                            if child_dir.is_dir() and not child_dir.is_symlink():
-                                child_entry = find_skill_entry_file(child_dir)
-                                if child_entry is not None:
-                                    validate_safe_relative_name(child_dir.name, "skill")
-                                    raw_skill_entries.append(
-                                        (
-                                            child_dir.name,
-                                            child_dir,
-                                            False,
-                                            child_entry.name,
-                                        )
-                                    )
-                    if root_skill_file is not None:
+                            if (
+                                child_dir.is_dir()
+                                and not child_dir.is_symlink()
+                                and (child_dir / "SKILL.md").is_file()
+                            ):
+                                validate_safe_relative_name(child_dir.name, "skill")
+                                raw_skill_entries.append(
+                                    (child_dir.name, child_dir, False)
+                                )
+                    if has_root_skill:
                         raw_skill_entries.append(
-                            (
-                                pkg["name"].replace("_", "-"),
-                                content_root,
-                                True,
-                                root_skill_file.name,
-                            )
+                            (pkg["name"].replace("_", "-"), content_root, True)
                         )
 
                 if pkg["category"] == "skills" and "include" in entry_options:
                     by_name = {entry[0]: entry for entry in raw_skill_entries}
-                    filtered_skills: list[tuple[str, Path, bool, str]] = []
+                    filtered_skills: list[tuple[str, Path, bool]] = []
                     for req_skill in entry_options["include"]:
                         if req_skill not in by_name:
                             raise SyncError(
@@ -1869,12 +1828,7 @@ def main() -> int:
                 )
 
                 seen_projected_skills: dict[str, str] = {}
-                for (
-                    raw_skill,
-                    skill_dir,
-                    is_root_skill,
-                    entry_filename,
-                ) in raw_skill_entries:
+                for raw_skill, skill_dir, is_root_skill in raw_skill_entries:
                     projected_skill = apply_namespace(raw_skill, namespace)
                     if projected_skill in seen_projected_skills:
                         raise SyncError(
@@ -1892,7 +1846,6 @@ def main() -> int:
                         is_root_skill,
                         pkg_info,
                         eff_disable_model_invocation,
-                        entry_filename,
                     )
 
             if (
@@ -2018,7 +1971,6 @@ def main() -> int:
             is_root_skill,
             pkg_info,
             eff_dmi,
-            entry_filename,
         ) in sorted(skill_sources.items()):
             dest_dir = agents_skills_dir / projected_skill
             copy_directory_replacing(
@@ -2028,8 +1980,6 @@ def main() -> int:
                     ROOT_SKILL_EXCLUDED_TOP_ENTRIES if is_root_skill else frozenset()
                 ),
             )
-            if entry_filename != "SKILL.md":
-                os.replace(dest_dir / entry_filename, dest_dir / "SKILL.md")
             asset_dir_name = pkg_info["asset_dir_name"]
             assets_for_group = group_assets[asset_dir_name]
             for md_file in sorted(dest_dir.rglob("*.md")):
@@ -2044,13 +1994,12 @@ def main() -> int:
                         projected_skill,
                         disable_model_invocation=eff_dmi,
                     )
-                src_inner_rel = entry_filename if inner_rel == "SKILL.md" else inner_rel
                 updated_text = rewrite_markdown_content(
                     updated_text,
                     src_rel=(
-                        src_inner_rel
+                        inner_rel
                         if is_root_skill
-                        else f"skills/{raw_skill}/{src_inner_rel}"
+                        else f"skills/{raw_skill}/{inner_rel}"
                     ),
                     dest_rel=f".agents/skills/{projected_skill}/{inner_rel}",
                     pkg_name=asset_dir_name,

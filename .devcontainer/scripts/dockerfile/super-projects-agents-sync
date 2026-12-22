@@ -1,0 +1,13 @@
+#!/bin/sh
+# Re-project enabled agent packages and profile into workspace tool configs
+# without restarting the container (primarily for local packages under
+# .devcontainer/config/agents/packages/local/).
+set -eu
+
+if ! command -v python3 >/dev/null 2>&1; then
+  printf 'super-projects-agents-sync: python3 is not installed in this container.\n' >&2
+  printf 'Run "devcontainer up --remove-existing-container" to re-run agent-config-init instead.\n' >&2
+  exit 1
+fi
+
+exec python3 /workspaces/.devcontainer/config/agents/automated_configuration_processes/sync-agent-tooling.py "$@"

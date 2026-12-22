@@ -82,7 +82,11 @@ compose_tmp=$(mktemp "${COMPOSE_DIR}/.compose.user-ids.XXXXXX")
     "      UID: ${_uid}" \
     '  editor-profile-init:' \
     '    environment:' \
-    "      DEVELOPER_UID: ${_uid}"
+    "      DEVELOPER_UID: ${_uid}" \
+    '  agent-config-init:' \
+    '    build:' \
+    '      args:' \
+    "        DEVELOPER_UID: ${_uid}"
 } >"$compose_tmp"
 mv -f "$compose_tmp" "$COMPOSE_USER_IDS_FILE"
 compose_tmp=""

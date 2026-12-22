@@ -35,9 +35,13 @@ if [ -r "$resolved_features_file" ] && [ ! -L "$resolved_features_file" ]; then
       FEATURE_VSCODE_REMOTE) FEATURE_VSCODE_REMOTE=$_feature_value ;;
       FEATURE_ANTIGRAVITY) FEATURE_ANTIGRAVITY=$_feature_value ;;
       FEATURE_ANTIGRAVITY_REMOTE) FEATURE_ANTIGRAVITY_REMOTE=$_feature_value ;;
+      FEATURE_T3_CODE) FEATURE_T3_CODE=$_feature_value ;;
+      FEATURE_T3_CODE_DESKTOP) FEATURE_T3_CODE_DESKTOP=$_feature_value ;;
     esac
   done <"$resolved_features_file"
 fi
+
+sh .devcontainer/config/agents/agent_profiles/automated_configuration_processes/create_override_file_if_missing
 
 sh .devcontainer/config/naming/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/miscellaneous_overrides/automated_configuration_processes/create_override_file_if_missing
@@ -99,4 +103,6 @@ if [ "${FEATURE_ANTIGRAVITY:-false}" = true ]; then
   create_persist_dir antigravity-ide-profile
 fi
 [ "${FEATURE_ANTIGRAVITY_REMOTE:-false}" = true ] && create_persist_dir antigravity-ide-server
+[ "${FEATURE_T3_CODE:-false}" = true ] && create_persist_dir t3
+[ "${FEATURE_T3_CODE_DESKTOP:-false}" = true ] && create_persist_dir t3-desktop
 exit 0

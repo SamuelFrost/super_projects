@@ -1,10 +1,12 @@
 #!/bin/sh
 # Host initializeCommand hook.
-# Reads the feature catalog and flat single-level feature YAML files under feature_config/:
-#   1. automated_configuration_processes/supported_features.tsv (catalog of valid features and Dockerfile build arguments)
-#   2. feature_config.yaml (or SUPER_PROJECTS_CONFIG)
-#   3. feature_config.override.yaml (or SUPER_PROJECTS_CONFIG_OVERRIDE)
-#   4. Optional INSTALL_* environment variable overrides
+# Reads the feature catalog, auto-discovered agent packages, and flat single-level
+# feature YAML files under feature_config/:
+#   1. automated_configuration_processes/supported_features.tsv (container features and build args)
+#   2. ../agents/packages/*/*/package.yaml (auto-discovered agent packages, default false)
+#   3. feature_config.yaml (or SUPER_PROJECTS_CONFIG)
+#   4. feature_config.override.yaml (or SUPER_PROJECTS_CONFIG_OVERRIDE)
+#   5. Optional INSTALL_* environment variable overrides
 # Features omitted from every source stay false (no built-in default config).
 # Writes:
 #   - feature_config/automated_configuration_processes/resolved-features.env
@@ -19,6 +21,7 @@ cd "$(dirname "$0")/../../../.."
 features_directory=".devcontainer/config/feature_config"
 automation_directory="${features_directory}/automated_configuration_processes"
 catalog_file="${automation_directory}/supported_features.tsv"
+agents_packages_directory=".devcontainer/config/agents/packages"
 compose_output="${automation_directory}/compose.features.yaml"
 env_output="${automation_directory}/resolved-features.env"
 compose_tmp=""
@@ -36,7 +39,9 @@ if [ -L "$features_directory" ] || [ -L "$automation_directory" ]; then
 fi
 
 ALL_FEATURES=""
+CATALOG_FEATURES=""
 BUILD_TIME_FEATURES=""
+AGENT_PACKAGES=""
 
 set_feature() {
   feature_name=$1
@@ -55,18 +60,49 @@ get_feature() {
   eval "printf '%s' \"\${feature_${1}:-false}\""
 }
 
+get_pkg_field() {
+  eval "printf '%s' \"\${pkg_${1}_${2}:-}\""
+}
+
 get_build_arg_name() {
   eval "printf '%s' \"\${build_arg_${1}:-}\""
 }
 
-is_known_feature() {
-  candidate=$1
-  for known_feature in $ALL_FEATURES; do
-    if [ "$candidate" = "$known_feature" ]; then
+is_in_list() {
+  needle=$1
+  haystack=$2
+  for item in $haystack; do
+    if [ "$needle" = "$item" ]; then
       return 0
     fi
   done
   return 1
+}
+
+is_known_feature() {
+  is_in_list "$1" "$ALL_FEATURES"
+}
+
+trim_ws() {
+  _val=$1
+  _val=${_val#"${_val%%[! 	]*}"}
+  _val=${_val%"${_val##*[! 	]}"}
+  printf '%s' "$_val"
+}
+
+strip_quotes() {
+  raw_value=$1
+  case "$raw_value" in
+    \"*\")
+      raw_value=${raw_value#\"}
+      raw_value=${raw_value%\"}
+      ;;
+    \'*\')
+      raw_value=${raw_value#\'}
+      raw_value=${raw_value%\'}
+      ;;
+  esac
+  printf '%s' "$raw_value"
 }
 
 load_feature_catalog() {
@@ -111,6 +147,7 @@ load_feature_catalog() {
         ;;
     esac
     ALL_FEATURES="${ALL_FEATURES} ${feature_key}"
+    CATALOG_FEATURES="${CATALOG_FEATURES} ${feature_key}"
     eval "feature_${feature_key}=false"
     if [ "$arg_name" != "-" ]; then
       BUILD_TIME_FEATURES="${BUILD_TIME_FEATURES} ${feature_key}"
@@ -119,19 +156,137 @@ load_feature_catalog() {
   done <"$catalog_file"
 }
 
-strip_quotes() {
-  raw_value=$1
-  case "$raw_value" in
-    \"*\")
-      raw_value=${raw_value#\"}
-      raw_value=${raw_value%\"}
-      ;;
-    \'*\')
-      raw_value=${raw_value#\'}
-      raw_value=${raw_value%\'}
+validate_source_url() {
+  case "$1" in
+    https://*) ;;
+    *)
+      printf 'feature_config: package source must start with https:// (got "%s" in %s)\n' "$1" "$2" >&2
+      exit 1
       ;;
   esac
-  printf '%s' "$raw_value"
+  case "$1" in
+    *[!A-Za-z0-9._~:/?#@!\&=+,-]* | *' '* | *'	'*)
+      printf 'feature_config: unsafe characters in source URL "%s" (%s)\n' "$1" "$2" >&2
+      exit 1
+      ;;
+  esac
+}
+
+validate_subpath() {
+  [ -n "$1" ] || return 0
+  case "$1" in
+    /* | *../* | */.. | .. | *[!A-Za-z0-9._/-]*)
+      printf 'feature_config: invalid package path "%s" (%s)\n' "$1" "$2" >&2
+      exit 1
+      ;;
+  esac
+}
+
+validate_npm_package() {
+  [ -n "$1" ] || return 0
+  case "$1" in
+    -* | *[!A-Za-z0-9@._/:+-]* | *' '* | *'	'*)
+      printf 'feature_config: invalid npm_package spec "%s" (%s)\n' "$1" "$2" >&2
+      exit 1
+      ;;
+  esac
+}
+
+load_agent_package_manifest() {
+  manifest_path=$1
+  pkg_dir=${manifest_path%/package.yaml}
+  pkg_name=${pkg_dir##*/}
+  if [ -L "$manifest_path" ] || [ -L "$pkg_dir" ]; then
+    printf 'feature_config: refusing to read symlinked agent package %s\n' "$manifest_path" >&2
+    exit 1
+  fi
+  case "$pkg_name" in
+    '' | [!a-z]* | *[!a-z0-9_]*)
+      printf 'feature_config: invalid agent package name "%s" (%s)\n' "$pkg_name" "$manifest_path" >&2
+      exit 1
+      ;;
+  esac
+  if is_in_list "$pkg_name" "$CATALOG_FEATURES"; then
+    printf 'feature_config: agent package "%s" (%s) collides with container feature in %s\n' "$pkg_name" "$manifest_path" "$catalog_file" >&2
+    exit 1
+  fi
+  if is_in_list "$pkg_name" "$AGENT_PACKAGES"; then
+    prev_manifest=$(get_pkg_field manifest "$pkg_name")
+    printf 'feature_config: duplicate agent package "%s" (%s and %s)\n' "$pkg_name" "$prev_manifest" "$manifest_path" >&2
+    exit 1
+  fi
+
+  pkg_requires=""
+  pkg_includes=""
+  pkg_source=""
+  pkg_revision=""
+  pkg_path=""
+  pkg_npm=""
+
+  cr=$(printf '\r')
+  while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+    clean_line=${raw_line%"$cr"}
+    clean_line=${clean_line%%#*}
+    trimmed_line=$(trim_ws "$clean_line")
+    [ -n "$trimmed_line" ] || continue
+    # Skip indented YAML list items (skills:, agents:) parsed inside the container.
+    case "$clean_line" in
+      ' '* | '	'*) continue ;;
+    esac
+    case "$clean_line" in
+      *:*)
+        entry_key=$(trim_ws "${clean_line%%:*}")
+        entry_value=$(strip_quotes "$(trim_ws "${clean_line#*:}")")
+        case "$entry_key" in
+          requires) pkg_requires=$entry_value ;;
+          includes) pkg_includes=$entry_value ;;
+          source) pkg_source=$entry_value ;;
+          revision) pkg_revision=$entry_value ;;
+          path) pkg_path=$entry_value ;;
+          npm_package) pkg_npm=$entry_value ;;
+        esac
+        ;;
+    esac
+  done <"$manifest_path"
+
+  if [ -n "$pkg_source" ]; then
+    validate_source_url "$pkg_source" "$manifest_path"
+    if [ -z "$pkg_revision" ]; then
+      printf 'feature_config: external package "%s" (%s) must pin revision:\n' "$pkg_name" "$manifest_path" >&2
+      exit 1
+    fi
+    validate_subpath "$pkg_path" "$manifest_path"
+  fi
+  if [ -n "$pkg_npm" ]; then
+    validate_npm_package "$pkg_npm" "$manifest_path"
+  fi
+
+  ALL_FEATURES="${ALL_FEATURES} ${pkg_name}"
+  AGENT_PACKAGES="${AGENT_PACKAGES} ${pkg_name}"
+  eval "feature_${pkg_name}=false"
+  eval "pkg_manifest_${pkg_name}=\${manifest_path}"
+  # shellcheck disable=SC2034
+  eval "pkg_requires_${pkg_name}=\${pkg_requires}"
+  # shellcheck disable=SC2034
+  eval "pkg_includes_${pkg_name}=\${pkg_includes}"
+  eval "pkg_source_${pkg_name}=\${pkg_source}"
+  eval "pkg_npm_${pkg_name}=\${pkg_npm}"
+  : "$pkg_requires" "$pkg_includes" "$pkg_source" "$pkg_npm"
+}
+
+discover_agent_packages() {
+  if [ -L ".devcontainer/config/agents" ] || [ -L "$agents_packages_directory" ]; then
+    printf 'feature_config: refusing to scan symlinked directory %s\n' "$agents_packages_directory" >&2
+    exit 1
+  fi
+  [ -d "$agents_packages_directory" ] || return 0
+  set +f
+  for manifest_candidate in "$agents_packages_directory"/*/*/package.yaml; do
+    if [ -f "$manifest_candidate" ] || [ -L "$manifest_candidate" ]; then
+      load_agent_package_manifest "$manifest_candidate"
+    fi
+  done
+  set -f
 }
 
 load_config_file() {
@@ -144,8 +299,7 @@ load_config_file() {
     line_number=$((line_number + 1))
     clean_line=${raw_line%"$cr"}
     clean_line=${clean_line%%#*}
-    trimmed_line=${clean_line#"${clean_line%%[! 	]*}"}
-    trimmed_line=${trimmed_line%"${trimmed_line##*[! 	]}"}
+    trimmed_line=$(trim_ws "$clean_line")
     [ -n "$trimmed_line" ] || continue
 
     case "$clean_line" in
@@ -154,15 +308,10 @@ load_config_file() {
         exit 1
         ;;
       *:*)
-        entry_key=${clean_line%%:*}
-        entry_key=${entry_key#"${entry_key%%[! 	]*}"}
-        entry_key=${entry_key%"${entry_key##*[! 	]}"}
-        entry_value=${clean_line#*:}
-        entry_value=${entry_value#"${entry_value%%[! 	]*}"}
-        entry_value=${entry_value%"${entry_value##*[! 	]}"}
-        entry_value=$(strip_quotes "$entry_value")
+        entry_key=$(trim_ws "${clean_line%%:*}")
+        entry_value=$(strip_quotes "$(trim_ws "${clean_line#*:}")")
         if ! is_known_feature "$entry_key"; then
-          printf 'feature_config: unknown feature "%s" at %s:%s (see %s)\n' "$entry_key" "$config_file" "$line_number" "$catalog_file" >&2
+          printf 'feature_config: unknown feature "%s" at %s:%s (see %s and %s)\n' "$entry_key" "$config_file" "$line_number" "$catalog_file" "$agents_packages_directory" >&2
           exit 1
         fi
         set_feature "$entry_key" "$entry_value"
@@ -190,11 +339,14 @@ enable_dependency() {
   if [ "$(get_feature "$required_feature")" != true ]; then
     set_feature "$required_feature" true
     printf 'feature_config: enabling %s (required by %s)\n' "$required_feature" "$requester_feature" >&2
+    dep_changed=true
   fi
 }
 
-# 1. Load catalog from supported_features.tsv (all false), then layer config, override, and env overrides.
+# 1. Load container feature catalog + auto-discovered agent packages (all false),
+#    then layer config, override, and env overrides.
 load_feature_catalog
+discover_agent_packages
 load_config_file "${SUPER_PROJECTS_CONFIG:-${features_directory}/feature_config.yaml}"
 load_config_file "${SUPER_PROJECTS_CONFIG_OVERRIDE:-${features_directory}/feature_config.override.yaml}"
 
@@ -211,55 +363,131 @@ done
 apply_env_override INSTALL_GH github_cli
 apply_env_override INSTALL_CHATGPT_DESKTOP chatgpt_desktop
 
-# 2. Resolve direct prerequisites.
-if [ "$(get_feature docker_buildx)" = true ]; then
-  enable_dependency docker_cli docker_buildx
-fi
-if [ "$(get_feature devcontainers_cli)" = true ]; then
-  enable_dependency nodejs devcontainers_cli
-fi
-if [ "$(get_feature gemini_cli)" = true ]; then
-  enable_dependency nodejs gemini_cli
-fi
-if [ "$(get_feature antigravity_cli)" = true ]; then
-  enable_dependency curl antigravity_cli
-fi
-if [ "$(get_feature codex_cli)" = true ]; then
-  enable_dependency nodejs codex_cli
-fi
-if [ "$(get_feature vscode)" = true ]; then
-  enable_dependency desktop_gui vscode
-  enable_dependency vscode_remote vscode
-fi
-if [ "$(get_feature cursor)" = true ]; then
-  enable_dependency desktop_gui cursor
-  enable_dependency cursor_remote cursor
-fi
-if [ "$(get_feature antigravity)" = true ]; then
-  enable_dependency desktop_gui antigravity
-  enable_dependency antigravity_remote antigravity
-fi
-if [ "$(get_feature chatgpt_desktop)" = true ]; then
-  enable_dependency desktop_gui chatgpt_desktop
-fi
-if [ "$(get_feature claude_desktop)" = true ]; then
-  enable_dependency desktop_gui claude_desktop
-fi
-if [ "$(get_feature auto_start_chrome)" = true ]; then
-  enable_dependency chrome auto_start_chrome
-  enable_dependency desktop_gui auto_start_chrome
-fi
-if [ "$(get_feature chrome)" = true ]; then
-  enable_dependency curl chrome
-  enable_dependency desktop_gui chrome
-fi
-if [ "$(get_feature local_llm)" = true ]; then
-  enable_dependency python local_llm
-fi
+# 2. Resolve direct and transitive prerequisites until fixed point.
+dep_changed=true
+while [ "$dep_changed" = true ]; do
+  dep_changed=false
+
+  if [ "$(get_feature docker_buildx)" = true ]; then
+    enable_dependency docker_cli docker_buildx
+  fi
+  if [ "$(get_feature devcontainers_cli)" = true ]; then
+    enable_dependency nodejs devcontainers_cli
+  fi
+  if [ "$(get_feature gemini_cli)" = true ]; then
+    enable_dependency nodejs gemini_cli
+  fi
+  if [ "$(get_feature antigravity_cli)" = true ]; then
+    enable_dependency curl antigravity_cli
+  fi
+  if [ "$(get_feature codex_cli)" = true ]; then
+    enable_dependency nodejs codex_cli
+  fi
+  if [ "$(get_feature vscode)" = true ]; then
+    enable_dependency desktop_gui vscode
+    enable_dependency vscode_remote vscode
+  fi
+  if [ "$(get_feature cursor)" = true ]; then
+    enable_dependency desktop_gui cursor
+    enable_dependency cursor_remote cursor
+  fi
+  if [ "$(get_feature antigravity)" = true ]; then
+    enable_dependency desktop_gui antigravity
+    enable_dependency antigravity_remote antigravity
+  fi
+  if [ "$(get_feature chatgpt_desktop)" = true ]; then
+    enable_dependency desktop_gui chatgpt_desktop
+  fi
+  if [ "$(get_feature claude_desktop)" = true ]; then
+    enable_dependency desktop_gui claude_desktop
+  fi
+  if [ "$(get_feature auto_start_chrome)" = true ]; then
+    enable_dependency chrome auto_start_chrome
+    enable_dependency desktop_gui auto_start_chrome
+  fi
+  if [ "$(get_feature chrome)" = true ]; then
+    enable_dependency curl chrome
+    enable_dependency desktop_gui chrome
+  fi
+  if [ "$(get_feature local_llm)" = true ]; then
+    enable_dependency python local_llm
+  fi
+  if [ "$(get_feature auto_start_t3_code)" = true ]; then
+    enable_dependency t3_code auto_start_t3_code
+  fi
+  if [ "$(get_feature t3_code_lan)" = true ]; then
+    enable_dependency t3_code t3_code_lan
+  fi
+  if [ "$(get_feature t3_code_remote_connect)" = true ]; then
+    enable_dependency t3_code t3_code_remote_connect
+  fi
+  if [ "$(get_feature t3_code_desktop)" = true ]; then
+    enable_dependency desktop_gui t3_code_desktop
+    enable_dependency t3_code t3_code_desktop
+  fi
+  if [ "$(get_feature t3_code)" = true ]; then
+    enable_dependency curl t3_code
+  fi
+  if [ "$(get_feature harness2)" = true ]; then
+    enable_dependency python harness2
+  fi
+
+  for pkg_name in $AGENT_PACKAGES; do
+    if [ "$(get_feature "$pkg_name")" != true ]; then
+      continue
+    fi
+    pkg_inc=$(get_pkg_field includes "$pkg_name")
+    for included_pkg in $pkg_inc; do
+      if ! is_in_list "$included_pkg" "$AGENT_PACKAGES"; then
+        printf 'feature_config: package "%s" includes unknown package "%s"\n' "$pkg_name" "$included_pkg" >&2
+        exit 1
+      fi
+      enable_dependency "$included_pkg" "$pkg_name"
+    done
+    pkg_req=$(get_pkg_field requires "$pkg_name")
+    for req_feature in $pkg_req; do
+      if ! is_in_list "$req_feature" "$CATALOG_FEATURES"; then
+        printf 'feature_config: package "%s" requires unknown container feature "%s"\n' "$pkg_name" "$req_feature" >&2
+        exit 1
+      fi
+      enable_dependency "$req_feature" "$pkg_name"
+    done
+  done
+done
 
 any_desktop_ide=false
 if [ "$(get_feature vscode)" = true ] || [ "$(get_feature cursor)" = true ] || [ "$(get_feature antigravity)" = true ]; then
   any_desktop_ide=true
+fi
+
+any_agent_tooling=false
+if [ "$(get_feature agent_profile)" = true ]; then
+  any_agent_tooling=true
+fi
+enabled_external_agent_packages=""
+enabled_npm_agent_packages=""
+for pkg_name in $AGENT_PACKAGES; do
+  if [ "$(get_feature "$pkg_name")" = true ]; then
+    any_agent_tooling=true
+    pkg_src=$(get_pkg_field source "$pkg_name")
+    if [ -n "$pkg_src" ]; then
+      enabled_external_agent_packages="${enabled_external_agent_packages} ${pkg_name}"
+    fi
+    pkg_npm=$(get_pkg_field npm "$pkg_name")
+    if [ -n "$pkg_npm" ] && ! is_in_list "$pkg_npm" "$enabled_npm_agent_packages"; then
+      enabled_npm_agent_packages="${enabled_npm_agent_packages} ${pkg_npm}"
+    fi
+  fi
+done
+enabled_external_agent_packages=$(trim_ws "$enabled_external_agent_packages")
+enabled_npm_agent_packages=$(trim_ws "$enabled_npm_agent_packages")
+if [ -n "$enabled_external_agent_packages" ]; then
+  enabled_external_agent_packages=$(printf '%s\n' "$enabled_external_agent_packages" | tr ' ' '\n' | sort | tr '\n' ' ')
+  enabled_external_agent_packages=$(trim_ws "$enabled_external_agent_packages")
+fi
+if [ -n "$enabled_npm_agent_packages" ]; then
+  enabled_npm_agent_packages=$(printf '%s\n' "$enabled_npm_agent_packages" | tr ' ' '\n' | sort | tr '\n' ' ')
+  enabled_npm_agent_packages=$(trim_ws "$enabled_npm_agent_packages")
 fi
 
 build_target=minimal
@@ -269,8 +497,11 @@ for build_feature in $BUILD_TIME_FEATURES; do
     break
   fi
 done
+if [ -n "$enabled_npm_agent_packages" ]; then
+  build_target=devcontainer
+fi
 
-# 3. Write resolved-features.env for sibling initializeCommand hooks.
+# 3. Write resolved-features.env for sibling initializeCommand hooks and agent-config-init.
 env_tmp=$(mktemp "${automation_directory}/.resolved-features.XXXXXX")
 {
   printf '%s\n' '# Written by write-compose-features. Do not edit.'
@@ -279,6 +510,7 @@ env_tmp=$(mktemp "${automation_directory}/.resolved-features.XXXXXX")
     printf 'FEATURE_%s=%s\n' "$upper_name" "$(get_feature "$feature_name")"
   done
   printf 'FEATURE_ANY_DESKTOP_IDE=%s\n' "$any_desktop_ide"
+  printf 'FEATURE_ANY_AGENT_TOOLING=%s\n' "$any_agent_tooling"
   printf 'FEATURE_BUILD_TARGET=%s\n' "$build_target"
 } >"$env_tmp"
 
@@ -357,6 +589,12 @@ fi
 if [ "$(get_feature antigravity_remote)" = true ]; then
   add_dual_volume antigravity-ide-server-state /home/developer/.antigravity-ide-server antigravity-ide-server
 fi
+if [ "$(get_feature t3_code)" = true ]; then
+  add_dual_volume t3-data /home/developer/.t3 t3
+fi
+if [ "$(get_feature t3_code_desktop)" = true ]; then
+  add_dual_volume t3-desktop-state /home/developer/.config/t3code-v2 t3-desktop
+fi
 
 # 5. Write compose.features.yaml.
 compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
@@ -372,6 +610,8 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
       arg_name=$(get_build_arg_name "$build_feature")
       printf '        %s: "%s"\n' "$arg_name" "$(get_feature "$build_feature")"
     done
+    printf '        ENABLED_AGENT_PACKAGES: "%s"\n' "$enabled_external_agent_packages"
+    printf '        ENABLED_NPM_AGENT_PACKAGES: "%s"\n' "$enabled_npm_agent_packages"
   fi
 
   printf '%s\n' '    environment:'
@@ -381,6 +621,9 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
   fi
   printf '      SUPER_PROJECTS_START_VNC: "%s"\n' "$(get_feature desktop_gui)"
   printf '      SUPER_PROJECTS_AUTO_START_CHROME: "%s"\n' "$(get_feature auto_start_chrome)"
+  printf '      SUPER_PROJECTS_AUTO_START_T3_CODE: "%s"\n' "$(get_feature auto_start_t3_code)"
+  printf '      SUPER_PROJECTS_T3_CODE_LAN: "%s"\n' "$(get_feature t3_code_lan)"
+  printf '      SUPER_PROJECTS_T3_CODE_REMOTE_CONNECT: "%s"\n' "$(get_feature t3_code_remote_connect)"
   if [ "$(get_feature vscode)" = true ]; then
     printf '%s\n' '      EDITOR: "code"'
   elif [ "$(get_feature vim)" = true ]; then
@@ -392,10 +635,25 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
     printf '%s\n' '      OLLAMA_CONTEXT_LENGTH: "8192"'
   fi
 
-  if [ "$any_desktop_ide" = true ]; then
+  if [ "$(get_feature t3_code)" = true ]; then
+    printf '%s\n' '    ports:'
+    if [ "$(get_feature t3_code_lan)" = true ]; then
+      printf '%s\n' '      - "0.0.0.0:3773:3773"'
+    else
+      printf '%s\n' '      - "127.0.0.1:3773:3773"'
+    fi
+  fi
+
+  if [ "$any_desktop_ide" = true ] || [ "$any_agent_tooling" = true ]; then
     printf '%s\n' '    depends_on:'
-    printf '%s\n' '      editor-profile-init:'
-    printf '%s\n' '        condition: service_completed_successfully'
+    if [ "$any_desktop_ide" = true ]; then
+      printf '%s\n' '      editor-profile-init:'
+      printf '%s\n' '        condition: service_completed_successfully'
+    fi
+    if [ "$any_agent_tooling" = true ]; then
+      printf '%s\n' '      agent-config-init:'
+      printf '%s\n' '        condition: service_completed_successfully'
+    fi
   fi
 
   if [ -n "$devcontainer_volume_lines" ]; then
@@ -415,6 +673,18 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
     fi
     if [ "$(get_feature antigravity)" = true ]; then
       printf '%s\n' '      - antigravity-ide-profile-state:/profiles/antigravity-ide'
+    fi
+  fi
+
+  if [ "$any_agent_tooling" = true ]; then
+    printf '%s\n' '  agent-config-init:'
+    printf '%s\n' '    profiles: !reset []'
+    printf '%s\n' '    build:'
+    printf '%s\n' '      args:'
+    printf '        ENABLED_AGENT_PACKAGES: "%s"\n' "$enabled_external_agent_packages"
+    if [ "$(get_feature t3_code)" = true ]; then
+      printf '%s\n' '    volumes:'
+      printf '%s\n' '      - "t3-data:/home/developer/.t3"'
     fi
   fi
 

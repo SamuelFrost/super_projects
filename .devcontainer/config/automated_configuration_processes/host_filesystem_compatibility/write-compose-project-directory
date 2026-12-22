@@ -96,6 +96,9 @@ compose_tmp=$(mktemp "${COMPOSE_DIR}/.compose.project-directory.XXXXXX")
     '    environment:' \
     "      HOST_WORKSPACE_DIR: ${_env}" \
     '    volumes:' \
+    "      - ${_mount}" \
+    '  agent-config-init:' \
+    '    volumes:' \
     "      - ${_mount}"
 } >"$compose_tmp"
 mv -f "$compose_tmp" "$COMPOSE_FILE"

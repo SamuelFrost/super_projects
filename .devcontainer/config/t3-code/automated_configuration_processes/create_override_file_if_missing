@@ -18,7 +18,10 @@ if [ ! -e "./t3-code.config.override.yaml" ]; then
 # host: "0.0.0.0"
 # port: "3773"
 # start_command: "t3 serve --host {host} --port {port}"
+# environment_name: ""
 # remote_connect_hint: false
+# auto_request_remote_connect: false
+# remote_connect_email: "git"
 # extra_ca_certs: ""
 EOF
 fi

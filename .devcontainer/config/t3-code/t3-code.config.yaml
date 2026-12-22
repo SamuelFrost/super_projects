@@ -22,10 +22,24 @@ port: "3773"
 # produced Compose file displays the concrete command.
 start_command: "t3 serve --host {host} --port {port}"
 
+# Optional friendly environment name applied via `t3 environment name` on startup.
+# Leave empty to keep T3 Code's default name.
+environment_name: ""
+
 # Print a one-time `t3 connect` setup hint on boot when T3 Connect is not linked.
 # T3 Connect depends on `cloudflared`, which `t3_code: true` automatically enables
 # so `/usr/local/bin/cloudflared` is installed in the image instead of downloading into ~/.t3.
 remote_connect_hint: false
+
+# Automatically send a credential-free T3 Connect enrollment request (`t3 connect --for <email>`)
+# on container startup when not yet linked, and print any pending verification code.
+# Approve from another signed-in device; `t3 serve` connects automatically once approved.
+auto_request_remote_connect: false
+
+# Target T3 account email when `auto_request_remote_connect: true`.
+# "git" resolves container `git config user.email` first and falls back to the host
+# `git config user.email` captured during initializeCommand. Set an explicit email to override.
+remote_connect_email: "git"
 
 # Optional path to a self-signed or private HTTPS certificate inside the
 # container so `t3 environment link` trusts another T3 Code server on your

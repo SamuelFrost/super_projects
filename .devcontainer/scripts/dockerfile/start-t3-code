@@ -1,19 +1,123 @@
 #!/bin/bash
 # Start the T3 Code server in the background when enabled via auto_start_t3_code.
+# Pass --connect-status (used by devcontainer.json postStartCommand) to apply the
+# environment name and handle/display T3 Connect enrollment without starting a server.
 set -euo pipefail
 
 if ! command -v t3 >/dev/null 2>&1; then
   exit 0
 fi
 
+mode="start"
+if [ "${1:-}" = "--connect-status" ]; then
+  mode="connect-status"
+fi
+
 t3_host="${T3CODE_HOST:-0.0.0.0}"
 t3_port="${T3CODE_PORT:-3773}"
 t3_start_command="${T3CODE_START_COMMAND:-t3 serve --host ${t3_host} --port ${t3_port}}"
+t3_environment_name="${T3CODE_ENVIRONMENT_NAME:-}"
 t3_remote_hint="${T3CODE_REMOTE_CONNECT_HINT:-false}"
+t3_auto_request_connect="${T3CODE_AUTO_REQUEST_REMOTE_CONNECT:-false}"
+t3_remote_connect_email="${T3CODE_REMOTE_CONNECT_EMAIL:-git}"
+t3_remote_connect_email_fallback="${T3CODE_REMOTE_CONNECT_EMAIL_FALLBACK:-}"
+
+apply_environment_name() {
+  if [ -z "$t3_environment_name" ]; then
+    return 0
+  fi
+  local current_name
+  current_name=$(t3 environment name 2>/dev/null | head -n 1 || true)
+  if [ "$current_name" != "$t3_environment_name" ]; then
+    t3 environment name "$t3_environment_name" >/dev/null || true
+  fi
+}
+
+resolve_remote_connect_email() {
+  if [ -n "$t3_remote_connect_email" ] && [ "$t3_remote_connect_email" != "git" ]; then
+    printf '%s' "$t3_remote_connect_email"
+    return 0
+  fi
+  if command -v git >/dev/null 2>&1; then
+    local git_email
+    git_email=$(git -C /workspaces config --get user.email 2>/dev/null || git config --get user.email 2>/dev/null || true)
+    if [ -n "$git_email" ]; then
+      printf '%s' "$git_email"
+      return 0
+    fi
+  fi
+  printf '%s' "$t3_remote_connect_email_fallback"
+}
+
+run_t3_connect_logic() {
+  local connect_json
+  connect_json=$(t3 connect status --json 2>/dev/null || true)
+
+  # `t3 status` prints "on · your T3 account" rather than "connected", so inspect JSON.
+  if printf '%s' "$connect_json" | grep -Eq '"(linked|authenticated|desired)"[[:space:]]*:[[:space:]]*true'; then
+    if [ "$t3_auto_request_connect" = "true" ] || [ "$t3_remote_hint" = "true" ]; then
+      if printf '%s' "$connect_json" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"reachable"'; then
+        echo "T3 Connect: reachable."
+      else
+        echo "T3 Connect: authorized (tunnel connecting in background; check 't3 connect status')."
+      fi
+    fi
+    return 0
+  fi
+
+  if [ "$t3_auto_request_connect" = "true" ]; then
+    local req_json
+    req_json=$(t3 connect request status --json 2>/dev/null || true)
+    if printf '%s' "$req_json" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"(pending|approved)"'; then
+      t3 connect request status || true
+      return 0
+    fi
+
+    local target_email
+    target_email=$(resolve_remote_connect_email)
+    if ! printf '%s' "$target_email" | grep -Eq '^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$'; then
+      echo "T3 Connect auto-request skipped: no git user.email configured. Set 'git config --global user.email <you@example.com>' or set 'remote_connect_email' in .devcontainer/config/t3-code/t3-code.config.override.yaml."
+      return 0
+    fi
+
+    t3 connect --for "$target_email" || true
+    return 0
+  fi
+
+  if [ "$t3_remote_hint" = "true" ]; then
+    echo "T3 Connect: run 't3 connect link --headless' (or 't3 connect --for <email>') inside the container once to link your T3 account (persisted in ~/.t3)."
+    if ! command -v cloudflared >/dev/null 2>&1; then
+      echo "T3 Connect depends on cloudflared: enable 'cloudflared: true' in .devcontainer/config/feature_config/feature_config.override.yaml to install it in the image."
+    fi
+  fi
+}
+
+handle_t3_connect() {
+  if command -v flock >/dev/null 2>&1; then
+    (
+      umask 077
+      exec 9>/tmp/t3-connect-init.lock
+      if flock -w 15 9; then
+        run_t3_connect_logic
+      fi
+    ) || true
+  else
+    run_t3_connect_logic
+  fi
+}
+
+if [ "$mode" = "connect-status" ]; then
+  apply_environment_name
+  handle_t3_connect
+  exit 0
+fi
+
+apply_environment_name
 
 # Skip starting if something is already listening on the configured port.
 if command -v curl >/dev/null 2>&1 && curl -fsS -o /dev/null "http://127.0.0.1:${t3_port}/" 2>/dev/null; then
   echo "T3 Code already running: http://localhost:${t3_port}"
+  handle_t3_connect
   exit 0
 fi
 
@@ -49,11 +153,4 @@ fi
 echo "Startup command: ${t3_start_command}"
 echo "Run 't3 pair' in the container to generate a one-time pairing URL / QR code."
 
-if [ "$t3_remote_hint" = "true" ]; then
-  if ! t3 status 2>/dev/null | grep -qi 'connect.*connected'; then
-    echo "T3 Connect: run 't3 connect link --headless' (or 't3 connect') inside the container once to link your T3 account (persisted in ~/.t3)."
-    if ! command -v cloudflared >/dev/null 2>&1; then
-      echo "T3 Connect depends on cloudflared: enable 'cloudflared: true' in .devcontainer/config/feature_config/feature_config.override.yaml to install it in the image."
-    fi
-  fi
-fi
+handle_t3_connect

@@ -20,10 +20,19 @@
 # start_command: "t3 serve --host {host} --port {port} --tailscale-serve"
 # start_command: "t3 serve --host {host} --port {port} --log-ws-events"
 
+# Set a friendly environment name applied via `t3 environment name` on startup.
+# environment_name: "worker-1"
+
 # Print a one-time `t3 connect` hint on container startup if not linked yet.
 # T3 Connect depends on `cloudflared` (automatically enabled by `t3_code: true` so
 # `/usr/local/bin/cloudflared` is used instead of downloading into ~/.t3).
 # remote_connect_hint: true
+
+# Headless remote worker setup (no host ports exposed; enroll via `t3 connect --for <email>`):
+# publish_port: "none"
+# environment_name: "worker-1"
+# auto_request_remote_connect: true
+# remote_connect_email: "git"             # or "you@example.com" to override git user.email
 
 # Trust a self-signed or private HTTPS certificate when linking to another
 # T3 Code container on the same Docker network or LAN.

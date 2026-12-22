@@ -31,7 +31,7 @@
   // Host setup: feature config, ssh-agent, generated Compose files, and persist dirs.
   // Falls back to initializeCommand.cmd when Windows runs this via cmd.exe to support WSL.
   "initializeCommand": "sh .devcontainer/scripts/shell/initializeCommand.sh || call \"${localWorkspaceFolder}/.devcontainer/scripts/shell/initializeCommand.cmd\"",
-  "postStartCommand": "ensure-auth && { ! command -v print-cursor-worker-hint >/dev/null 2>&1 || print-cursor-worker-hint; }",
+  "postStartCommand": "ensure-auth && { ! command -v print-cursor-worker-hint >/dev/null 2>&1 || print-cursor-worker-hint; } && { ! command -v start-t3-code >/dev/null 2>&1 || start-t3-code --connect-status; }",
   "otherPortsAttributes": {
     "onAutoForward": "ignore"
   },

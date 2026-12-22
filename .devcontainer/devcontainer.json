@@ -13,8 +13,11 @@
     "config/automated_configuration_processes/ssh_agent_socket/compose.ssh-agent-socket.yaml",
     "config/automated_configuration_processes/ssh_known_hosts/compose.ssh-known-hosts.yaml",
     "config/lllm/compose.lllm.yaml",
+    "config/caddy/compose.caddy.yaml",
     "config/feature_config/automated_configuration_processes/compose.features.yaml",
+    "config/t3-code/automated_configuration_processes/compose.t3-code.yaml",
     "config/lllm/compose.lllm.override.yaml",
+    "config/caddy/compose.caddy.override.yaml",
     "config/miscellaneous_overrides/compose.miscellaneous.yaml",
     "config/miscellaneous_overrides/compose.miscellaneous.override.yaml"
   ],

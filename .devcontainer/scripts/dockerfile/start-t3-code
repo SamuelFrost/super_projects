@@ -6,9 +6,10 @@ if ! command -v t3 >/dev/null 2>&1; then
   exit 0
 fi
 
+t3_host="${T3CODE_HOST:-0.0.0.0}"
 t3_port="${T3CODE_PORT:-3773}"
-t3_lan="${SUPER_PROJECTS_T3_CODE_LAN:-false}"
-t3_remote="${SUPER_PROJECTS_T3_CODE_REMOTE_CONNECT:-false}"
+t3_start_command="${T3CODE_START_COMMAND:-t3 serve --host ${t3_host} --port ${t3_port}}"
+t3_remote_hint="${T3CODE_REMOTE_CONNECT_HINT:-false}"
 
 # Skip starting if something is already listening on the configured port.
 if command -v curl >/dev/null 2>&1 && curl -fsS -o /dev/null "http://127.0.0.1:${t3_port}/" 2>/dev/null; then
@@ -16,14 +17,9 @@ if command -v curl >/dev/null 2>&1 && curl -fsS -o /dev/null "http://127.0.0.1:$
   exit 0
 fi
 
-t3_args=(serve --host 0.0.0.0 --port "$t3_port")
-if [ "$t3_lan" = "true" ]; then
-  t3_args+=(--lan)
-fi
-
 (
   umask 077
-  nohup t3 "${t3_args[@]}" >/tmp/t3-code.log 2>&1 &
+  nohup bash -c "$t3_start_command" >/tmp/t3-code.log 2>&1 </dev/null &
   echo $! >/tmp/t3-code.pid
 )
 t3_pid=$(cat /tmp/t3-code.pid)
@@ -50,13 +46,10 @@ if [ "$ready" = "true" ]; then
 else
   echo "T3 Code starting (pid ${t3_pid}; logs: /tmp/t3-code.log): http://localhost:${t3_port}"
 fi
+echo "Startup command: ${t3_start_command}"
 echo "Run 't3 pair' in the container to generate a one-time pairing URL / QR code."
 
-if [ "$t3_lan" = "true" ]; then
-  echo "T3 Code LAN access enabled on port ${t3_port}."
-fi
-
-if [ "$t3_remote" = "true" ]; then
+if [ "$t3_remote_hint" = "true" ]; then
   if ! t3 status 2>/dev/null | grep -qi 'connect.*connected'; then
     echo "T3 Connect: run 't3 connect' (or 't3 up --connect') inside the container once to link your T3 account (persisted in ~/.t3)."
   fi

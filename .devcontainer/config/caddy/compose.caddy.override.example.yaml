@@ -1,0 +1,23 @@
+# First enable `caddy: true` in `.devcontainer/config/feature_config/feature_config.override.yaml`,
+# then copy this file to compose.caddy.override.yaml:
+#   cp .devcontainer/config/caddy/compose.caddy.override.example.yaml \
+#      .devcontainer/config/caddy/compose.caddy.override.yaml
+#
+# Do not commit compose.caddy.override.yaml (it is gitignored).
+# Do not set `profiles:` here; it overrides compose.features.yaml.
+
+services:
+  caddy:
+    environment:
+      # Hostname included in Caddy's local HTTPS certificate (defaults to devcontainer hostname).
+      # CADDY_HOST: super_projects
+      # HTTPS port and upstream for the default T3 Code reverse proxy rule in Caddyfile.
+      # CADDY_T3_CODE_HTTPS_PORT: "3774"
+      # CADDY_T3_CODE_UPSTREAM: "127.0.0.1:3773"
+
+  # Because `caddy` uses `network_mode: service:devcontainer`, publish any host-facing
+  # HTTPS ports on `devcontainer` rather than on `caddy`:
+  # devcontainer:
+  #   ports:
+  #     - "127.0.0.1:3774:3774"
+  #     - "127.0.0.1:8443:8443"

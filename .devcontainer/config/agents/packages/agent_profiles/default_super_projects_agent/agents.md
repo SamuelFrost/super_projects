@@ -169,7 +169,7 @@ The devcontainer configures tools through `.devcontainer/config/feature_config/f
 - `agent`: Cursor Agent CLI installed through the official native installer (`cursor_cli: true`, off by default).
 - `codex`: OpenAI Codex CLI installed globally with npm as `@openai/codex` (`codex_cli: true`, off by default).
 - `claude`: Claude Code CLI installed through the official native installer (`claude_cli: true`, off by default).
-- `t3`: T3 Code CLI/server control plane (`t3_code: true` and `auto_start_t3_code: true` by default; `t3_code_lan`, `t3_code_remote_connect`, and `t3_code_desktop` are opt-in).
+- `t3`: T3 Code CLI/server control plane (`t3_code: true` and `auto_start_t3_code: true` by default; `t3_code_desktop` is opt-in; port publishing, startup command, `remote_connect_hint`, and `extra_ca_certs` live in `.devcontainer/config/t3-code/t3-code.config.yaml`).
 - `harness2`: Google Research Harness² CLI (`harness2: true`, off by default).
 - Desktop IDEs (`vscode`, `cursor`, `antigravity`) and AI desktop apps (`chatgpt_desktop`, `claude_desktop`) are off by default; remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`) are enabled by default. See `.devcontainer/persist/README.md` for storage and `.devcontainer/privacy/README.md` for privacy controls.
 

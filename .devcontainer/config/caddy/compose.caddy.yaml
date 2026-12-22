@@ -1,0 +1,53 @@
+# Opt-in Caddy HTTPS reverse-proxy sidecar, sharing the devcontainer's network namespace.
+# Disabled by default via `profiles: ["caddy"]`.
+# Enable by setting `caddy: true` in .devcontainer/config/feature_config/feature_config.override.yaml
+# and recreating the container (`devcontainer up --remove-existing-container`).
+#
+# Caddy proxies local services over HTTPS using its internal CA and exports only the
+# public root certificate to .devcontainer/persist/caddy/root.crt (private keys stay
+# root-only inside the caddy-data volume).
+# Add extra HTTPS sites in gitignored Caddyfile.override; customize env vars or host
+# ports in gitignored compose.caddy.override.yaml (do not set `profiles:` there).
+
+services:
+  caddy:
+    image: caddy:2.10.2-alpine
+    profiles: ["caddy"]
+    init: true
+    restart: unless-stopped
+    depends_on:
+      - devcontainer
+    # Share the devcontainer's localhost, Docker hostname, and Compose network.
+    network_mode: service:devcontainer
+    environment:
+      # Defaults to the devcontainer's Docker hostname if unset.
+      # CADDY_HOST: super_projects
+      CADDY_T3_CODE_HTTPS_PORT: "3774"
+      CADDY_T3_CODE_UPSTREAM: "127.0.0.1:3773"
+    volumes:
+      - caddy-data:/data
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        export CADDY_HOST="$${CADDY_HOST:-$$(hostname)}"
+        caddy run --config /etc/caddy/Caddyfile --adapter caddyfile &
+        caddy_pid=$$!
+        trap 'kill -TERM "$$caddy_pid" 2>/dev/null || true' INT TERM
+        (
+          wait_seconds=0
+          while [ "$$wait_seconds" -lt 30 ]; do
+            if [ -r /data/caddy/pki/authorities/local/root.crt ]; then
+              cp /data/caddy/pki/authorities/local/root.crt /data/.root.crt.tmp
+              chmod 0644 /data/.root.crt.tmp
+              mv -f /data/.root.crt.tmp /data/root.crt
+              echo "caddy: exported local root CA to /data/root.crt (.devcontainer/persist/caddy/root.crt)"
+              break
+            fi
+            wait_seconds=$$((wait_seconds + 1))
+            sleep 1
+          done
+        ) &
+        wait "$$caddy_pid"
+
+volumes:
+  caddy-data: {}

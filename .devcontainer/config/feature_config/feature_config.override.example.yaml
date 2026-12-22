@@ -11,6 +11,7 @@
 # cursor: true
 # antigravity: true
 # localhost_forward_proxy: true
+# caddy: true
 # local_llm: true
 # antigravity_cli: true
 # claude_cli: true
@@ -19,8 +20,6 @@
 # gemini_cli: true
 # chatgpt_desktop: true
 # claude_desktop: true
-# t3_code_lan: true
-# t3_code_remote_connect: true
 # t3_code_desktop: true
 # harness2: true
 # chrome_devtools_dev_mcp: true
@@ -49,6 +48,7 @@
 # fonts_noto_cjk: false
 # auto_start_chrome: false
 # localhost_forward_proxy: false
+# caddy: false
 # local_llm: false
 # vim: false
 # vscode: false
@@ -68,7 +68,5 @@
 # use_agents_package: false
 # t3_code: false
 # auto_start_t3_code: false
-# t3_code_lan: false
-# t3_code_remote_connect: false
 # t3_code_desktop: false
 # harness2: false

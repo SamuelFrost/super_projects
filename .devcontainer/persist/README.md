@@ -28,6 +28,7 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `c
 | `gh/` | `<name>_gh-data` | `~/.config/gh` | GitHub CLI authentication |
 | `git/` | `<name>_git-config` | `~/.config/git` | Git configuration |
 | `mise/` | `<name>_mise-data` | `~/.local/share/mise` | Runtime/tool installations and caches |
+| `caddy/` | `<name>_caddy-data` | `.devcontainer/persist/caddy` (`:ro` in `devcontainer`, `/data` in `caddy`) | Caddy sidecar state (`caddy: true`); public root CA is exported to `caddy/root.crt` (private keys stay root-only) |
 | No devcontainer shortcut | `<name>_local-llm` | `/root/.ollama` in `local-llm` | Ollama downloaded models and model metadata |
 
 ## Application storage
@@ -62,7 +63,7 @@ to the container application; your account password need not enter the container
 | Cursor CLI | `NO_OPEN_BROWSER=1 agent login` | Open the printed URL and approve access. |
 | Gemini CLI | `NO_BROWSER=true gemini` | Select Google login and follow the manual URL/code prompts. |
 | Antigravity CLI | `agy login --no-browser` | Open the printed URL, sign in, and paste the authorization code (or full callback URL) into the prompt. |
-| T3 Connect | `t3 connect` (or `t3 up --connect`) | Open the printed sign-in link on any device to link this environment (requires `t3_code_remote_connect: true` or manual activation). |
+| T3 Connect | `t3 connect` (or `t3 up --connect`) | Open the printed sign-in link on any device to link this environment (set `remote_connect_hint: true` in `.devcontainer/config/t3-code/t3-code.config.override.yaml` for a startup hint, or run manually). |
 
 The resulting login state uses the volumes listed above and survives rebuilds.
 Applications refresh credentials according to provider behavior; expired or revoked

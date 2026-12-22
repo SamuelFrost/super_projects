@@ -1224,11 +1224,10 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 
 | Feature key | Build arg / Source | Default | Auto-enables | Notes |
 |---|---|---|---|---|
-| `t3_code` | `INSTALL_T3_CODE` (`0.1.17`, SHA-256 verified) | `true` | `curl` | T3 Code CLI/server control plane (`~/.t3` persisted in `t3-data`). Publishes `127.0.0.1:3773:3773`. |
-| `auto_start_t3_code` | — | `true` | `t3_code` | Starts `t3 serve` in the background on container boot. |
-| `t3_code_lan` | — | `false` | `t3_code` | Publishes `0.0.0.0:3773:3773` and passes `--lan` so phones/LAN devices can pair via `t3 pair`. |
-| `t3_code_remote_connect` | — | `false` | `t3_code` | Prints one-time `t3 connect` setup hint on boot if T3 Connect is not yet linked. |
+| `t3_code` | `INSTALL_T3_CODE` (`0.1.17`, SHA-256 verified) | `true` | `curl` | T3 Code CLI/server control plane (`~/.t3` persisted in `t3-data`). Runtime settings, host port (`127.0.0.1:3773:3773` default), startup command, T3 Connect hint, and `NODE_EXTRA_CA_CERTS` live in [`../t3-code/t3-code.config.yaml`](../t3-code/t3-code.config.yaml). |
+| `auto_start_t3_code` | — | `true` | `t3_code` | Runs `T3CODE_START_COMMAND` from `../t3-code/t3-code.config.yaml` (default `t3 serve --host 0.0.0.0 --port 3773`) in the background on container boot. |
 | `t3_code_desktop` | `INSTALL_T3_CODE_DESKTOP` (`0.1.17`, SHA-512 verified) | `false` | `desktop_gui`, `t3_code` | Installs T3 Code Linux desktop `.deb` app (`t3code.desktop`, `~/.config/t3code-v2` persisted in `t3-desktop-state`; launches with `T3CODE_HOME=/home/developer/.config/t3code-v2/t3-home` so it persists inside the same volume without colliding with `auto_start_t3_code`). |
+| `caddy` | None (runtime-only, `caddy:2.10.2-alpine`) | `false` | — | Opt-in Caddy HTTPS reverse-proxy sidecar (`network_mode: service:devcontainer`) configured in [`../caddy/`](../caddy/.directory_information.md). Defaults to proxying T3 Code on HTTPS port `3774` → `127.0.0.1:3773` and exports only the public root CA to `.devcontainer/persist/caddy/root.crt`. |
 | `harness2` | `INSTALL_HARNESS2` (pinned commit SHA) | `false` | `python` | Installs Google Research Harness² CLI (`harness2`, `harness2-demo`, etc.) + pinned `uv` in `/opt/harness2`. |
 | `copy_agent_profile_to_workspace` | — (`config/agents/target_package.config.yaml`) | `true` | — | Copies the winning `agents.md` profile to `/workspaces/agents.md` only if missing; never overwrites. |
 | `use_agents_package` | — (`config/agents/target_package.config.yaml`) | `true` | package `requires:` | Activates the target agent package(s) under `.devcontainer/config/agents/packages/<category>/`, expands `inherits:`, and projects skills, subagents, plugins, and MCP configs. |

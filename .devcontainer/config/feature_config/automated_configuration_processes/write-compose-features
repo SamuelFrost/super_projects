@@ -911,12 +911,6 @@ while [ "$dep_changed" = true ]; do
   if [ "$(get_feature auto_start_t3_code)" = true ]; then
     enable_dependency t3_code auto_start_t3_code
   fi
-  if [ "$(get_feature t3_code_lan)" = true ]; then
-    enable_dependency t3_code t3_code_lan
-  fi
-  if [ "$(get_feature t3_code_remote_connect)" = true ]; then
-    enable_dependency t3_code t3_code_remote_connect
-  fi
   if [ "$(get_feature t3_code_desktop)" = true ]; then
     enable_dependency desktop_gui t3_code_desktop
     enable_dependency t3_code t3_code_desktop
@@ -1082,11 +1076,9 @@ fi
 if [ "$(get_feature antigravity_remote)" = true ]; then
   add_dual_volume antigravity-ide-server-state /home/developer/.antigravity-ide-server antigravity-ide-server
 fi
-if [ "$(get_feature t3_code)" = true ]; then
-  add_dual_volume t3-data /home/developer/.t3 t3
-fi
-if [ "$(get_feature t3_code_desktop)" = true ]; then
-  add_dual_volume t3-desktop-state /home/developer/.config/t3code-v2 t3-desktop
+if [ "$(get_feature caddy)" = true ]; then
+  devcontainer_volume_lines="${devcontainer_volume_lines}      - \"caddy-data:/workspaces/.devcontainer/persist/caddy:ro\"
+"
 fi
 
 # 6. Write compose.features.yaml.
@@ -1114,9 +1106,6 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
   fi
   printf '      SUPER_PROJECTS_START_VNC: "%s"\n' "$(get_feature desktop_gui)"
   printf '      SUPER_PROJECTS_AUTO_START_CHROME: "%s"\n' "$(get_feature auto_start_chrome)"
-  printf '      SUPER_PROJECTS_AUTO_START_T3_CODE: "%s"\n' "$(get_feature auto_start_t3_code)"
-  printf '      SUPER_PROJECTS_T3_CODE_LAN: "%s"\n' "$(get_feature t3_code_lan)"
-  printf '      SUPER_PROJECTS_T3_CODE_REMOTE_CONNECT: "%s"\n' "$(get_feature t3_code_remote_connect)"
   if [ "$(get_feature vscode)" = true ]; then
     printf '%s\n' '      EDITOR: "code"'
   elif [ "$(get_feature vim)" = true ]; then
@@ -1126,15 +1115,6 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
     printf '%s\n' '      OLLAMA_HOST: "http://local-llm:11434"'
     printf '%s\n' '      GEMMA_MODEL: "gemma4:e2b"'
     printf '%s\n' '      OLLAMA_CONTEXT_LENGTH: "8192"'
-  fi
-
-  if [ "$(get_feature t3_code)" = true ]; then
-    printf '%s\n' '    ports:'
-    if [ "$(get_feature t3_code_lan)" = true ]; then
-      printf '%s\n' '      - "0.0.0.0:3773:3773"'
-    else
-      printf '%s\n' '      - "127.0.0.1:3773:3773"'
-    fi
   fi
 
   if [ "$any_desktop_ide" = true ] || [ "$any_devcontainer_init" = true ]; then
@@ -1176,15 +1156,16 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
       printf '%s\n' '    build:'
       printf '%s\n' '      args:'
       printf '        ENABLED_AGENT_PACKAGES: "%s"\n' "$enabled_external_agent_packages"
-      if [ "$(get_feature t3_code)" = true ]; then
-        printf '%s\n' '    volumes:'
-        printf '%s\n' '      - "t3-data:/home/developer/.t3"'
-      fi
     fi
   fi
 
   if [ "$(get_feature localhost_forward_proxy)" = true ]; then
     printf '%s\n' '  localhost_forward_proxy:'
+    printf '%s\n' '    profiles: !reset []'
+  fi
+
+  if [ "$(get_feature caddy)" = true ]; then
+    printf '%s\n' '  caddy:'
     printf '%s\n' '    profiles: !reset []'
   fi
 

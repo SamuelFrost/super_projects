@@ -79,6 +79,7 @@ validate_bind_path "$HOST_WORKSPACE_DIR"
 
 _env=$(compose_yaml_quote "$HOST_WORKSPACE_DIR")
 _mount=$(compose_yaml_quote "$HOST_WORKSPACE_DIR:/workspaces:cached")
+_caddy_mount=$(compose_yaml_quote "$HOST_WORKSPACE_DIR/.devcontainer/config/caddy:/etc/caddy:ro")
 
 compose_tmp=""
 cleanup_tmp_file() {
@@ -99,7 +100,10 @@ compose_tmp=$(mktemp "${COMPOSE_DIR}/.compose.project-directory.XXXXXX")
     "      - ${_mount}" \
     '  devcontainer-init:' \
     '    volumes:' \
-    "      - ${_mount}"
+    "      - ${_mount}" \
+    '  caddy:' \
+    '    volumes:' \
+    "      - ${_caddy_mount}"
 } >"$compose_tmp"
 mv -f "$compose_tmp" "$COMPOSE_FILE"
 compose_tmp=""

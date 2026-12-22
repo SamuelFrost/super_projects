@@ -1,0 +1,37 @@
+# Copy this file to Caddyfile.override to add your own local HTTPS reverse-proxy rules:
+#   cp .devcontainer/config/caddy/Caddyfile.override.example \
+#      .devcontainer/config/caddy/Caddyfile.override
+#
+# Do not commit Caddyfile.override (it is gitignored).
+#
+# One Caddy server can listen on as many ports and hostnames as you need; every
+# block shares the same Caddy container and `.devcontainer/persist/caddy/root.crt`.
+# - Services inside the devcontainer are reached at 127.0.0.1:<port>.
+# - Other containers on the same Docker network are reached by Docker name, and
+#   can hit any port Caddy opens without extra Compose config.
+# - For host browser access to a new Caddy port, also publish it under
+#   `services.devcontainer.ports` in `compose.caddy.override.yaml` (or
+#   `compose.miscellaneous.override.yaml`).
+# - Avoid ports already used by `devcontainer` (such as 3773, 6080, or 9223).
+
+# Multiple ports on the same Caddy server:
+# https://{$CADDY_HOST}:8443, https://localhost:8443 {
+# 	tls internal
+# 	reverse_proxy 127.0.0.1:3000
+# }
+#
+# https://{$CADDY_HOST}:8444, https://localhost:8444 {
+# 	tls internal
+# 	reverse_proxy my_api:8080
+# }
+
+# Or share one HTTPS port across multiple apps by hostname:
+# https://app1.localhost:8443 {
+# 	tls internal
+# 	reverse_proxy 127.0.0.1:3000
+# }
+#
+# https://app2.localhost:8443 {
+# 	tls internal
+# 	reverse_proxy 127.0.0.1:5173
+# }

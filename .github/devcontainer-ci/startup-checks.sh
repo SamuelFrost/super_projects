@@ -35,6 +35,7 @@ if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
       FEATURE_ANTIGRAVITY_REMOTE) FEATURE_ANTIGRAVITY_REMOTE=$_feature_value ;;
       FEATURE_T3_CODE) FEATURE_T3_CODE=$_feature_value ;;
       FEATURE_AUTO_START_T3_CODE) FEATURE_AUTO_START_T3_CODE=$_feature_value ;;
+      FEATURE_CADDY) FEATURE_CADDY=$_feature_value ;;
       FEATURE_HARNESS2) FEATURE_HARNESS2=$_feature_value ;;
       FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE) FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE=$_feature_value ;;
       FEATURE_USE_AGENTS_PACKAGE) FEATURE_USE_AGENTS_PACKAGE=$_feature_value ;;
@@ -212,6 +213,31 @@ while [ "$attempt" -lt 12 ]; do
 done
 test "$ready" -eq 1
 '
+fi
+
+if [ "${FEATURE_CADDY:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+ready=0
+attempt=0
+while [ "$attempt" -lt 15 ]; do
+  if [ -r /workspaces/.devcontainer/persist/caddy/root.crt ]; then
+    ready=1
+    break
+  fi
+  attempt=$((attempt + 1))
+  sleep 2
+done
+test "$ready" -eq 1
+'
+  if [ "${FEATURE_T3_CODE:-false}" = true ] && [ "${FEATURE_AUTO_START_T3_CODE:-false}" = true ]; then
+    # shellcheck disable=SC2016
+    devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+curl -fsS --cacert /workspaces/.devcontainer/persist/caddy/root.crt -o /dev/null https://localhost:3774/
+'
+  fi
 fi
 
 if [ "${FEATURE_HARNESS2:-false}" = true ]; then

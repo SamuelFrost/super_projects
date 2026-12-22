@@ -1,0 +1,261 @@
+#!/bin/sh
+# Generate .devcontainer/config/t3-code/automated_configuration_processes/compose.t3-code.yaml
+# from resolved-features.env, t3-code.config.yaml, and optional t3-code.config.override.yaml.
+set -eu
+
+automation_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+t3_dir=$(CDPATH= cd -- "${automation_dir}/.." && pwd)
+resolved_features="${t3_dir}/../feature_config/automated_configuration_processes/resolved-features.env"
+base_config="${t3_dir}/t3-code.config.yaml"
+override_config="${t3_dir}/t3-code.config.override.yaml"
+out_file="${automation_dir}/compose.t3-code.yaml"
+
+for path_check in "$resolved_features" "$base_config" "$override_config" "$out_file"; do
+  if [ -L "$path_check" ]; then
+    printf 't3-code: refusing to read/write through symlink %s\n' "$path_check" >&2
+    exit 1
+  fi
+done
+
+if [ ! -r "$resolved_features" ]; then
+  printf 't3-code: missing %s (run write-compose-features first)\n' "$resolved_features" >&2
+  exit 1
+fi
+
+FEATURE_T3_CODE=false
+FEATURE_AUTO_START_T3_CODE=false
+FEATURE_T3_CODE_DESKTOP=false
+FEATURE_USE_AGENTS_PACKAGE=false
+
+# Parse resolved-features.env as data without dot-sourcing a workspace-writable file.
+while IFS='=' read -r _k _v || [ -n "$_k" ]; do
+  case "$_v" in
+    true | false) ;;
+    *) continue ;;
+  esac
+  case "$_k" in
+    FEATURE_T3_CODE) FEATURE_T3_CODE=$_v ;;
+    FEATURE_AUTO_START_T3_CODE) FEATURE_AUTO_START_T3_CODE=$_v ;;
+    FEATURE_T3_CODE_DESKTOP) FEATURE_T3_CODE_DESKTOP=$_v ;;
+    FEATURE_USE_AGENTS_PACKAGE) FEATURE_USE_AGENTS_PACKAGE=$_v ;;
+  esac
+done <"$resolved_features"
+
+# Defaults (overridden by t3-code.config.yaml and t3-code.config.override.yaml).
+publish_port="127.0.0.1:3773:3773"
+host="0.0.0.0"
+port="3773"
+start_command="t3 serve --host {host} --port {port}"
+remote_connect_hint="false"
+extra_ca_certs=""
+
+trim_ws() {
+  _tw=$1
+  _tw=${_tw#"${_tw%%[![:space:]]*}"}
+  _tw=${_tw%"${_tw##*[![:space:]]}"}
+  printf '%s' "$_tw"
+}
+
+strip_unquoted_comment() {
+  _sc=$1
+  case "$_sc" in
+    *" #"*) _sc=${_sc%% \#*} ;;
+  esac
+  trim_ws "$_sc"
+}
+
+parse_yaml_scalar() {
+  _val=$(trim_ws "$1")
+  case "$_val" in
+    \"*\")
+      _val=${_val#\"}
+      _val=${_val%\"}
+      # Unescape \" and \\ inside double-quoted YAML scalars.
+      _val=$(printf '%s' "$_val" | sed 's/\\"/"/g; s/\\\\/\\/g')
+      ;;
+    \'*\')
+      _val=${_val#\'}
+      _val=${_val%\'}
+      # Unescape '' inside single-quoted YAML scalars.
+      _val=$(printf '%s' "$_val" | sed "s/''/'/g")
+      ;;
+    *)
+      _val=$(strip_unquoted_comment "$_val")
+      ;;
+  esac
+  printf '%s' "$_val"
+}
+
+load_config_file() {
+  _cfg=$1
+  [ -r "$_cfg" ] || return 0
+  _lineno=0
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    _lineno=$((_lineno + 1))
+    # Strip trailing CR for CRLF checkouts.
+    _line=$(printf '%s' "$_line" | tr -d '\r')
+    _trimmed=$(trim_ws "$_line")
+    case "$_trimmed" in
+      "" | "#"*) continue ;;
+    esac
+    case "$_trimmed" in
+      *:*) ;;
+      *)
+        printf 't3-code: invalid line %s in %s: expected key: value\n' "$_lineno" "$_cfg" >&2
+        exit 1
+        ;;
+    esac
+    _key=$(trim_ws "${_trimmed%%:*}")
+    _raw_val=${_trimmed#*:}
+    _val=$(parse_yaml_scalar "$_raw_val")
+    case "$_key" in
+      publish_port) publish_port=$_val ;;
+      host) host=$_val ;;
+      port) port=$_val ;;
+      start_command) start_command=$_val ;;
+      remote_connect_hint) remote_connect_hint=$_val ;;
+      extra_ca_certs) extra_ca_certs=$_val ;;
+      *)
+        printf 't3-code: unknown key "%s" in %s:%s\n' "$_key" "$_cfg" "$_lineno" >&2
+        exit 1
+        ;;
+    esac
+  done <"$1"
+}
+
+if [ ! -r "$base_config" ]; then
+  printf 't3-code: missing %s\n' "$base_config" >&2
+  exit 1
+fi
+load_config_file "$base_config"
+if [ -e "$override_config" ]; then
+  load_config_file "$override_config"
+fi
+
+# Validate parsed values.
+case "$remote_connect_hint" in
+  true | false) ;;
+  *)
+    printf 't3-code: remote_connect_hint must be true or false (got "%s")\n' "$remote_connect_hint" >&2
+    exit 1
+    ;;
+esac
+
+case "$port" in
+  "" | *[!0-9]*)
+    printf 't3-code: port must be an integer between 1 and 65535 (got "%s")\n' "$port" >&2
+    exit 1
+    ;;
+esac
+if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+  printf 't3-code: port must be between 1 and 65535 (got "%s")\n' "$port" >&2
+  exit 1
+fi
+
+case "$host" in
+  "" | *[[:space:]\"\']*)
+    printf 't3-code: host must be non-empty without whitespace or quotes (got "%s")\n' "$host" >&2
+    exit 1
+    ;;
+esac
+
+case "$publish_port" in
+  "" | none) ;;
+  *[[:space:]\"\']*)
+    printf 't3-code: publish_port must be "none" or a single port spec without whitespace or quotes (got "%s")\n' "$publish_port" >&2
+    exit 1
+    ;;
+esac
+
+if [ -z "$(trim_ws "$start_command")" ]; then
+  printf 't3-code: start_command must not be empty\n' >&2
+  exit 1
+fi
+
+replace_literal() {
+  _src=$1
+  _find=$2
+  _repl=$3
+  _out=""
+  while :; do
+    case "$_src" in
+      *"$_find"*)
+        _out="${_out}${_src%%"$_find"*}${_repl}"
+        _src=${_src#*"$_find"}
+        ;;
+      *)
+        _out="${_out}${_src}"
+        break
+        ;;
+    esac
+  done
+  printf '%s' "$_out"
+}
+
+yaml_escape_double_quoted() {
+  # Escape \, ", and $ (as $$ so Docker Compose does not interpolate shell vars).
+  _esc=$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/$$/g')
+  printf '%s' "$_esc"
+}
+
+expanded_start_command=$(replace_literal "$start_command" "{host}" "$host")
+expanded_start_command=$(replace_literal "$expanded_start_command" "{port}" "$port")
+
+tmp_file=$(mktemp "${automation_dir}/.compose.t3-code.XXXXXX")
+trap 'rm -f "$tmp_file"' EXIT
+
+if [ "$FEATURE_T3_CODE" != true ] && [ "$FEATURE_T3_CODE_DESKTOP" != true ]; then
+  {
+    printf '%s\n' '# Written by write-compose-t3-code. Do not edit.'
+    printf '%s\n' '# T3 Code is disabled (t3_code: false in feature_config).'
+  } >"$tmp_file"
+else
+  {
+    printf '%s\n' '# Written by write-compose-t3-code. Do not edit.'
+    printf '%s\n' '# Edit ../t3-code.config.yaml (or ../t3-code.config.override.yaml) instead.'
+    printf '%s\n' 'services:'
+    printf '%s\n' '  devcontainer:'
+    printf '%s\n' '    environment:'
+    printf '      SUPER_PROJECTS_AUTO_START_T3_CODE: "%s"\n' "$FEATURE_AUTO_START_T3_CODE"
+    printf '      T3CODE_HOST: "%s"\n' "$(yaml_escape_double_quoted "$host")"
+    printf '      T3CODE_PORT: "%s"\n' "$(yaml_escape_double_quoted "$port")"
+    printf '      T3CODE_START_COMMAND: "%s"\n' "$(yaml_escape_double_quoted "$expanded_start_command")"
+    printf '      T3CODE_REMOTE_CONNECT_HINT: "%s"\n' "$remote_connect_hint"
+    if [ -n "$extra_ca_certs" ]; then
+      printf '      NODE_EXTRA_CA_CERTS: "%s"\n' "$(yaml_escape_double_quoted "$extra_ca_certs")"
+    fi
+
+    if [ -n "$publish_port" ] && [ "$publish_port" != "none" ]; then
+      printf '%s\n' '    ports:'
+      printf '      - "%s"\n' "$(yaml_escape_double_quoted "$publish_port")"
+    fi
+
+    printf '%s\n' '    volumes:'
+    if [ "$FEATURE_T3_CODE" = true ]; then
+      printf '%s\n' '      - "t3-data:/home/developer/.t3"'
+      printf '%s\n' '      - "t3-data:/workspaces/.devcontainer/persist/t3"'
+    fi
+    if [ "$FEATURE_T3_CODE_DESKTOP" = true ]; then
+      printf '%s\n' '      - "t3-desktop-state:/home/developer/.config/t3code-v2"'
+      printf '%s\n' '      - "t3-desktop-state:/workspaces/.devcontainer/persist/t3-desktop"'
+    fi
+
+    if [ "$FEATURE_T3_CODE" = true ] && [ "$FEATURE_USE_AGENTS_PACKAGE" = true ]; then
+      printf '%s\n' '  devcontainer-init:'
+      printf '%s\n' '    volumes:'
+      printf '%s\n' '      - "t3-data:/home/developer/.t3"'
+    fi
+
+    printf '%s\n' 'volumes:'
+    if [ "$FEATURE_T3_CODE" = true ]; then
+      printf '%s\n' '  t3-data: {}'
+    fi
+    if [ "$FEATURE_T3_CODE_DESKTOP" = true ]; then
+      printf '%s\n' '  t3-desktop-state: {}'
+    fi
+  } >"$tmp_file"
+fi
+
+chmod 644 "$tmp_file"
+mv -f "$tmp_file" "$out_file"
+trap - EXIT

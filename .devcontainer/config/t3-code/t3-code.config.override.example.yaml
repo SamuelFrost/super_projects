@@ -1,0 +1,47 @@
+# Copy this file to t3-code.config.override.yaml for machine-local overrides:
+#   cp .devcontainer/config/t3-code/t3-code.config.override.example.yaml \
+#      .devcontainer/config/t3-code/t3-code.config.override.yaml
+#
+# Do not commit t3-code.config.override.yaml (it is gitignored).
+# Uncomment any line to override the matching key in t3-code.config.yaml.
+
+# Expose T3 Code on the host LAN so phones or other LAN devices can pair via `t3 pair`.
+# publish_port: "0.0.0.0:3773:3773"
+
+# Run a second clone on a separate host port (or disable host publishing with "none").
+# publish_port: "127.0.0.1:3775:3773"
+# publish_port: "none"
+
+# Customize container bind address/port or add extra `t3 serve` flags.
+# `{host}` and `{port}` expand into compose.t3-code.yaml.
+# host: "0.0.0.0"
+# port: "3773"
+# start_command: "t3 serve --host {host} --port {port} --lan"
+# start_command: "t3 serve --host {host} --port {port} --tailscale-serve"
+# start_command: "t3 serve --host {host} --port {port} --log-ws-events"
+
+# Print a one-time `t3 connect` hint on container startup if not linked yet.
+# remote_connect_hint: true
+
+# Trust a self-signed or private HTTPS certificate when linking to another
+# T3 Code container on the same Docker network or LAN.
+# (T3 Code requires HTTPS unless the other server is on localhost or Tailscale.)
+#
+# Point this at one certificate file inside the container. If you need more
+# than one certificate, combine them into a single file.
+# Note: this sets NODE_EXTRA_CA_CERTS for all Node.js tools in the container.
+#
+# Another devcontainer using the Caddy sidecar (copy its root.crt here, or point at this clone's):
+# extra_ca_certs: "/workspaces/.devcontainer/persist/caddy/root.crt"
+#
+# Another devcontainer on the same Docker network (persists across rebuilds in .devcontainer/persist/t3/):
+# extra_ca_certs: "/home/developer/.t3/tls/ca.crt"
+#
+# Temporary certificate for quick testing (cleared when the container is rebuilt):
+# extra_ca_certs: "/tmp/t3-tls/ca.crt"
+#
+# Local dev certificate created with mkcert:
+# extra_ca_certs: "/home/developer/.local/share/mkcert/rootCA.pem"
+#
+# Company / internal network certificate:
+# extra_ca_certs: "/usr/local/share/ca-certificates/company-root-ca.crt"

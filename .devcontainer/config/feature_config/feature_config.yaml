@@ -46,6 +46,7 @@ auto_start_chrome: true
 
 # Optional sidecar services
 localhost_forward_proxy: false
+caddy: false
 local_llm: false
 
 # IDEs
@@ -65,10 +66,10 @@ cursor_cli: false
 claude_cli: false
 chatgpt_desktop: false
 claude_desktop: false
+# Runtime, port publishing, and startup command live in
+# .devcontainer/config/t3-code/t3-code.config.yaml (and override).
 t3_code: true
 auto_start_t3_code: true
-t3_code_lan: false
-t3_code_remote_connect: false
 t3_code_desktop: false
 harness2: false
 

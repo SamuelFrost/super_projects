@@ -9,6 +9,8 @@ cd "$(dirname "$0")/../../.."
 sh .devcontainer/config/feature_config/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/agents/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/feature_config/automated_configuration_processes/write-compose-features
+sh .devcontainer/config/t3-code/automated_configuration_processes/create_override_file_if_missing
+sh .devcontainer/config/t3-code/automated_configuration_processes/write-compose-t3-code
 
 # Parse resolved-features.env as data without dot-sourcing a workspace-writable file.
 resolved_features_file=.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
@@ -38,6 +40,7 @@ if [ -r "$resolved_features_file" ] && [ ! -L "$resolved_features_file" ]; then
       FEATURE_ANTIGRAVITY_REMOTE) FEATURE_ANTIGRAVITY_REMOTE=$_feature_value ;;
       FEATURE_T3_CODE) FEATURE_T3_CODE=$_feature_value ;;
       FEATURE_T3_CODE_DESKTOP) FEATURE_T3_CODE_DESKTOP=$_feature_value ;;
+      FEATURE_CADDY) FEATURE_CADDY=$_feature_value ;;
     esac
   done <"$resolved_features_file"
 fi
@@ -45,6 +48,7 @@ fi
 sh .devcontainer/config/naming/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/miscellaneous_overrides/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/lllm/automated_configuration_processes/create_override_file_if_missing
+sh .devcontainer/config/caddy/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/automated_configuration_processes/ssh_agent_socket/write-compose-ssh-agent-socket
 sh .devcontainer/config/automated_configuration_processes/architecture/write-compose-architecture
 sh .devcontainer/config/automated_configuration_processes/host_filesystem_compatibility/write-compose-user-ids
@@ -104,4 +108,5 @@ fi
 [ "${FEATURE_ANTIGRAVITY_REMOTE:-false}" = true ] && create_persist_dir antigravity-ide-server
 [ "${FEATURE_T3_CODE:-false}" = true ] && create_persist_dir t3
 [ "${FEATURE_T3_CODE_DESKTOP:-false}" = true ] && create_persist_dir t3-desktop
+[ "${FEATURE_CADDY:-false}" = true ] && create_persist_dir caddy
 exit 0

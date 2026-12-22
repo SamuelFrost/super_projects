@@ -6,7 +6,7 @@ Human-readable reference for every optional `super_projects` feature.
 - **Shared team configuration:** [`feature_config.yaml`](feature_config.yaml) (flat single-level `feature: true|false` YAML).
 - **Machine-local overrides:** copy [`feature_config.override.example.yaml`](feature_config.override.example.yaml) to gitignored `feature_config.override.yaml`. Any feature omitted from both files stays `false`.
 
-Setting all 30 build-time features to `false` selects the `minimal` Ubuntu 24.04 Dockerfile target (zero `apt-get` runs; ~78 MB unpacked image size). When all 35 features (including runtime-only `*_remote` flags) are `false`, zero named volumes and zero sidecars are created; enabling any runtime-only remote IDE flag still keeps the `minimal` target while mounting that IDE's server volume. Enabling any build-time feature switches the target to `devcontainer`.
+Setting all 32 build-time features to `false` selects the `minimal` Ubuntu 24.04 Dockerfile target (zero `apt-get` runs; ~78 MB unpacked image size). When all 37 features (including runtime-only `*_remote` flags) are `false`, zero named volumes and zero sidecars are created; enabling any runtime-only remote IDE flag still keeps the `minimal` target while mounting that IDE's server volume. Enabling any build-time feature switches the target to `devcontainer`.
 
 *Note: Each "Files referencing" dropdown lists every tracked repository file outside `feature_information.md` that references that feature.*
 
@@ -21,6 +21,7 @@ Setting all 30 build-time features to `false` selects the `minimal` Ubuntu 24.04
 - [Optional sidecar services](#optional-sidecar-services)
 - [IDEs](#ides)
 - [AI CLIs and desktop apps](#ai-clis-and-desktop-apps)
+- [Mobile emulation and testing](#mobile-emulation-and-testing)
 
 ---
 
@@ -39,7 +40,7 @@ Installs `ca-certificates`, `curl`, and `gnupg` for HTTPS downloads and package 
 
 - Installs `ca-certificates`, `curl`, and `gnupg` via `apt-get` in the `runtime` image stage.
 - Switches the Dockerfile build target from `minimal` to `devcontainer` when `true`.
-- Automatically enabled when `chrome` or `antigravity_cli` is `true` (used by `/usr/local/bin/chrome` to poll the DevTools endpoint and provides `ca-certificates` for HTTPS requests in `agy`).
+- Automatically enabled when `chrome`, `antigravity_cli`, `android_emulator`, or `artemis` is `true` (used by `/usr/local/bin/chrome` to poll the DevTools endpoint and provides `ca-certificates` for HTTPS requests in `agy`, `sdkmanager`, and `artemis`).
 - Adds no named volumes or sidecar services.
 
 </details>
@@ -411,7 +412,7 @@ Installs Python 3 and the `venv` module.
 <summary>Environment effects</summary>
 
 - Installs `python3` and `python3-venv` in the `runtime` image stage.
-- Automatically enabled by `local_llm` (required to run `/opt/google-adk` for `lllm`).
+- Automatically enabled by `local_llm` (required to run `/opt/google-adk` for `lllm`) and `artemis` (required to run `/opt/artemis`).
 - Switches the Dockerfile build target from `minimal` to `devcontainer`.
 - Adds no named volumes or sidecar services.
 
@@ -1213,5 +1214,93 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 - [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
 - [`.agents/agent_profiles/default_super_projects_agent.md`](../../../.agents/agent_profiles/default_super_projects_agent.md)
 - [`.agents/agent_profiles/meta_development_super_projects_agent.md`](../../../.agents/agent_profiles/meta_development_super_projects_agent.md)
+
+</details>
+
+---
+
+## Mobile emulation and testing
+
+iOS Simulator requires macOS and Xcode and cannot run inside this Linux devcontainer. The two opt-in Android features below support both an in-container emulator (when the Docker host exposes `/dev/kvm`) and a host-run emulator or physical Android phone over `adb`.
+
+### `android_emulator`
+
+Installs `adb`, Java (`openjdk-21-jre-headless`), Android SDK Command-line Tools (`sdkmanager`, `avdmanager`), and the `start-android-emulator` helper. The emulator binary and system image download lazily on first run into a persisted volume.
+
+| Feature key | Build argument | Approx. size | Purpose | Auto-enables |
+|---|---|---|---|---|
+| `android_emulator` | `INSTALL_ANDROID_EMULATOR` | ~600 MB image + ~2 GB lazy SDK/AVD | Mobile emulator | `curl` |
+
+<details>
+<summary>Environment effects</summary>
+
+- Runs the `android-cmdline-tools` BuildKit stage to download pinned `commandlinetools-linux-17093898_latest.zip` (verified by SHA-1) into `/opt/android-cmdline-tools/cmdline-tools/latest`.
+- Installs `adb`, `openjdk-21-jre-headless`, `unzip`, and Android Emulator X11/OpenGL/audio shared libraries in its own conditional `runtime` layer.
+- Installs `/usr/local/bin/start-android-emulator` and keeps `super-projects-android-emulator.desktop` when `desktop_gui` is also `true`.
+- Declares and dual-mounts `android-sdk-state` (`/home/developer/Android/Sdk` and `.devcontainer/persist/android-sdk`) and shared `android-avd-state` (`~/.android` and `.devcontainer/persist/android-avd`, shared with `artemis`), and creates matching `.devcontainer/persist/` directories during host init.
+- Sets `ANDROID_HOME`, `ANDROID_SDK_ROOT`, and `ANDROID_AVD_HOME` in `compose.features.yaml`.
+- Runs `automated_configuration_processes/android_kvm/write-compose-android-kvm` during host init to pass `/dev/kvm` and its numeric group GID when the local Linux Docker host exposes KVM; writes an empty layer on Docker Desktop (macOS, Windows, WSL2), remote Docker hosts, or hosts without `/dev/kvm`.
+- On `x86_64` Linux hosts with `/dev/kvm`, `start-android-emulator` prompts interactively to accept Google's Android SDK licenses, installs `platform-tools`, `emulator`, and `system-images;android-35;google_apis;x86_64` into `android-sdk-state`, creates the AVD, and launches with SwiftShader software rendering (`-no-window` when `--headless` is passed or `DISPLAY` is unavailable).
+- Google does not publish an official Linux `arm64` Android Emulator binary. On `arm64` Linux or Docker Desktop without `/dev/kvm`, run the emulator or connect a physical phone on the host and point `adb` at the host `adb` server (`ADB_SERVER_SOCKET=tcp:host.docker.internal:5037`).
+- Automatically enables `curl`; switches the Dockerfile build target from `minimal` to `devcontainer`.
+
+</details>
+
+<details>
+<summary>Files referencing <code>android_emulator</code> (13)</summary>
+
+- [`.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv`](automated_configuration_processes/supported_features.tsv)
+- [`.devcontainer/config/feature_config/feature_config.yaml`](feature_config.yaml)
+- [`.devcontainer/config/feature_config/feature_config.override.example.yaml`](feature_config.override.example.yaml)
+- [`.devcontainer/config/feature_config/automated_configuration_processes/write-compose-features`](automated_configuration_processes/write-compose-features)
+- [`.devcontainer/config/automated_configuration_processes/android_kvm/write-compose-android-kvm`](../automated_configuration_processes/android_kvm/write-compose-android-kvm)
+- [`.devcontainer/Dockerfile`](../../Dockerfile)
+- [`.devcontainer/.directory_information.md`](../../.directory_information.md)
+- [`.devcontainer/scripts/shell/initializeCommand.sh`](../../scripts/shell/initializeCommand.sh)
+- [`.devcontainer/scripts/dockerfile/start-android-emulator`](../../scripts/dockerfile/start-android-emulator)
+- [`.devcontainer/desktop/super-projects-android-emulator.desktop`](../../desktop/super-projects-android-emulator.desktop)
+- [`.devcontainer/persist/README.md`](../../persist/README.md)
+- [`.devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.example.yaml`](../miscellaneous_overrides/compose.miscellaneous.override.example.yaml)
+- [`README.md`](../../../README.md)
+
+</details>
+
+### `artemis`
+
+Installs [Google Artemis](https://github.com/google/artemis) (`artemis` CLI, MCP server, and web console) plus `adb`, allowing AI assistants and test suites to drive an in-container emulator or a host-connected Android emulator/phone.
+
+| Feature key | Build argument | Approx. size | Purpose | Auto-enables |
+|---|---|---|---|---|
+| `artemis` | `INSTALL_ARTEMIS` | ~1.2 GB | Android automation / MCP | `curl`, `python` |
+
+<details>
+<summary>Environment effects</summary>
+
+- Runs conditional BuildKit stages (`artemis-source`, `artemis-frontend-builder` using `node:22-bookworm-slim`, and `artemis-venv`) pinned to commit `351ca8422f7b5b54e80a9c1ce03a222e02415b6b` to build the Angular Showcase UI and install `artemis-client` + `artemis` wheels into `/opt/artemis`. Skipped completely when `false`.
+- Installs `adb`, `libglib2.0-0`, and `libgl1` in its own conditional `runtime` layer.
+- Installs `/usr/local/bin/artemis`, which keeps mutable state in `ARTEMIS_APP_DIR` (`~/.artemis`) and synchronizes `ADB_SERVER_SOCKET` with `ADB_HOST`/`ADB_PORT` and `ANDROID_ADB_SERVER_HOST`/`ANDROID_ADB_SERVER_PORT`.
+- Keeps `super-projects-artemis.desktop` when `desktop_gui` is also `true` (starts `artemis ui --port 8080` to avoid colliding with `lllm web` on port 8000).
+- Declares and dual-mounts `artemis-state` (`~/.artemis` and `.devcontainer/persist/artemis`) and shared `android-avd-state` (`~/.android` and `.devcontainer/persist/android-avd`, persisting ADB RSA keys and shared with `android_emulator`), and creates matching `.devcontainer/persist/` directories during host init.
+- Sets `ARTEMIS_APP_DIR: "/home/developer/.artemis"` in `compose.features.yaml`.
+- Requires an LLM provider API key (for example `GEMINI_API_KEY` or `OPENAI_API_KEY`) configured in `~/.artemis/.env` or container environment variables to execute tasks; `artemis doctor` checks readiness.
+- Automatically enables `curl` and `python`; switches the Dockerfile build target from `minimal` to `devcontainer`.
+
+</details>
+
+<details>
+<summary>Files referencing <code>artemis</code> (12)</summary>
+
+- [`.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv`](automated_configuration_processes/supported_features.tsv)
+- [`.devcontainer/config/feature_config/feature_config.yaml`](feature_config.yaml)
+- [`.devcontainer/config/feature_config/feature_config.override.example.yaml`](feature_config.override.example.yaml)
+- [`.devcontainer/config/feature_config/automated_configuration_processes/write-compose-features`](automated_configuration_processes/write-compose-features)
+- [`.devcontainer/Dockerfile`](../../Dockerfile)
+- [`.devcontainer/.directory_information.md`](../../.directory_information.md)
+- [`.devcontainer/scripts/shell/initializeCommand.sh`](../../scripts/shell/initializeCommand.sh)
+- [`.devcontainer/scripts/dockerfile/artemis`](../../scripts/dockerfile/artemis)
+- [`.devcontainer/desktop/super-projects-artemis.desktop`](../../desktop/super-projects-artemis.desktop)
+- [`.devcontainer/persist/README.md`](../../persist/README.md)
+- [`.devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.example.yaml`](../miscellaneous_overrides/compose.miscellaneous.override.example.yaml)
+- [`README.md`](../../../README.md)
 
 </details>

@@ -2,7 +2,6 @@ description: Rigorous engineering workflows, playbooks, and principles skills (L
 source: https://github.com/cursor/plugins
 revision: 559923e0c8236ab1ca43d0ccf56a634248053548
 path: pstack
-agents: none
 skills:
   - architect
   - arena

@@ -1243,10 +1243,10 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 | `custom_packages/` | `super_projects_meta_development` | Opt-in | `super_projects_default`, `meta_development_super_projects_agent` | Inherits `super_projects_default` and `meta_development_super_projects_agent`. |
 | `custom_packages/` | `pstack` | Via default | `skills/pstack`, `agents/pstack` | Bundle inheriting both split `pstack` packages (shares one cached/staged archive and `.agents/packages/pstack/` dir). |
 | `skills/` | `build_customized_agent_profile_from_attributes` | Via default | — | On-demand skill (root `SKILL.md`) for interactively crafting `/workspaces/agents.md` from `packages/agent_profiles/attributes/`. |
-| `skills/` | `pstack` | Via `pstack` | — | Pinned `cursor/plugins` SHA (`agents: none`): 60 on-demand engineering skills (`pstack-*`). |
+| `skills/` | `pstack` | Via `pstack` | — | Pinned `cursor/plugins` SHA: 60 on-demand engineering skills (`pstack-*`). |
 | `skills/` | `modern_web_guidance` | Via default | `nodejs` | Pinned SHA + npm `1.0.5`: on-demand `modern-web-guidance` skill + pinned global CLI. |
 | `skills/` | `chrome_extensions_guidance` | Via default | — | Pinned SHA: on-demand Manifest V3 `chrome-extensions-guidance-chrome-extensions` skill. |
-| `agents/` | `pstack` | Via `pstack` | — | Pinned `cursor/plugins` SHA (`skills: none`): 2 subagents (`pstack-poteto-agent`, `pstack-comment-sicko`). |
+| `agents/` | `pstack` | Via `pstack` | — | Pinned `cursor/plugins` SHA: 2 subagents (`pstack-poteto-agent`, `pstack-comment-sicko`). |
 | `mcps/` | `chrome_devtools_web_mcp` | Via default | `chrome`, `mise` | Safe browsing Chrome DevTools MCP server (`autoload: true`). |
 | `mcps/` | `chrome_devtools_dev_mcp` | Opt-in | `chrome`, `mise` | Experimental insecure dev Chrome DevTools MCP server (`autoload: false`). |
 | `mcps/` | `chrome_devtools_pwa_mcp` | Opt-in | `chrome`, `mise` | Separate pipe-launched Chrome DevTools MCP server for PWAs (`autoload: false`). |

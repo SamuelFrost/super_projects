@@ -7,13 +7,14 @@ Python 3 standard library.
 
 Each package under `.devcontainer/config/agents/packages/<category>/<package_name>/`
 (categories: `agent_profiles/`, `mcps/`, `skills/`, `agents/`, `custom_packages/`)
-may define any combination of:
+projects only the asset type for its category; `custom_packages/` may combine any
+mix of:
 - `agent_profile: <pkg>` or inline `agents.md` (copied to `/workspaces/agents.md` only if missing)
 - `skills/` (explicit `skills:` list, `skills: none`, or auto-discovered `<skill>/SKILL.md`)
 - `agents/` (explicit `agents:` list, `agents: none`, or auto-discovered `<agent>.md` subagents)
 - `plugins/` (explicit `plugins:` list, `plugins: none`, or auto-discovered `<plugin>/` directories)
-- `mcp.json` (MCP server definitions projected to all 7 supported AI tools)
-- `inherits:` (ordered list of parent packages; later entries overwrite earlier ones)
+- `mcp.json` (MCP server definitions projected to all 7 supported AI tools; `mcp: none` skips in `custom_packages/`)
+- `inherits:` (category-grouped parent packages; later entries overwrite earlier ones)
 """
 
 from __future__ import annotations
@@ -64,6 +65,13 @@ CATEGORY_ENTRY_OPTIONS: dict[str, frozenset[str]] = {
     "agents": frozenset({"namespace", "include"}),
     "agent_profiles": frozenset(),
     "custom_packages": frozenset(),
+}
+CATEGORY_PROJECTED_KINDS: dict[str, frozenset[str]] = {
+    "agent_profiles": frozenset({"profile"}),
+    "mcps": frozenset({"mcp"}),
+    "skills": frozenset({"skills"}),
+    "agents": frozenset({"agents"}),
+    "custom_packages": frozenset({"profile", "skills", "agents", "mcp", "plugins"}),
 }
 MAX_AGENT_ITEM_NAME_LEN = 64
 
@@ -558,6 +566,44 @@ def discover_packages(packages_root: Path) -> dict[str, dict[str, Any]]:
             disable_model_invocation = (
                 None if raw_dmi in (None, "", []) else as_bool(raw_dmi)
             )
+            raw_mcp = str(manifest.get("mcp", "")).strip()
+            if raw_mcp and raw_mcp.lower() != "none":
+                raise SyncError(
+                    f"Invalid value {raw_mcp!r} for 'mcp:' in {manifest_path} (expected 'none')"
+                )
+            agent_profile_val = str(manifest.get("agent_profile", "")).strip()
+            skills_list = normalize_none_list(manifest.get("skills"))
+            agents_list = normalize_none_list(manifest.get("agents"))
+            plugins_list = normalize_none_list(manifest.get("plugins"))
+            projected_kinds = CATEGORY_PROJECTED_KINDS[category]
+            if (
+                agent_profile_val
+                and agent_profile_val.lower() != "none"
+                and "profile" not in projected_kinds
+            ):
+                raise SyncError(
+                    f"'agent_profile:' is not allowed in '{category}/' package '{pkg_id}'"
+                )
+            if skills_list and "skills" not in projected_kinds:
+                raise SyncError(
+                    f"'skills:' is not allowed in '{category}/' package '{pkg_id}'"
+                )
+            if agents_list and "agents" not in projected_kinds:
+                raise SyncError(
+                    f"'agents:' is not allowed in '{category}/' package '{pkg_id}'"
+                )
+            if plugins_list and "plugins" not in projected_kinds:
+                raise SyncError(
+                    f"'plugins:' is not allowed in '{category}/' package '{pkg_id}'"
+                )
+            if "autoload" in manifest and "mcp" not in projected_kinds:
+                raise SyncError(
+                    f"'autoload:' is not allowed in '{category}/' package '{pkg_id}'"
+                )
+            if "disable_model_invocation" in manifest and "skills" not in projected_kinds:
+                raise SyncError(
+                    f"'disable_model_invocation:' is not allowed in '{category}/' package '{pkg_id}'"
+                )
             packages[pkg_id] = {
                 "id": pkg_id,
                 "name": name,
@@ -566,17 +612,18 @@ def discover_packages(packages_root: Path) -> dict[str, dict[str, Any]]:
                 "description": str(manifest.get("description", "")).strip(),
                 "requires": as_list(manifest.get("requires")),
                 "inherits": raw_inherits,
-                "agent_profile": str(manifest.get("agent_profile", "")).strip(),
+                "agent_profile": agent_profile_val,
                 "source": str(manifest.get("source", "")).strip(),
                 "revision": str(manifest.get("revision", "")).strip(),
                 "path": str(manifest.get("path", "")).strip(),
                 "npm_package": str(manifest.get("npm_package", "")).strip(),
-                "skills": normalize_none_list(manifest.get("skills")),
+                "skills": skills_list,
                 "has_skills_key": "skills" in manifest,
-                "agents": normalize_none_list(manifest.get("agents")),
+                "agents": agents_list,
                 "has_agents_key": "agents" in manifest,
-                "plugins": normalize_none_list(manifest.get("plugins")),
+                "plugins": plugins_list,
                 "has_plugins_key": "plugins" in manifest,
+                "mcp_disabled": raw_mcp.lower() == "none",
                 "namespace": str(manifest.get("namespace", "")).strip(),
                 "has_namespace_key": "namespace" in manifest,
                 "autoload": as_bool(manifest.get("autoload"), default=False),
@@ -1694,107 +1741,116 @@ def main() -> int:
                 group_assets.setdefault(asset_dir_name, set())
             pkg_info = group_infos[group_key]
             assets_for_group = group_assets[pkg_info["asset_dir_name"]]
+            projected_kinds = CATEGORY_PROJECTED_KINDS[pkg["category"]]
 
             # Profile selection / inline agents.md (later packages overwrite earlier).
-            if pkg["agent_profile"]:
-                pkg_profile_set = True
-                if pkg["agent_profile"].lower() == "none":
-                    pkg_profile_source = None
-                else:
-                    pkg_profile_source = resolve_profile_template(
-                        pkg["agent_profile"], packages
-                    )
-
-            content_agents_md = content_root / "agents.md"
-            if content_agents_md.is_symlink():
-                raise SyncError(
-                    f"Refusing to read symlinked agents.md: {content_agents_md}"
-                )
-            if content_agents_md.is_file():
-                pkg_profile_set = True
-                pkg_profile_source = content_agents_md
-            if pkg["source"]:
-                local_agents_md = pkg["dir"] / "agents.md"
-                if local_agents_md.is_symlink():
-                    raise SyncError(
-                        f"Refusing to read symlinked agents.md: {local_agents_md}"
-                    )
-                if local_agents_md.is_file():
+            if "profile" in projected_kinds:
+                if pkg["agent_profile"]:
                     pkg_profile_set = True
-                    pkg_profile_source = local_agents_md
+                    if pkg["agent_profile"].lower() == "none":
+                        pkg_profile_source = None
+                    else:
+                        pkg_profile_source = resolve_profile_template(
+                            pkg["agent_profile"], packages
+                        )
+
+                content_agents_md = content_root / "agents.md"
+                if content_agents_md.is_symlink():
+                    raise SyncError(
+                        f"Refusing to read symlinked agents.md: {content_agents_md}"
+                    )
+                if content_agents_md.is_file():
+                    pkg_profile_set = True
+                    pkg_profile_source = content_agents_md
+                if pkg["source"]:
+                    local_agents_md = pkg["dir"] / "agents.md"
+                    if local_agents_md.is_symlink():
+                        raise SyncError(
+                            f"Refusing to read symlinked agents.md: {local_agents_md}"
+                        )
+                    if local_agents_md.is_file():
+                        pkg_profile_set = True
+                        pkg_profile_source = local_agents_md
 
             # Skills: explicit list when `skills:` key is present, otherwise auto-discover.
             # Supports both `skills/<skill>/SKILL.md` and single-skill root `SKILL.md`.
-            raw_skill_entries: list[tuple[str, Path, bool]] = []
-            root_skill_md = content_root / "SKILL.md"
-            has_root_skill = root_skill_md.is_file() and not root_skill_md.is_symlink()
-            if pkg["has_skills_key"]:
-                for skill in pkg["skills"]:
-                    validate_safe_relative_name(skill, "skill")
-                    skill_dir = content_root / "skills" / skill
-                    if (skill_dir / "SKILL.md").is_file():
-                        raw_skill_entries.append((skill, skill_dir, False))
-                    elif len(pkg["skills"]) == 1 and has_root_skill:
-                        raw_skill_entries.append((skill, content_root, True))
-                    else:
-                        raise SyncError(
-                            f"Skill '{skill}' declared by package '{pkg_id}' is missing {skill_dir / 'SKILL.md'}"
+            if "skills" in projected_kinds:
+                raw_skill_entries: list[tuple[str, Path, bool]] = []
+                root_skill_md = content_root / "SKILL.md"
+                has_root_skill = (
+                    root_skill_md.is_file() and not root_skill_md.is_symlink()
+                )
+                if pkg["has_skills_key"]:
+                    for skill in pkg["skills"]:
+                        validate_safe_relative_name(skill, "skill")
+                        skill_dir = content_root / "skills" / skill
+                        if (skill_dir / "SKILL.md").is_file():
+                            raw_skill_entries.append((skill, skill_dir, False))
+                        elif len(pkg["skills"]) == 1 and has_root_skill:
+                            raw_skill_entries.append((skill, content_root, True))
+                        else:
+                            raise SyncError(
+                                f"Skill '{skill}' declared by package '{pkg_id}' is missing {skill_dir / 'SKILL.md'}"
+                            )
+                else:
+                    skills_root = content_root / "skills"
+                    if skills_root.is_dir() and not skills_root.is_symlink():
+                        for child_dir in sorted(skills_root.iterdir()):
+                            if (
+                                child_dir.is_dir()
+                                and not child_dir.is_symlink()
+                                and (child_dir / "SKILL.md").is_file()
+                            ):
+                                validate_safe_relative_name(child_dir.name, "skill")
+                                raw_skill_entries.append(
+                                    (child_dir.name, child_dir, False)
+                                )
+                    if has_root_skill:
+                        raw_skill_entries.append(
+                            (pkg["name"].replace("_", "-"), content_root, True)
                         )
-            else:
-                skills_root = content_root / "skills"
-                if skills_root.is_dir() and not skills_root.is_symlink():
-                    for child_dir in sorted(skills_root.iterdir()):
-                        if (
-                            child_dir.is_dir()
-                            and not child_dir.is_symlink()
-                            and (child_dir / "SKILL.md").is_file()
-                        ):
-                            validate_safe_relative_name(child_dir.name, "skill")
-                            raw_skill_entries.append((child_dir.name, child_dir, False))
-                if has_root_skill:
-                    raw_skill_entries.append(
-                        (pkg["name"].replace("_", "-"), content_root, True)
-                    )
 
-            if pkg["category"] == "skills" and "include" in entry_options:
-                by_name = {entry[0]: entry for entry in raw_skill_entries}
-                filtered_skills: list[tuple[str, Path, bool]] = []
-                for req_skill in entry_options["include"]:
-                    if req_skill not in by_name:
-                        raise SyncError(
-                            f"Included skill '{req_skill}' not found in package '{pkg_id}'"
-                        )
-                    filtered_skills.append(by_name[req_skill])
-                raw_skill_entries = filtered_skills
+                if pkg["category"] == "skills" and "include" in entry_options:
+                    by_name = {entry[0]: entry for entry in raw_skill_entries}
+                    filtered_skills: list[tuple[str, Path, bool]] = []
+                    for req_skill in entry_options["include"]:
+                        if req_skill not in by_name:
+                            raise SyncError(
+                                f"Included skill '{req_skill}' not found in package '{pkg_id}'"
+                            )
+                        filtered_skills.append(by_name[req_skill])
+                    raw_skill_entries = filtered_skills
 
-            eff_disable_model_invocation: bool | None = (
-                entry_options["disable_model_invocation"]
-                if "disable_model_invocation" in entry_options
-                else pkg["disable_model_invocation"]
-            )
-
-            seen_projected_skills: dict[str, str] = {}
-            for raw_skill, skill_dir, is_root_skill in raw_skill_entries:
-                projected_skill = apply_namespace(raw_skill, namespace)
-                if projected_skill in seen_projected_skills:
-                    raise SyncError(
-                        f"Package '{pkg_id}' has colliding projected skill name '{projected_skill}' "
-                        f"from '{seen_projected_skills[projected_skill]}' and '{raw_skill}'"
-                    )
-                seen_projected_skills[projected_skill] = raw_skill
-                pkg_info["skill_map"][raw_skill] = projected_skill
-                if is_root_skill:
-                    pkg_info["root_skill_projected"] = projected_skill
-                skill_sources[projected_skill] = (
-                    pkg_id,
-                    raw_skill,
-                    skill_dir,
-                    is_root_skill,
-                    pkg_info,
-                    eff_disable_model_invocation,
+                eff_disable_model_invocation: bool | None = (
+                    entry_options["disable_model_invocation"]
+                    if "disable_model_invocation" in entry_options
+                    else pkg["disable_model_invocation"]
                 )
 
-            if not pkg_info.get("root_skill_projected"):
+                seen_projected_skills: dict[str, str] = {}
+                for raw_skill, skill_dir, is_root_skill in raw_skill_entries:
+                    projected_skill = apply_namespace(raw_skill, namespace)
+                    if projected_skill in seen_projected_skills:
+                        raise SyncError(
+                            f"Package '{pkg_id}' has colliding projected skill name '{projected_skill}' "
+                            f"from '{seen_projected_skills[projected_skill]}' and '{raw_skill}'"
+                        )
+                    seen_projected_skills[projected_skill] = raw_skill
+                    pkg_info["skill_map"][raw_skill] = projected_skill
+                    if is_root_skill:
+                        pkg_info["root_skill_projected"] = projected_skill
+                    skill_sources[projected_skill] = (
+                        pkg_id,
+                        raw_skill,
+                        skill_dir,
+                        is_root_skill,
+                        pkg_info,
+                        eff_disable_model_invocation,
+                    )
+
+            if (
+                "skills" in projected_kinds or "agents" in projected_kinds
+            ) and not pkg_info.get("root_skill_projected"):
                 docs_dir = content_root / "docs"
                 if docs_dir.is_dir() and not docs_dir.is_symlink():
                     assets_for_group.add("docs")
@@ -1804,96 +1860,103 @@ def main() -> int:
 
             # Subagents: explicit list when `agents:` key is present, otherwise auto-discover.
             # Supports both `agents/<agent>.md` and single-subagent root `agent.md`.
-            raw_agent_entries: list[tuple[str, Path, bool]] = []
-            root_agent_md = content_root / "agent.md"
-            has_root_agent = root_agent_md.is_file() and not root_agent_md.is_symlink()
-            if pkg["has_agents_key"]:
-                for agent in pkg["agents"]:
-                    validate_safe_relative_name(agent, "subagent")
-                    agent_file = content_root / "agents" / f"{agent}.md"
-                    if agent_file.is_file() and not agent_file.is_symlink():
-                        raw_agent_entries.append((agent, agent_file, False))
-                    elif len(pkg["agents"]) == 1 and has_root_agent:
-                        raw_agent_entries.append((agent, root_agent_md, True))
-                    else:
-                        raise SyncError(
-                            f"Subagent '{agent}' declared by package '{pkg_id}' is missing {agent_file}"
-                        )
-            else:
-                agents_root = content_root / "agents"
-                if agents_root.is_dir() and not agents_root.is_symlink():
-                    for md_file in sorted(agents_root.iterdir()):
-                        if (
-                            md_file.is_file()
-                            and not md_file.is_symlink()
-                            and md_file.suffix == ".md"
-                        ):
-                            validate_safe_relative_name(md_file.stem, "subagent")
-                            raw_agent_entries.append((md_file.stem, md_file, False))
-                if has_root_agent:
-                    raw_agent_entries.append(
-                        (pkg["name"].replace("_", "-"), root_agent_md, True)
-                    )
-
-            if pkg["category"] == "agents" and "include" in entry_options:
-                by_name = {entry[0]: entry for entry in raw_agent_entries}
-                filtered_agents: list[tuple[str, Path, bool]] = []
-                for req_agent in entry_options["include"]:
-                    if req_agent not in by_name:
-                        raise SyncError(
-                            f"Included subagent '{req_agent}' not found in package '{pkg_id}'"
-                        )
-                    filtered_agents.append(by_name[req_agent])
-                raw_agent_entries = filtered_agents
-
-            seen_projected_agents: dict[str, str] = {}
-            for raw_agent, agent_file, is_root_agent in raw_agent_entries:
-                projected_agent = apply_namespace(raw_agent, namespace)
-                if projected_agent in seen_projected_agents:
-                    raise SyncError(
-                        f"Package '{pkg_id}' has colliding projected subagent name '{projected_agent}' "
-                        f"from '{seen_projected_agents[projected_agent]}' and '{raw_agent}'"
-                    )
-                seen_projected_agents[projected_agent] = raw_agent
-                pkg_info["agent_map"][raw_agent] = projected_agent
-                agent_sources[projected_agent] = (
-                    pkg_id,
-                    raw_agent,
-                    agent_file,
-                    is_root_agent,
-                    pkg_info,
+            if "agents" in projected_kinds:
+                raw_agent_entries: list[tuple[str, Path, bool]] = []
+                root_agent_md = content_root / "agent.md"
+                has_root_agent = (
+                    root_agent_md.is_file() and not root_agent_md.is_symlink()
                 )
+                if pkg["has_agents_key"]:
+                    for agent in pkg["agents"]:
+                        validate_safe_relative_name(agent, "subagent")
+                        agent_file = content_root / "agents" / f"{agent}.md"
+                        if agent_file.is_file() and not agent_file.is_symlink():
+                            raw_agent_entries.append((agent, agent_file, False))
+                        elif len(pkg["agents"]) == 1 and has_root_agent:
+                            raw_agent_entries.append((agent, root_agent_md, True))
+                        else:
+                            raise SyncError(
+                                f"Subagent '{agent}' declared by package '{pkg_id}' is missing {agent_file}"
+                            )
+                else:
+                    agents_root = content_root / "agents"
+                    if agents_root.is_dir() and not agents_root.is_symlink():
+                        for md_file in sorted(agents_root.iterdir()):
+                            if (
+                                md_file.is_file()
+                                and not md_file.is_symlink()
+                                and md_file.suffix == ".md"
+                            ):
+                                validate_safe_relative_name(md_file.stem, "subagent")
+                                raw_agent_entries.append(
+                                    (md_file.stem, md_file, False)
+                                )
+                    if has_root_agent:
+                        raw_agent_entries.append(
+                            (pkg["name"].replace("_", "-"), root_agent_md, True)
+                        )
+
+                if pkg["category"] == "agents" and "include" in entry_options:
+                    by_name = {entry[0]: entry for entry in raw_agent_entries}
+                    filtered_agents: list[tuple[str, Path, bool]] = []
+                    for req_agent in entry_options["include"]:
+                        if req_agent not in by_name:
+                            raise SyncError(
+                                f"Included subagent '{req_agent}' not found in package '{pkg_id}'"
+                            )
+                        filtered_agents.append(by_name[req_agent])
+                    raw_agent_entries = filtered_agents
+
+                seen_projected_agents: dict[str, str] = {}
+                for raw_agent, agent_file, is_root_agent in raw_agent_entries:
+                    projected_agent = apply_namespace(raw_agent, namespace)
+                    if projected_agent in seen_projected_agents:
+                        raise SyncError(
+                            f"Package '{pkg_id}' has colliding projected subagent name '{projected_agent}' "
+                            f"from '{seen_projected_agents[projected_agent]}' and '{raw_agent}'"
+                        )
+                    seen_projected_agents[projected_agent] = raw_agent
+                    pkg_info["agent_map"][raw_agent] = projected_agent
+                    agent_sources[projected_agent] = (
+                        pkg_id,
+                        raw_agent,
+                        agent_file,
+                        is_root_agent,
+                        pkg_info,
+                    )
 
             # MCP servers (later packages overwrite earlier entries with the same server name).
-            content_mcp = content_root / "mcp.json"
-            if content_mcp.is_file() or content_mcp.is_symlink():
-                apply_mcp_file(
-                    content_mcp, pkg, entry_options, mcp_servers, plugin_ops
-                )
-            if pkg["source"]:
-                local_mcp = pkg["dir"] / "mcp.json"
-                if local_mcp.is_file() or local_mcp.is_symlink():
+            if "mcp" in projected_kinds and not pkg["mcp_disabled"]:
+                content_mcp = content_root / "mcp.json"
+                if content_mcp.is_file() or content_mcp.is_symlink():
                     apply_mcp_file(
-                        local_mcp, pkg, entry_options, mcp_servers, plugin_ops
+                        content_mcp, pkg, entry_options, mcp_servers, plugin_ops
                     )
+                if pkg["source"]:
+                    local_mcp = pkg["dir"] / "mcp.json"
+                    if local_mcp.is_file() or local_mcp.is_symlink():
+                        apply_mcp_file(
+                            local_mcp, pkg, entry_options, mcp_servers, plugin_ops
+                        )
 
             # Native plugins directory: explicit list when `plugins:` key is present, otherwise auto-discover.
-            if pkg["has_plugins_key"]:
-                for plugin_name in pkg["plugins"]:
-                    validate_safe_relative_name(plugin_name, "plugin")
-                    plugin_dir = content_root / "plugins" / plugin_name
-                    if not plugin_dir.is_dir() or plugin_dir.is_symlink():
-                        raise SyncError(
-                            f"Plugin '{plugin_name}' declared by package '{pkg_id}' is missing {plugin_dir}"
-                        )
-                    plugin_ops[plugin_name] = ("dir", plugin_dir)
-            else:
-                plugins_root = content_root / "plugins"
-                if plugins_root.is_dir() and not plugins_root.is_symlink():
-                    for child_dir in sorted(plugins_root.iterdir()):
-                        if child_dir.is_dir() and not child_dir.is_symlink():
-                            validate_safe_relative_name(child_dir.name, "plugin")
-                            plugin_ops[child_dir.name] = ("dir", child_dir)
+            if "plugins" in projected_kinds:
+                if pkg["has_plugins_key"]:
+                    for plugin_name in pkg["plugins"]:
+                        validate_safe_relative_name(plugin_name, "plugin")
+                        plugin_dir = content_root / "plugins" / plugin_name
+                        if not plugin_dir.is_dir() or plugin_dir.is_symlink():
+                            raise SyncError(
+                                f"Plugin '{plugin_name}' declared by package '{pkg_id}' is missing {plugin_dir}"
+                            )
+                        plugin_ops[plugin_name] = ("dir", plugin_dir)
+                else:
+                    plugins_root = content_root / "plugins"
+                    if plugins_root.is_dir() and not plugins_root.is_symlink():
+                        for child_dir in sorted(plugins_root.iterdir()):
+                            if child_dir.is_dir() and not child_dir.is_symlink():
+                                validate_safe_relative_name(child_dir.name, "plugin")
+                                plugin_ops[child_dir.name] = ("dir", child_dir)
 
         # Sync skills into .agents/skills/<projected>/ and symlink .claude/skills/<projected>.
         agents_skills_dir = WORKSPACE_ROOT / ".agents" / "skills"

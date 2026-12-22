@@ -27,8 +27,18 @@ avd_name=${ANDROID_AVD_NAME:-super_projects_phone}
 api_level=${ANDROID_API_LEVEL:-35}
 variant=${ANDROID_SYSTEM_IMAGE_VARIANT:-google_apis}
 device_profile=${ANDROID_DEVICE_PROFILE:-pixel_6}
+api_level_explicit=false
+variant_explicit=false
+device_profile_explicit=false
+[ -n "${ANDROID_API_LEVEL:-}" ] && api_level_explicit=true
+[ -n "${ANDROID_SYSTEM_IMAGE_VARIANT:-}" ] && variant_explicit=true
+[ -n "${ANDROID_DEVICE_PROFILE:-}" ] && device_profile_explicit=true
 headless=false
 allow_no_accel=false
+
+read_avd_config_value() {
+  awk -F= -v key="$2" '$1 == key { sub(/^[^=]*=/, ""); sub(/\r$/, ""); print; exit }' "$1"
+}
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -46,6 +56,7 @@ while [ "$#" -gt 0 ]; do
         exit 2
       }
       api_level=$2
+      api_level_explicit=true
       shift 2
       ;;
     --variant)
@@ -54,6 +65,7 @@ while [ "$#" -gt 0 ]; do
         exit 2
       }
       variant=$2
+      variant_explicit=true
       shift 2
       ;;
     --device)
@@ -62,6 +74,7 @@ while [ "$#" -gt 0 ]; do
         exit 2
       }
       device_profile=$2
+      device_profile_explicit=true
       shift 2
       ;;
     --headless)
@@ -130,6 +143,57 @@ system_image_dir="${ANDROID_HOME}/system-images/android-${api_level}/${variant}/
 
 mkdir -p "$ANDROID_HOME" "$ANDROID_AVD_HOME"
 
+avd_dir="${ANDROID_AVD_HOME}/${avd_name}.avd"
+avd_config="${avd_dir}/config.ini"
+if [ -r "$avd_config" ]; then
+  existing_sysdir=$(read_avd_config_value "$avd_config" image.sysdir.1)
+  existing_sysdir=${existing_sysdir%/}
+  existing_target=$(read_avd_config_value "$avd_config" target)
+  existing_variant=$(read_avd_config_value "$avd_config" tag.id)
+  existing_abi=$(read_avd_config_value "$avd_config" abi.type)
+  existing_device=$(read_avd_config_value "$avd_config" hw.device.name)
+
+  existing_api=""
+  case "$existing_target" in
+    android-*) existing_api=${existing_target#android-} ;;
+  esac
+  if [ -z "$existing_api" ] && [ -n "$existing_sysdir" ]; then
+    sysdir_rest=${existing_sysdir#system-images/android-}
+    if [ "$sysdir_rest" != "$existing_sysdir" ]; then
+      existing_api=${sysdir_rest%%/*}
+    fi
+  fi
+  if [ -z "$existing_variant" ] && [ -n "$existing_sysdir" ]; then
+    sysdir_rest=${existing_sysdir#system-images/android-*/}
+    if [ "$sysdir_rest" != "$existing_sysdir" ]; then
+      existing_variant=${sysdir_rest%%/*}
+    fi
+  fi
+
+  mismatch=""
+  if [ "$api_level_explicit" = true ] && [ "$api_level" != "$existing_api" ]; then
+    mismatch="${mismatch}  - API level: requested '${api_level}', existing '${existing_api:-unknown}'\n"
+  fi
+  if [ "$variant_explicit" = true ] && [ "$variant" != "$existing_variant" ]; then
+    mismatch="${mismatch}  - variant: requested '${variant}', existing '${existing_variant:-unknown}'\n"
+  fi
+  if [ "$device_profile_explicit" = true ] && [ "$device_profile" != "$existing_device" ]; then
+    mismatch="${mismatch}  - device: requested '${device_profile}', existing '${existing_device:-unknown}'\n"
+  fi
+  if [ -n "$mismatch" ]; then
+    printf 'Existing AVD "%s" does not match requested options:\n%b' "$avd_name" "$mismatch" >&2
+    printf 'Existing AVD data was left unchanged. Pass a distinct --avd NAME to create or boot a different configuration.\n' >&2
+    exit 1
+  fi
+
+  if [ -n "$existing_sysdir" ]; then
+    system_image_dir="${ANDROID_HOME}/${existing_sysdir}"
+    if [ -n "$existing_api" ] && [ -n "$existing_variant" ] && [ -n "$existing_abi" ]; then
+      system_image="system-images;android-${existing_api};${existing_variant};${existing_abi}"
+    fi
+  fi
+fi
+
 if [ ! -x "${ANDROID_HOME}/emulator/emulator" ] || [ ! -x "${ANDROID_HOME}/platform-tools/adb" ] || [ ! -d "$system_image_dir" ]; then
   if [ ! -t 0 ]; then
     printf 'Android SDK packages missing (%s). Run start-android-emulator in an interactive terminal to review and accept Google SDK licenses.\n' "$system_image" >&2
@@ -139,7 +203,7 @@ if [ ! -x "${ANDROID_HOME}/emulator/emulator" ] || [ ! -x "${ANDROID_HOME}/platf
   sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "emulator" "$system_image"
 fi
 
-if [ ! -d "${ANDROID_AVD_HOME}/${avd_name}.avd" ]; then
+if [ ! -d "$avd_dir" ]; then
   printf 'Creating AVD %s (%s, %s)...\n' "$avd_name" "$device_profile" "$system_image"
   printf 'no\n' | avdmanager create avd \
     --name "$avd_name" \

@@ -256,6 +256,13 @@ fi
 if [ "$(get_feature local_llm)" = true ]; then
   enable_dependency python local_llm
 fi
+if [ "$(get_feature android_emulator)" = true ]; then
+  enable_dependency curl android_emulator
+fi
+if [ "$(get_feature artemis)" = true ]; then
+  enable_dependency curl artemis
+  enable_dependency python artemis
+fi
 
 any_desktop_ide=false
 if [ "$(get_feature vscode)" = true ] || [ "$(get_feature cursor)" = true ] || [ "$(get_feature antigravity)" = true ]; then
@@ -357,6 +364,15 @@ fi
 if [ "$(get_feature antigravity_remote)" = true ]; then
   add_dual_volume antigravity-ide-server-state /home/developer/.antigravity-ide-server antigravity-ide-server
 fi
+if [ "$(get_feature android_emulator)" = true ]; then
+  add_dual_volume android-sdk-state /home/developer/Android/Sdk android-sdk
+fi
+if [ "$(get_feature android_emulator)" = true ] || [ "$(get_feature artemis)" = true ]; then
+  add_dual_volume android-avd-state /home/developer/.android android-avd
+fi
+if [ "$(get_feature artemis)" = true ]; then
+  add_dual_volume artemis-state /home/developer/.artemis artemis
+fi
 
 # 5. Write compose.features.yaml.
 compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
@@ -390,6 +406,14 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
     printf '%s\n' '      OLLAMA_HOST: "http://local-llm:11434"'
     printf '%s\n' '      GEMMA_MODEL: "gemma4:e2b"'
     printf '%s\n' '      OLLAMA_CONTEXT_LENGTH: "8192"'
+  fi
+  if [ "$(get_feature android_emulator)" = true ]; then
+    printf '%s\n' '      ANDROID_HOME: "/home/developer/Android/Sdk"'
+    printf '%s\n' '      ANDROID_SDK_ROOT: "/home/developer/Android/Sdk"'
+    printf '%s\n' '      ANDROID_AVD_HOME: "/home/developer/.android/avd"'
+  fi
+  if [ "$(get_feature artemis)" = true ]; then
+    printf '%s\n' '      ARTEMIS_APP_DIR: "/home/developer/.artemis"'
   fi
 
   if [ "$any_desktop_ide" = true ]; then

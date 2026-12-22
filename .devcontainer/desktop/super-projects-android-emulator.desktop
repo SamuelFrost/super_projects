@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Android Emulator
+Comment=Start the Android Emulator (downloads SDK and system image on first run)
+Exec=xfce4-terminal --working-directory=/workspaces --title="Android Emulator" --execute bash -lc "start-android-emulator || read -r -p 'Press Enter to close...'"
+TryExec=xfce4-terminal
+Icon=phone
+Terminal=false
+Categories=Development;
+StartupNotify=false

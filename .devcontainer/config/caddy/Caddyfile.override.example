@@ -35,3 +35,11 @@
 # 	tls internal
 # 	reverse_proxy 127.0.0.1:5173
 # }
+
+# Example: accept HTTPS connections by literal LAN IP (also set
+# `CADDY_DEFAULT_SNI: "192.168.1.50"` in compose.caddy.override.yaml and publish
+# `"0.0.0.0:3774:3774"` on `services.devcontainer.ports`):
+# https://192.168.1.50:3774 {
+# 	tls internal
+# 	reverse_proxy 127.0.0.1:3773
+# }

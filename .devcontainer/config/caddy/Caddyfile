@@ -1,6 +1,7 @@
 {
 	auto_https disable_redirects
 	admin off
+	default_sni {$CADDY_DEFAULT_SNI:localhost}
 }
 
 # HTTPS reverse proxy for T3 Code (reaches 127.0.0.1:3773 via shared network namespace).

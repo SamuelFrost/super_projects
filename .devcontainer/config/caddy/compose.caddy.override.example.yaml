@@ -14,6 +14,8 @@ services:
       # HTTPS port and upstream for the default T3 Code reverse proxy rule in Caddyfile.
       # CADDY_T3_CODE_HTTPS_PORT: "3774"
       # CADDY_T3_CODE_UPSTREAM: "127.0.0.1:3773"
+      # Required when clients connect by literal LAN IP (TLS omits SNI for IP addresses).
+      # CADDY_DEFAULT_SNI: "192.168.1.50"
 
   # Because `caddy` uses `network_mode: service:devcontainer`, publish any host-facing
   # HTTPS ports on `devcontainer` rather than on `caddy`:

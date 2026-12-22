@@ -147,7 +147,7 @@ The devcontainer is a modular **Ubuntu 24.04** image configured in one place und
 
 Every Dockerfile installation, sidecar service, and named volume is controlled by that flat single-level `feature: true|false` YAML file. Any key omitted from both files is `false`.
 
-- **Tracked [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml)** — keeps small installations, non-AI tools (`git`, `gh`, `openssh-client`, Docker CLI + Compose + Buildx, Node.js 24, Python 3, `mise` in lazy on-demand mode, XFCE + VNC + noVNC, Google Chrome, and Chrome DevTools MCP server configs), and 0 B remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`). Desktop IDEs, AI CLIs/apps, `azure_cli`, `localhost_forward_proxy`, and `local-llm` stay `false` until enabled.
+- **Tracked [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml)** — keeps core non-AI tools (`git`, `gh`, `openssh-client`, Docker CLI + Compose + Buildx, Node.js 24, Python 3, `mise` lazy mode, XFCE + VNC + noVNC, Google Chrome), 0 B remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`), T3 Code (`t3_code`, `auto_start_t3_code`), and curated agent packages (`agent_profile`, `setup_agent_profile`, `pstack`, `modern_web_guidance`, `chrome_extensions_guidance`, `chrome_devtools_web_mcp`). Desktop IDEs, AI CLIs/apps, `azure_cli`, `figma_mcp`, `harness2`, `localhost_forward_proxy`, and `local-llm` stay `false` until enabled.
 - **Minimal (all features `false`)** — targets an Ubuntu 24.04 minimal stage with zero `apt-get` runs, zero named volumes, and zero sidecars (~78 MB unpacked image on Linux `overlay2`; ~118 MB reported on Docker Desktop's containerd image store, which retains both the unpacked snapshot and compressed `ubuntu:24.04` OCI blob).
 
 With the tracked [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml), the container includes:
@@ -159,7 +159,9 @@ With the tracked [`feature_config.yaml`](.devcontainer/config/feature_config/fea
 - Desktop GUI (XFCE + VNC + noVNC) available in your browser at `http://localhost:6080/vnc.html`
 - Google Chrome with remote debugging on `CHROME_REMOTE_DEBUGGING_PORT` (default 9223), started on container boot by tracked `auto_start_chrome: true` (set `auto_start_chrome: false` in `feature_config.override.yaml` to launch Chrome lazily on first desktop or [`chrome-devtools-mcp`](https://github.com/ChromeDevTools/chrome-devtools-mcp) use)
 - Optional [Localhost Forward Proxy](.devcontainer/scripts/localhost_forward_proxy/.directory_information.md) sidecar (`localhost_forward_proxy: true`) to mirror published workspace stack ports onto container `localhost`
-- Opt-in IDEs, AI CLIs, local LLM (Ollama + Gemma 4), and unobtrusive agent attributes under `.agents/`
+- T3 Code web/CLI control plane (`http://localhost:3773` by default; `t3_code_lan`, `t3_code_remote_connect`, and `t3_code_desktop` are opt-in)
+- Unified agent tooling under [`.devcontainer/config/agents/`](.devcontainer/config/agents/.directory_information.md) (`pstack`, `modern_web_guidance`, `chrome_extensions_guidance`, `setup_agent_profile`, and `chrome_devtools_web_mcp` enabled by default)
+- Opt-in IDEs, AI CLIs, Harness² (`harness2: true`), and local LLM (Ollama + Gemma 4)
 
 ### Initialize command
 
@@ -425,7 +427,7 @@ You are encouraged to modify everything to your own company's needs. Some likely
 - **Tools & runtimes:** Edit `.mise.toml` or add project-level `.mise.toml` files.
 - **System packages:** Add or remove installations in `.devcontainer/Dockerfile`.
 - **Extensions:** Add extension IDs to `customizations.vscode.extensions` in `.devcontainer/devcontainer.json`.
-- **AI agents & MCP:** Configure templates and attributes for agents `.agents/` and your preferred AI providers in `.cursor/`, `.vscode/`, `.gemini/`, `.codex/` etc.
+- **AI agents, skills, & MCP:** Configure agent packages, predetermined `agents.md` profiles, and reference attributes under [`.devcontainer/config/agents/`](.devcontainer/config/agents/.directory_information.md) (and personal gitignored packages under `.devcontainer/config/agents/packages/local/`). Enable or disable packages in `feature_config/feature_config.yaml` (or `feature_config.override.yaml`). The short-lived `agent-config-init` service projects enabled packages into `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.mcp.json`, `.vscode/mcp.json`, and `~/.t3/userdata/settings.json`.
 - **Sandboxing:** Remove host machine access methods for more tightly controlled environments. (recommended steps coming soonish / when I get around to it)
 
 ## Upgrading
@@ -436,10 +438,10 @@ Check [`VERSION`](VERSION) and [`CHANGELOG.md`](CHANGELOG.md) before rebuilding 
 
 | Path | Purpose |
 |------|---------|
-| `.devcontainer/` | Dockerfile, compose, and devcontainer configuration |
-| `.agents/` | Shared AI agent templates |
-| `.cursor/`, `.vscode/`, `.gemini/`, `.codex/` | IDE & AI tool configs |
+| `.devcontainer/` | Dockerfile, compose, devcontainer, feature, and agent configuration |
+| `.vscode/settings.json`, `.vscode/extensions.json` | Tracked VS Code workspace defaults (`.vscode/mcp.json` is generated and ignored) |
 | `.mise.toml` | Default lazy tool versions |
+| `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` | Tracked symlinks to untracked root `agents.md` |
 | `not_devcontainer` | Helper script to run Docker Compose matching devcontainer configuration |
 | `ide` | Open the devcontainer workspace directly in a host VS Code-compatible IDE |
 | `README.md` | This file |
@@ -447,7 +449,7 @@ Check [`VERSION`](VERSION) and [`CHANGELOG.md`](CHANGELOG.md) before rebuilding 
 | `VERSION` | Current `super_projects` semantic version |
 | `LICENSE` | Super Projects License |
 
-The root `agents.md` and cloned project subdirectories are untracked.
+The root `agents.md`, generated tool configs (`.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.mcp.json`, `.vscode/mcp.json`), and cloned project subdirectories are untracked.
 
 ## License
 

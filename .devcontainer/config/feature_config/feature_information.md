@@ -395,7 +395,7 @@ Installs Node.js 24 LTS (`node` and `npm`) via NodeSource, used by MCP servers a
 - [`.devcontainer/config/feature_config/feature_config.override.example.yaml`](feature_config.override.example.yaml)
 - [`.devcontainer/config/feature_config/automated_configuration_processes/write-compose-features`](automated_configuration_processes/write-compose-features)
 - [`.devcontainer/Dockerfile`](../../Dockerfile)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
 
 </details>
 
@@ -463,7 +463,7 @@ Installs the `mise` universal version manager configured for lazy on-demand tool
 - [`.devcontainer/scripts/shell/mise-shell-init.sh`](../../scripts/shell/mise-shell-init.sh)
 - [`.devcontainer/scripts/shell/chrome-devtools-mcp`](../../scripts/shell/chrome-devtools-mcp)
 - [`.github/devcontainer-ci/startup-checks.sh`](../../../.github/devcontainer-ci/startup-checks.sh)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
 
 </details>
 
@@ -628,7 +628,7 @@ Starts Chrome automatically on container boot instead of lazily on first MCP or 
 - [`.devcontainer/scripts/shell/chrome-devtools-mcp`](../../scripts/shell/chrome-devtools-mcp)
 - [`.github/devcontainer-ci/startup-checks.sh`](../../../.github/devcontainer-ci/startup-checks.sh)
 - [`.devcontainer/scripts/dockerfile/.directory_information.md`](../../scripts/dockerfile/.directory_information.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
 
 </details>
 
@@ -669,7 +669,7 @@ Enables the Ruby sidecar that mirrors published ports of workspace Docker Compos
 - [`.devcontainer/config/feature_config/automated_configuration_processes/.directory_information.md`](automated_configuration_processes/.directory_information.md)
 - [`.devcontainer/scripts/.directory_information.md`](../../scripts/.directory_information.md)
 - [`.devcontainer/scripts/dockerfile/.directory_information.md`](../../scripts/dockerfile/.directory_information.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
 
 </details>
 
@@ -711,7 +711,7 @@ Enables the opt-in Ollama sidecar, `ollama` CLI, and Google ADK runtime for `lll
 - [`.devcontainer/config/.directory_information.md`](../.directory_information.md)
 - [`.devcontainer/config/feature_config/automated_configuration_processes/.directory_information.md`](automated_configuration_processes/.directory_information.md)
 - [`.devcontainer/scripts/dockerfile/.directory_information.md`](../../scripts/dockerfile/.directory_information.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
 
 </details>
 
@@ -784,9 +784,9 @@ Installs the VS Code Linux desktop app inside VNC with persisted profile/extensi
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
 - [`.devcontainer/config/feature_config/automated_configuration_processes/.directory_information.md`](automated_configuration_processes/.directory_information.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
-- [`.agents/agent_profiles/default_super_projects_agent.md`](../../../.agents/agent_profiles/default_super_projects_agent.md)
-- [`.agents/agent_profiles/meta_development_super_projects_agent.md`](../../../.agents/agent_profiles/meta_development_super_projects_agent.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/agent_profiles/default_super_projects_agent.md`](../agents/agent_profiles/default_super_projects_agent.md)
+- [`.devcontainer/config/agents/agent_profiles/meta_development_super_projects_agent.md`](../agents/agent_profiles/meta_development_super_projects_agent.md)
 
 </details>
 
@@ -825,9 +825,9 @@ Installs the Cursor Linux desktop app inside VNC with persisted volumes and read
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
 - [`.devcontainer/config/feature_config/automated_configuration_processes/.directory_information.md`](automated_configuration_processes/.directory_information.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
-- [`.agents/agent_profiles/default_super_projects_agent.md`](../../../.agents/agent_profiles/default_super_projects_agent.md)
-- [`.agents/agent_profiles/meta_development_super_projects_agent.md`](../../../.agents/agent_profiles/meta_development_super_projects_agent.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/agent_profiles/default_super_projects_agent.md`](../agents/agent_profiles/default_super_projects_agent.md)
+- [`.devcontainer/config/agents/agent_profiles/meta_development_super_projects_agent.md`](../agents/agent_profiles/meta_development_super_projects_agent.md)
 
 </details>
 
@@ -866,9 +866,9 @@ Installs Google Antigravity IDE inside VNC with persisted volumes and read-only 
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
 - [`.devcontainer/config/feature_config/automated_configuration_processes/.directory_information.md`](automated_configuration_processes/.directory_information.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
-- [`.agents/agent_profiles/default_super_projects_agent.md`](../../../.agents/agent_profiles/default_super_projects_agent.md)
-- [`.agents/agent_profiles/meta_development_super_projects_agent.md`](../../../.agents/agent_profiles/meta_development_super_projects_agent.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/agent_profiles/default_super_projects_agent.md`](../agents/agent_profiles/default_super_projects_agent.md)
+- [`.devcontainer/config/agents/agent_profiles/meta_development_super_projects_agent.md`](../agents/agent_profiles/meta_development_super_projects_agent.md)
 
 </details>
 
@@ -898,7 +898,7 @@ Persists the VS Code remote server volume across rebuilds without installing the
 - [`.devcontainer/config/feature_config/automated_configuration_processes/write-compose-features`](automated_configuration_processes/write-compose-features)
 - [`.devcontainer/scripts/shell/initializeCommand.sh`](../../scripts/shell/initializeCommand.sh)
 - [`README.md`](../../../README.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
 
 </details>
 
@@ -928,7 +928,7 @@ Persists the Cursor remote server volume across rebuilds without installing the 
 - [`.devcontainer/config/feature_config/automated_configuration_processes/write-compose-features`](automated_configuration_processes/write-compose-features)
 - [`.devcontainer/scripts/shell/initializeCommand.sh`](../../scripts/shell/initializeCommand.sh)
 - [`README.md`](../../../README.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
 
 </details>
 
@@ -958,7 +958,7 @@ Persists the Antigravity IDE remote server volume across rebuilds without instal
 - [`.devcontainer/config/feature_config/automated_configuration_processes/write-compose-features`](automated_configuration_processes/write-compose-features)
 - [`.devcontainer/scripts/shell/initializeCommand.sh`](../../scripts/shell/initializeCommand.sh)
 - [`README.md`](../../../README.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
 
 </details>
 
@@ -995,9 +995,9 @@ Installs the Google Gemini CLI (`@google/gemini-cli`) with a persisted state vol
 - [`.devcontainer/scripts/shell/initializeCommand.sh`](../../scripts/shell/initializeCommand.sh)
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
-- [`.agents/agent_profiles/default_super_projects_agent.md`](../../../.agents/agent_profiles/default_super_projects_agent.md)
-- [`.agents/agent_profiles/meta_development_super_projects_agent.md`](../../../.agents/agent_profiles/meta_development_super_projects_agent.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/agent_profiles/default_super_projects_agent.md`](../agents/agent_profiles/default_super_projects_agent.md)
+- [`.devcontainer/config/agents/agent_profiles/meta_development_super_projects_agent.md`](../agents/agent_profiles/meta_development_super_projects_agent.md)
 
 </details>
 
@@ -1030,9 +1030,9 @@ Installs the Google Antigravity CLI (`agy`) via the official native installer wi
 - [`.devcontainer/scripts/shell/initializeCommand.sh`](../../scripts/shell/initializeCommand.sh)
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
-- [`.agents/agent_profiles/default_super_projects_agent.md`](../../../.agents/agent_profiles/default_super_projects_agent.md)
-- [`.agents/agent_profiles/meta_development_super_projects_agent.md`](../../../.agents/agent_profiles/meta_development_super_projects_agent.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/agent_profiles/default_super_projects_agent.md`](../agents/agent_profiles/default_super_projects_agent.md)
+- [`.devcontainer/config/agents/agent_profiles/meta_development_super_projects_agent.md`](../agents/agent_profiles/meta_development_super_projects_agent.md)
 
 </details>
 
@@ -1065,9 +1065,9 @@ Installs the OpenAI Codex CLI (`@openai/codex`) with a persisted state volume.
 - [`.devcontainer/scripts/shell/initializeCommand.sh`](../../scripts/shell/initializeCommand.sh)
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
-- [`.agents/agent_profiles/default_super_projects_agent.md`](../../../.agents/agent_profiles/default_super_projects_agent.md)
-- [`.agents/agent_profiles/meta_development_super_projects_agent.md`](../../../.agents/agent_profiles/meta_development_super_projects_agent.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/agent_profiles/default_super_projects_agent.md`](../agents/agent_profiles/default_super_projects_agent.md)
+- [`.devcontainer/config/agents/agent_profiles/meta_development_super_projects_agent.md`](../agents/agent_profiles/meta_development_super_projects_agent.md)
 
 </details>
 
@@ -1104,9 +1104,9 @@ Installs the Cursor Agent CLI (`agent`) with persisted login and session volumes
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
 - [`.devcontainer/scripts/dockerfile/.directory_information.md`](../../scripts/dockerfile/.directory_information.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
-- [`.agents/agent_profiles/default_super_projects_agent.md`](../../../.agents/agent_profiles/default_super_projects_agent.md)
-- [`.agents/agent_profiles/meta_development_super_projects_agent.md`](../../../.agents/agent_profiles/meta_development_super_projects_agent.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/agent_profiles/default_super_projects_agent.md`](../agents/agent_profiles/default_super_projects_agent.md)
+- [`.devcontainer/config/agents/agent_profiles/meta_development_super_projects_agent.md`](../agents/agent_profiles/meta_development_super_projects_agent.md)
 
 </details>
 
@@ -1139,9 +1139,9 @@ Installs the Claude Code CLI (`claude`, stable channel) with a persisted config 
 - [`.devcontainer/scripts/shell/initializeCommand.sh`](../../scripts/shell/initializeCommand.sh)
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
-- [`.agents/agent_profiles/default_super_projects_agent.md`](../../../.agents/agent_profiles/default_super_projects_agent.md)
-- [`.agents/agent_profiles/meta_development_super_projects_agent.md`](../../../.agents/agent_profiles/meta_development_super_projects_agent.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/agent_profiles/default_super_projects_agent.md`](../agents/agent_profiles/default_super_projects_agent.md)
+- [`.devcontainer/config/agents/agent_profiles/meta_development_super_projects_agent.md`](../agents/agent_profiles/meta_development_super_projects_agent.md)
 
 </details>
 
@@ -1175,9 +1175,9 @@ Installs the ChatGPT Linux desktop app inside VNC with a persisted profile volum
 - [`.devcontainer/scripts/dockerfile/report-desktop-launcher-errors`](../../scripts/dockerfile/report-desktop-launcher-errors)
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
-- [`.agents/agent_profiles/default_super_projects_agent.md`](../../../.agents/agent_profiles/default_super_projects_agent.md)
-- [`.agents/agent_profiles/meta_development_super_projects_agent.md`](../../../.agents/agent_profiles/meta_development_super_projects_agent.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/agent_profiles/default_super_projects_agent.md`](../agents/agent_profiles/default_super_projects_agent.md)
+- [`.devcontainer/config/agents/agent_profiles/meta_development_super_projects_agent.md`](../agents/agent_profiles/meta_development_super_projects_agent.md)
 
 </details>
 
@@ -1210,8 +1210,33 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 - [`.devcontainer/scripts/dockerfile/report-desktop-launcher-errors`](../../scripts/dockerfile/report-desktop-launcher-errors)
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
-- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
-- [`.agents/agent_profiles/default_super_projects_agent.md`](../../../.agents/agent_profiles/default_super_projects_agent.md)
-- [`.agents/agent_profiles/meta_development_super_projects_agent.md`](../../../.agents/agent_profiles/meta_development_super_projects_agent.md)
+- [`.devcontainer/config/agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/agent_profiles/default_super_projects_agent.md`](../agents/agent_profiles/default_super_projects_agent.md)
+- [`.devcontainer/config/agents/agent_profiles/meta_development_super_projects_agent.md`](../agents/agent_profiles/meta_development_super_projects_agent.md)
 
 </details>
+
+---
+
+## Agent tooling, T3 Code, Harness², and auto-discovered packages (`0.3.0`)
+
+Agent packages under [`.devcontainer/config/agents/packages/`](../agents/packages/.directory_information.md) are **auto-discovered** and toggleable with the same flat `key: true|false` syntax in `feature_config.yaml` / `feature_config.override.yaml`.
+
+| Feature / Package key | Build arg / Source | Default | Auto-enables | Notes |
+|---|---|---|---|---|
+| `t3_code` | `INSTALL_T3_CODE` (`0.1.17`, SHA-256 verified) | `true` | `curl` | T3 Code CLI/server control plane (`~/.t3` persisted in `t3-data`). Publishes `127.0.0.1:3773:3773`. |
+| `auto_start_t3_code` | — | `true` | `t3_code` | Starts `t3 serve` in the background on container boot. |
+| `t3_code_lan` | — | `false` | `t3_code` | Publishes `0.0.0.0:3773:3773` and passes `--lan` so phones/LAN devices can pair via `t3 pair`. |
+| `t3_code_remote_connect` | — | `false` | `t3_code` | Prints one-time `t3 connect` setup hint on boot if T3 Connect is not yet linked. |
+| `t3_code_desktop` | `INSTALL_T3_CODE_DESKTOP` (`0.1.17`, SHA-512 verified) | `false` | `desktop_gui`, `t3_code` | Installs T3 Code Linux desktop `.deb` app (`t3code.desktop`, `~/.config/t3code-v2` persisted in `t3-desktop-state`; launches with `T3CODE_HOME=/home/developer/.config/t3code-v2/t3-home` so it persists inside the same volume without colliding with `auto_start_t3_code`). |
+| `harness2` | `INSTALL_HARNESS2` (pinned commit SHA) | `false` | `python` | Installs Google Research Harness² CLI (`harness2`, `harness2-demo`, etc.) + pinned `uv` in `/opt/harness2`. |
+| `agent_profile` | — (`agent_profiles/agent_profile.yaml`) | `true` | — | Copies the selected profile to `/workspaces/agents.md` only if missing; never overwrites. |
+| `setup_agent_profile` | `packages/skills/setup_agent_profile/` | `true` | — | On-demand skill for interactively crafting `/workspaces/agents.md` from `attributes/`. |
+| `pstack` | `packages/libraries/pstack/` (`cursor/plugins` pinned SHA) | `true` | — | 60 on-demand engineering skills + 2 subagents (`poteto-agent`, `comment-sicko`). |
+| `modern_web_guidance` | `packages/libraries/modern_web_guidance/` (pinned SHA + npm `1.0.5`) | `true` | `nodejs` | On-demand `modern-web-guidance` skill + pinned global CLI. |
+| `chrome_extensions_guidance` | `packages/libraries/chrome_extensions_guidance/` (pinned SHA) | `true` | — | On-demand Manifest V3 `chrome-extensions` skill. |
+| `chrome_devtools_web_mcp` | `packages/mcp/chrome_devtools_web_mcp/` | `true` | `chrome`, `mise` | Safe browsing Chrome DevTools MCP server (`autoload_mcp: true`). |
+| `chrome_devtools_dev_mcp` | `packages/mcp/chrome_devtools_dev_mcp/` | `false` | `chrome`, `mise` | Experimental insecure dev Chrome DevTools MCP server (`autoload_mcp: false`). |
+| `chrome_devtools_pwa_mcp` | `packages/mcp/chrome_devtools_pwa_mcp/` | `false` | `chrome`, `mise` | Separate pipe-launched Chrome DevTools MCP server for PWAs (`autoload_mcp: false`). |
+| `chrome_devtools_mcp` | `packages/mcp/chrome_devtools_mcp/` | `false` | all 3 above | Bundle enabling web, dev, and pwa Chrome DevTools MCP servers. |
+| `figma_mcp` | `packages/mcp/figma_mcp/` | `false` | — | Remote Streamable HTTP Figma MCP server (`autoload_mcp: true` when enabled). |

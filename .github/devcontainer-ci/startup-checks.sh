@@ -29,6 +29,13 @@ if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
       FEATURE_VSCODE_REMOTE) FEATURE_VSCODE_REMOTE=$_feature_value ;;
       FEATURE_CURSOR_REMOTE) FEATURE_CURSOR_REMOTE=$_feature_value ;;
       FEATURE_ANTIGRAVITY_REMOTE) FEATURE_ANTIGRAVITY_REMOTE=$_feature_value ;;
+      FEATURE_T3_CODE) FEATURE_T3_CODE=$_feature_value ;;
+      FEATURE_AUTO_START_T3_CODE) FEATURE_AUTO_START_T3_CODE=$_feature_value ;;
+      FEATURE_HARNESS2) FEATURE_HARNESS2=$_feature_value ;;
+      FEATURE_MODERN_WEB_GUIDANCE) FEATURE_MODERN_WEB_GUIDANCE=$_feature_value ;;
+      FEATURE_PSTACK) FEATURE_PSTACK=$_feature_value ;;
+      FEATURE_CHROME_DEVTOOLS_WEB_MCP) FEATURE_CHROME_DEVTOOLS_WEB_MCP=$_feature_value ;;
+      FEATURE_ANY_AGENT_TOOLING) FEATURE_ANY_AGENT_TOOLING=$_feature_value ;;
     esac
   done <"$resolved_features"
 fi
@@ -116,6 +123,80 @@ if command -v lllm >/dev/null 2>&1; then
   echo "lllm should not be installed when local_llm is false" >&2
   exit 1
 fi
+'
+fi
+
+if [ "${FEATURE_ANY_AGENT_TOOLING:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+test -f /workspaces/.mcp.json
+test -f /workspaces/.cursor/mcp.json
+test -f /workspaces/.codex/config.toml
+test -f /workspaces/.gemini/settings.json
+test -f /workspaces/.vscode/mcp.json
+test -d /workspaces/.agents/skills
+test -L /workspaces/AGENTS.md
+test -L /workspaces/CLAUDE.md
+test -L /workspaces/GEMINI.md
+'
+fi
+
+if [ "${FEATURE_PSTACK:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+test -f /workspaces/.agents/skills/poteto-mode/SKILL.md
+test -f /workspaces/.claude/skills/poteto-mode/SKILL.md
+test -f /workspaces/.claude/agents/poteto-agent.md
+'
+fi
+
+if [ "${FEATURE_MODERN_WEB_GUIDANCE:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+test -f /workspaces/.agents/skills/modern-web-guidance/SKILL.md
+modern-web-guidance search "light dismiss dialog" >/dev/null
+'
+fi
+
+if [ "${FEATURE_CHROME_DEVTOOLS_WEB_MCP:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+grep -Fq "\"chrome-devtools-web\"" /workspaces/.mcp.json
+grep -Fq "\"chrome-devtools-web\"" /workspaces/.cursor/mcp.json
+'
+fi
+
+if [ "${FEATURE_T3_CODE:-false}" = true ] && [ "${FEATURE_AUTO_START_T3_CODE:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+t3 --version >/dev/null
+ready=0
+attempt=0
+while [ "$attempt" -lt 12 ]; do
+  if curl -fsS -o /dev/null http://127.0.0.1:3773/; then
+    ready=1
+    break
+  fi
+  attempt=$((attempt + 1))
+  sleep 2
+done
+test "$ready" -eq 1
+'
+fi
+
+if [ "${FEATURE_HARNESS2:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+rm -rf /tmp/ci-harness2-demo
+harness2-demo --output /tmp/ci-harness2-demo --k 1
+test -d /tmp/ci-harness2-demo
+rm -rf /tmp/ci-harness2-demo
 '
 fi
 

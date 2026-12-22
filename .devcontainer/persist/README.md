@@ -22,6 +22,8 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `c
 | `antigravity-ide-server/` | `<name>_antigravity-ide-server-state` | `~/.antigravity-ide-server` | Antigravity IDE remote server, extensions, settings, and remote workspace state |
 | `antigravity-config/` | `<name>_antigravity-config-state` | `~/.config/antigravity` | Antigravity CLI, desktop, and remote IDE file-based plugin secrets and credential scope state |
 | `gemini/` | `<name>_gemini-data` | `~/.gemini` | Gemini CLI, Antigravity CLI (`agy`), and Antigravity IDE conversations, sessions, settings, and caches |
+| `t3/` | `<name>_t3-data` | `~/.t3` | T3 Code server runtime, SQLite database, pairing sessions, T3 Connect login, and `userdata/settings.json` |
+| `t3-desktop/` | `<name>_t3-desktop-state` | `~/.config/t3code-v2` | T3 Code Linux desktop app profile and separate `t3-home/` runtime (when `t3_code_desktop: true`) |
 | `chrome/` | `<name>_chrome-devtools-mcp-profile` | `~/chrome-profile` | Browser logins, profiles, extensions; Gemini web app; separate `pwa/` profile |
 | `gh/` | `<name>_gh-data` | `~/.config/gh` | GitHub CLI authentication |
 | `git/` | `<name>_git-config` | `~/.config/git` | Git configuration |
@@ -60,6 +62,7 @@ to the container application; your account password need not enter the container
 | Cursor CLI | `NO_OPEN_BROWSER=1 agent login` | Open the printed URL and approve access. |
 | Gemini CLI | `NO_BROWSER=true gemini` | Select Google login and follow the manual URL/code prompts. |
 | Antigravity CLI | `agy login --no-browser` | Open the printed URL, sign in, and paste the authorization code (or full callback URL) into the prompt. |
+| T3 Connect | `t3 connect` (or `t3 up --connect`) | Open the printed sign-in link on any device to link this environment (requires `t3_code_remote_connect: true` or manual activation). |
 
 The resulting login state uses the volumes listed above and survives rebuilds.
 Applications refresh credentials according to provider behavior; expired or revoked

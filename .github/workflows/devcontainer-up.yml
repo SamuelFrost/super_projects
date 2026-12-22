@@ -28,6 +28,11 @@ on:
       - ".devcontainer/**"
       - ".mise.toml"
       - "not_devcontainer"
+      - "AGENTS.md"
+      - "CLAUDE.md"
+      - "GEMINI.md"
+      - ".gitignore"
+      - "VERSION"
       - ".github/workflows/devcontainer-up.yml"
       - ".github/devcontainer-ci/**"
 
@@ -94,12 +99,27 @@ jobs:
         run: |
           feature_dir=.devcontainer/config/feature_config
           catalog="$feature_dir/automated_configuration_processes/supported_features.tsv"
+          pkg_root=.devcontainer/config/agents/packages
           case "$CI_FEATURE_SET" in
             minimal)
-              awk -F'\t' 'NR > 1 && NF >= 2 { print $1 ": false" }' "$catalog" > "$feature_dir/feature_config.override.yaml"
+              {
+                awk -F'\t' 'NR > 1 && NF >= 2 { print $1 ": false" }' "$catalog"
+                for manifest in "$pkg_root"/*/*/package.yaml; do
+                  [ -f "$manifest" ] || continue
+                  pkg_dir=${manifest%/package.yaml}
+                  printf '%s: false\n' "${pkg_dir##*/}"
+                done
+              } > "$feature_dir/feature_config.override.yaml"
               ;;
             all)
-              awk -F'\t' 'NR > 1 && NF >= 2 { print $1 ": true" }' "$catalog" > "$feature_dir/feature_config.override.yaml"
+              {
+                awk -F'\t' 'NR > 1 && NF >= 2 { print $1 ": true" }' "$catalog"
+                for manifest in "$pkg_root"/*/*/package.yaml; do
+                  [ -f "$manifest" ] || continue
+                  pkg_dir=${manifest%/package.yaml}
+                  printf '%s: true\n' "${pkg_dir##*/}"
+                done
+              } > "$feature_dir/feature_config.override.yaml"
               ;;
             tracked)
               rm -f "$feature_dir/feature_config.override.yaml"

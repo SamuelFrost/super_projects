@@ -63,7 +63,7 @@ to the container application; your account password need not enter the container
 | Cursor CLI | `NO_OPEN_BROWSER=1 agent login` | Open the printed URL and approve access. |
 | Gemini CLI | `NO_BROWSER=true gemini` | Select Google login and follow the manual URL/code prompts. |
 | Antigravity CLI | `agy login --no-browser` | Open the printed URL, sign in, and paste the authorization code (or full callback URL) into the prompt. |
-| T3 Connect | `t3 connect` (or `t3 up --connect`) | Open the printed sign-in link on any device to link this environment (set `remote_connect_hint: true` in `.devcontainer/config/t3-code/t3-code.config.override.yaml` for a startup hint, or run manually). |
+| T3 Connect | `t3 connect link --headless` (or `t3 connect`) | Open the printed sign-in link on any device to link this environment (depends on `cloudflared`, auto-enabled by `t3_code: true` so `/usr/local/bin/cloudflared` is installed in the image; set `remote_connect_hint: true` in `.devcontainer/config/t3-code/t3-code.config.override.yaml` for a startup hint). |
 
 The resulting login state uses the volumes listed above and survives rebuilds.
 Applications refresh credentials according to provider behavior; expired or revoked

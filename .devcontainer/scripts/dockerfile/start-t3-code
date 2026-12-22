@@ -51,6 +51,9 @@ echo "Run 't3 pair' in the container to generate a one-time pairing URL / QR cod
 
 if [ "$t3_remote_hint" = "true" ]; then
   if ! t3 status 2>/dev/null | grep -qi 'connect.*connected'; then
-    echo "T3 Connect: run 't3 connect' (or 't3 up --connect') inside the container once to link your T3 account (persisted in ~/.t3)."
+    echo "T3 Connect: run 't3 connect link --headless' (or 't3 connect') inside the container once to link your T3 account (persisted in ~/.t3)."
+    if ! command -v cloudflared >/dev/null 2>&1; then
+      echo "T3 Connect depends on cloudflared: enable 'cloudflared: true' in .devcontainer/config/feature_config/feature_config.override.yaml to install it in the image."
+    fi
   fi
 fi

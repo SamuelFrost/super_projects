@@ -16,6 +16,7 @@ ARG INSTALL_GITHUB_CLI=false
 ARG INSTALL_DOCKER_CLI=false
 ARG INSTALL_DOCKER_BUILDX=false
 ARG INSTALL_AZURE_CLI=false
+ARG INSTALL_CLOUDFLARED=false
 ARG INSTALL_MISE=false
 ARG INSTALL_NODEJS=false
 ARG INSTALL_DEVCONTAINERS_CLI=false
@@ -41,6 +42,9 @@ ARG INSTALL_HARNESS2=false
 ARG ENABLED_AGENT_PACKAGES=""
 ARG ENABLED_NPM_AGENT_PACKAGES=""
 ARG T3_CODE_VERSION=0.1.17
+ARG CLOUDFLARED_VERSION=2026.10.4
+ARG CLOUDFLARED_SHA256_AMD64=ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42
+ARG CLOUDFLARED_SHA256_ARM64=2b7203b4fb0ba28a0c1e12f8855ce2c25f76d266a8d5edafac5540b6812acff6
 ARG HARNESS2_REVISION=6868817518876de8fd170c6a8354daca273b6191
 ARG UV_VERSION=0.14.0
 
@@ -462,6 +466,32 @@ RUN case "$TARGETARCH" in \
   && mv "${archive}" /stage/t3-code.deb \
   && rm -rf /tmp/t3-desktop-download
 FROM t3-code-desktop-download-${INSTALL_T3_CODE_DESKTOP} AS t3-code-desktop-download
+
+# Cloudflare Tunnel client (cloudflared, SHA-256 verified; dependency for T3 Connect).
+FROM empty-dir AS cloudflared-download-false
+FROM installer-base AS cloudflared-download-true
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG TARGETARCH
+ARG CLOUDFLARED_VERSION
+ARG CLOUDFLARED_SHA256_AMD64
+ARG CLOUDFLARED_SHA256_ARM64
+WORKDIR /tmp/cloudflared-download
+RUN case "$TARGETARCH" in \
+      amd64) expected="${CLOUDFLARED_SHA256_AMD64}" ;; \
+      arm64) expected="${CLOUDFLARED_SHA256_ARM64}" ;; \
+      *) echo "Unsupported target architecture for cloudflared: $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+  && binary="cloudflared-linux-${TARGETARCH}" \
+  && curl -fsSL --retry 3 --retry-delay 2 \
+       "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/${binary}" \
+       -o "${binary}" \
+  && actual="$(sha256sum "${binary}" | cut -d' ' -f1)" \
+  && test "$actual" = "$expected" \
+  && install -d -m 0755 /stage/usr/local/bin \
+  && install -m 0755 "${binary}" /stage/usr/local/bin/cloudflared \
+  && /stage/usr/local/bin/cloudflared --version >/dev/null \
+  && rm -rf /tmp/cloudflared-download
+FROM cloudflared-download-${INSTALL_CLOUDFLARED} AS cloudflared-download
 
 # Harness² CLI (Python 3.12 + uv venv, pinned commit SHA).
 FROM empty-dir AS harness2-false
@@ -887,6 +917,7 @@ COPY --from=antigravity-cli --chown=developer:developer /stage/ /home/developer/
 COPY --link --from=google-adk /stage/ /
 COPY --link --from=ollama-bin /stage/ /
 COPY --link --from=t3-code-download /stage/ /
+COPY --link --from=cloudflared-download /stage/ /
 COPY --link --from=harness2 /stage/ /
 COPY --link --from=agent-packages /stage/ /
 

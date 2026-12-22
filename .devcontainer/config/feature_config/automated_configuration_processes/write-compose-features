@@ -917,9 +917,13 @@ while [ "$dep_changed" = true ]; do
   fi
   if [ "$(get_feature t3_code)" = true ]; then
     enable_dependency curl t3_code
+    enable_dependency cloudflared t3_code
   fi
   if [ "$(get_feature harness2)" = true ]; then
     enable_dependency python harness2
+  fi
+  if [ "$(get_feature cloudflared)" = true ]; then
+    enable_dependency curl cloudflared
   fi
 
   for pkg_name in $ACTIVE_AGENT_PACKAGES; do

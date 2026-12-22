@@ -6,7 +6,7 @@ Human-readable reference for every optional `super_projects` feature.
 - **Shared team configuration:** [`feature_config.yaml`](feature_config.yaml) (flat single-level `feature: true|false` YAML).
 - **Machine-local overrides:** copy [`feature_config.override.example.yaml`](feature_config.override.example.yaml) to gitignored `feature_config.override.yaml`. Any feature omitted from both files stays `false`.
 
-Setting all 30 build-time features to `false` selects the `minimal` Ubuntu 24.04 Dockerfile target (zero `apt-get` runs; ~78 MB unpacked image size). When all 35 features (including runtime-only `*_remote` flags) are `false`, zero named volumes and zero sidecars are created; enabling any runtime-only remote IDE flag still keeps the `minimal` target while mounting that IDE's server volume. Enabling any build-time feature switches the target to `devcontainer`.
+Setting all 34 build-time features to `false` selects the `minimal` Ubuntu 24.04 Dockerfile target (zero `apt-get` runs; ~78 MB unpacked image size). When all 43 features (including runtime-only `*_remote` flags) are `false`, zero named volumes and zero sidecars are created; enabling any runtime-only remote IDE flag still keeps the `minimal` target while mounting that IDE's server volume. Enabling any build-time feature switches the target to `devcontainer`.
 
 *Note: Each "Files referencing" dropdown lists every tracked repository file outside `feature_information.md` that references that feature.*
 
@@ -39,7 +39,7 @@ Installs `ca-certificates`, `curl`, and `gnupg` for HTTPS downloads and package 
 
 - Installs `ca-certificates`, `curl`, and `gnupg` via `apt-get` in the `runtime` image stage.
 - Switches the Dockerfile build target from `minimal` to `devcontainer` when `true`.
-- Automatically enabled when `chrome` or `antigravity_cli` is `true` (used by `/usr/local/bin/chrome` to poll the DevTools endpoint and provides `ca-certificates` for HTTPS requests in `agy`).
+- Automatically enabled when `chrome`, `antigravity_cli`, `t3_code`, or `cloudflared` is `true` (used by `/usr/local/bin/chrome` to poll the DevTools endpoint and provides `ca-certificates` for HTTPS requests in `agy`, `t3`, and `cloudflared`).
 - Adds no named volumes or sidecar services.
 
 </details>
@@ -356,11 +356,51 @@ Installs the Microsoft Azure CLI (`az`).
 <details>
 <summary>Files referencing <code>azure_cli</code> (5)</summary>
 
+- [`.devcontainer/config/feature_config/automated_configuration_processes/write-compose-features`](automated_configuration_processes/write-compose-features)
+- [`.devcontainer/Dockerfile`](../../Dockerfile)
+
+</details>
+
+### `cloudflared`
+
+Installs the Cloudflare Tunnel CLI (`cloudflared`, pinned `2026.10.4`, SHA-256 verified) to `/usr/local/bin/cloudflared`. Dependency for T3 Connect; also usable standalone.
+
+| Feature key | Build argument | Approx. size | Purpose | Auto-enables |
+|---|---|---|---|---|
+| `cloudflared` | `INSTALL_CLOUDFLARED` | ~40 MB | Tunnel / T3 Connect dependency | `curl` |
+
+<details>
+<summary>Environment effects</summary>
+
+- Downloads and SHA-256-verifies `cloudflared-linux-{amd64,arm64}` (`2026.10.4`) in the `cloudflared-download` BuildKit stage and copies it to `/usr/local/bin/cloudflared`.
+- Satisfies T3 Connect's relay client dependency on `PATH` so `t3 connect link --headless` (or `t3 connect`) runs without prompting to download a binary into `~/.t3/tools/cloudflared/`.
+- Automatically enabled when `t3_code` is `true` (and transitively by `auto_start_t3_code` and `t3_code_desktop`).
+- Automatically enables `curl` (for `ca-certificates` TLS root certificates).
+- Verified by CI `startup-checks.sh` (`cloudflared --version` when `true`; absent when `false`).
+- Switches the Dockerfile build target from `minimal` to `devcontainer`.
+- Adds no named volumes or sidecar services.
+
+</details>
+
+<details>
+<summary>Files referencing <code>cloudflared</code> (16)</summary>
+
 - [`.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv`](automated_configuration_processes/supported_features.tsv)
 - [`.devcontainer/config/feature_config/feature_config.yaml`](feature_config.yaml)
 - [`.devcontainer/config/feature_config/feature_config.override.example.yaml`](feature_config.override.example.yaml)
 - [`.devcontainer/config/feature_config/automated_configuration_processes/write-compose-features`](automated_configuration_processes/write-compose-features)
 - [`.devcontainer/Dockerfile`](../../Dockerfile)
+- [`.devcontainer/scripts/dockerfile/start-t3-code`](../../scripts/dockerfile/start-t3-code)
+- [`.github/devcontainer-ci/startup-checks.sh`](../../../.github/devcontainer-ci/startup-checks.sh)
+- [`.devcontainer/config/t3-code/t3-code.config.yaml`](../t3-code/t3-code.config.yaml)
+- [`.devcontainer/config/t3-code/t3-code.config.override.example.yaml`](../t3-code/t3-code.config.override.example.yaml)
+- [`.devcontainer/config/t3-code/.directory_information.md`](../t3-code/.directory_information.md)
+- [`.devcontainer/persist/README.md`](../../persist/README.md)
+- [`README.md`](../../../README.md)
+- [`CHANGELOG.md`](../../../CHANGELOG.md)
+- [`.devcontainer/config/agents/packages/agent_profiles/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/packages/agent_profiles/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/packages/agent_profiles/default_super_projects_agent/agents.md`](../agents/packages/agent_profiles/default_super_projects_agent/agents.md)
+- [`.devcontainer/config/agents/packages/agent_profiles/meta_development_super_projects_agent/agents.md`](../agents/packages/agent_profiles/meta_development_super_projects_agent/agents.md)
 
 </details>
 
@@ -1224,7 +1264,7 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 
 | Feature key | Build arg / Source | Default | Auto-enables | Notes |
 |---|---|---|---|---|
-| `t3_code` | `INSTALL_T3_CODE` (`0.1.17`, SHA-256 verified) | `true` | `curl` | T3 Code CLI/server control plane (`~/.t3` persisted in `t3-data`). Runtime settings, host port (`127.0.0.1:3773:3773` default), startup command, T3 Connect hint, and `NODE_EXTRA_CA_CERTS` live in [`../t3-code/t3-code.config.yaml`](../t3-code/t3-code.config.yaml). |
+| `t3_code` | `INSTALL_T3_CODE` (`0.1.17`, SHA-256 verified) | `true` | `curl`, `cloudflared` | T3 Code CLI/server control plane (`~/.t3` persisted in `t3-data`). T3 Connect depends on `cloudflared` (automatically enabled). Runtime settings, host port (`127.0.0.1:3773:3773` default), startup command, T3 Connect hint, and `NODE_EXTRA_CA_CERTS` live in [`../t3-code/t3-code.config.yaml`](../t3-code/t3-code.config.yaml). |
 | `auto_start_t3_code` | — | `true` | `t3_code` | Runs `T3CODE_START_COMMAND` from `../t3-code/t3-code.config.yaml` (default `t3 serve --host 0.0.0.0 --port 3773`) in the background on container boot. |
 | `t3_code_desktop` | `INSTALL_T3_CODE_DESKTOP` (`0.1.17`, SHA-512 verified) | `false` | `desktop_gui`, `t3_code` | Installs T3 Code Linux desktop `.deb` app (`t3code.desktop`, `~/.config/t3code-v2` persisted in `t3-desktop-state`; launches with `T3CODE_HOME=/home/developer/.config/t3code-v2/t3-home` so it persists inside the same volume without colliding with `auto_start_t3_code`). |
 | `caddy` | None (runtime-only, `caddy:2.10.2-alpine`) | `false` | — | Opt-in Caddy HTTPS reverse-proxy sidecar (`network_mode: service:devcontainer`) configured in [`../caddy/`](../caddy/.directory_information.md). Defaults to proxying T3 Code on HTTPS port `3774` → `127.0.0.1:3773` and exports only the public root CA to `.devcontainer/persist/caddy/root.crt`. |

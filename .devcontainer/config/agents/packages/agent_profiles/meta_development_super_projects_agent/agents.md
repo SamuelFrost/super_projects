@@ -214,6 +214,7 @@ The devcontainer configures tools through `.devcontainer/config/feature_config/f
 - `docker compose`: Docker Compose plugin from `docker-compose-plugin`.
 - `docker buildx`: Docker Buildx plugin from `docker-buildx-plugin`.
 - `az`: Azure CLI.
+- `cloudflared`: Cloudflare Tunnel CLI (dependency for T3 Connect; auto-enabled when `t3_code: true`, opt-in standalone).
 - `node`: Node.js 24 LTS from NodeSource in the base image.
 - `npm`: bundled with the NodeSource Node.js install.
 - `mise`: system-installed runtime/version manager; interactive terminals use mise shims.

@@ -35,6 +35,7 @@ if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
       FEATURE_ANTIGRAVITY_REMOTE) FEATURE_ANTIGRAVITY_REMOTE=$_feature_value ;;
       FEATURE_T3_CODE) FEATURE_T3_CODE=$_feature_value ;;
       FEATURE_AUTO_START_T3_CODE) FEATURE_AUTO_START_T3_CODE=$_feature_value ;;
+      FEATURE_CLOUDFLARED) FEATURE_CLOUDFLARED=$_feature_value ;;
       FEATURE_CADDY) FEATURE_CADDY=$_feature_value ;;
       FEATURE_HARNESS2) FEATURE_HARNESS2=$_feature_value ;;
       FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE) FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE=$_feature_value ;;
@@ -238,6 +239,23 @@ set -euo pipefail
 curl -fsS --cacert /workspaces/.devcontainer/persist/caddy/root.crt -o /dev/null https://localhost:3774/
 '
   fi
+fi
+
+if [ "${FEATURE_CLOUDFLARED:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+cloudflared --version >/dev/null
+'
+else
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+if command -v cloudflared >/dev/null 2>&1; then
+  echo "cloudflared should not be installed when cloudflared is false" >&2
+  exit 1
+fi
+'
 fi
 
 if [ "${FEATURE_HARNESS2:-false}" = true ]; then

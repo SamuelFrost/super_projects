@@ -22,12 +22,31 @@ if [ -L "$COMPOSE_DIR" ]; then
   exit 1
 fi
 
-# Accept zone names such as UTC, Etc/GMT+9, or America/Argentina/Buenos_Aires.
-# Reject anything that could escape /usr/share/zoneinfo or break the YAML value.
-is_time_zone_name() {
+find_zoneinfo_dir() {
+  for _dir in /usr/share/zoneinfo /var/db/timezone/zoneinfo; do
+    if [ -d "$_dir" ]; then
+      printf '%s' "$_dir"
+      return 0
+    fi
+  done
+  return 1
+}
+
+ZONEINFO_DIR=$(find_zoneinfo_dir || true)
+
+# Accept recognized IANA zone names such as UTC, Etc/GMT+9, or
+# America/Argentina/Buenos_Aires. Reject anything that could escape zoneinfo,
+# break the YAML value, refer to metadata files, or fail the TZif check.
+is_valid_time_zone() {
   case "$1" in
     '' | /* | */ | *..* | *[!A-Za-z0-9/_+-]*) return 1 ;;
+    localtime | posixrules | posix | posix/* | right | right/* | *.tab | *.list | *.zi) return 1 ;;
   esac
+  if [ -n "$ZONEINFO_DIR" ]; then
+    _zone_file="${ZONEINFO_DIR}/$1"
+    [ -f "$_zone_file" ] && [ -r "$_zone_file" ] || return 1
+    [ "$(dd if="$_zone_file" bs=4 count=1 2>/dev/null)" = "TZif" ] || return 1
+  fi
   return 0
 }
 
@@ -48,21 +67,24 @@ time_zone_name_from_zoneinfo_path() {
 detect_host_time_zone() {
   _environment_time_zone=${TZ:-}
   _environment_time_zone=${_environment_time_zone#:}
-  if is_time_zone_name "$_environment_time_zone"; then
+  case "$_environment_time_zone" in
+    /*) _environment_time_zone=$(time_zone_name_from_zoneinfo_path "$_environment_time_zone") || _environment_time_zone= ;;
+  esac
+  if is_valid_time_zone "$_environment_time_zone"; then
     printf '%s' "$_environment_time_zone"
     return 0
   fi
   if [ -L /etc/localtime ]; then
     _localtime_target=$(readlink /etc/localtime 2>/dev/null) || _localtime_target=
     _zone_name=$(time_zone_name_from_zoneinfo_path "$_localtime_target") || _zone_name=
-    if is_time_zone_name "$_zone_name"; then
+    if is_valid_time_zone "$_zone_name"; then
       printf '%s' "$_zone_name"
       return 0
     fi
   fi
   if [ -r /etc/timezone ]; then
     _zone_name=$(sed -n '1{s/[[:space:]]*$//;p;}' /etc/timezone)
-    if is_time_zone_name "$_zone_name"; then
+    if is_valid_time_zone "$_zone_name"; then
       printf '%s' "$_zone_name"
       return 0
     fi

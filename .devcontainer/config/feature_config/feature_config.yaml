@@ -57,7 +57,7 @@ vscode_remote: true
 cursor_remote: true
 antigravity_remote: true
 
-# AI CLIs and desktop apps (opt-in)
+# AI CLIs, control planes, and desktop apps
 gemini_cli: false
 antigravity_cli: false
 codex_cli: false
@@ -65,3 +65,23 @@ cursor_cli: false
 claude_cli: false
 chatgpt_desktop: false
 claude_desktop: false
+t3_code: true
+auto_start_t3_code: true
+t3_code_lan: false
+t3_code_remote_connect: false
+t3_code_desktop: false
+harness2: false
+
+# Agent profile and packages (auto-discovered from .devcontainer/config/agents/packages/)
+agent_profile: true
+setup_agent_profile: true
+pstack: true
+modern_web_guidance: true
+chrome_extensions_guidance: true
+
+# MCP (Model Context Protocol) server packages
+chrome_devtools_web_mcp: true
+chrome_devtools_dev_mcp: false
+chrome_devtools_pwa_mcp: false
+chrome_devtools_mcp: false
+figma_mcp: false

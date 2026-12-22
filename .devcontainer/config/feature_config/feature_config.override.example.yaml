@@ -19,6 +19,13 @@
 # gemini_cli: true
 # chatgpt_desktop: true
 # claude_desktop: true
+# t3_code_lan: true
+# t3_code_remote_connect: true
+# t3_code_desktop: true
+# harness2: true
+# chrome_devtools_dev_mcp: true
+# chrome_devtools_pwa_mcp: true
+# figma_mcp: true
 
 # --- Example: minimal Ubuntu 24.04 container (< 100 MB total) ---
 # Uncomment every line below to disable all optional features:
@@ -57,3 +64,19 @@
 # claude_cli: false
 # chatgpt_desktop: false
 # claude_desktop: false
+# agent_profile: false
+# setup_agent_profile: false
+# pstack: false
+# modern_web_guidance: false
+# chrome_extensions_guidance: false
+# chrome_devtools_web_mcp: false
+# chrome_devtools_dev_mcp: false
+# chrome_devtools_pwa_mcp: false
+# chrome_devtools_mcp: false
+# figma_mcp: false
+# t3_code: false
+# auto_start_t3_code: false
+# t3_code_lan: false
+# t3_code_remote_connect: false
+# t3_code_desktop: false
+# harness2: false

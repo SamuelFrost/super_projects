@@ -8,7 +8,7 @@ See the [attribute index](index.md) for all available attributes organized by ca
 
 ### Method 1: Build a custom `agents.md` with an AI agent (recommended)
 
-Ask your AI agent to interview you and build `/workspaces/agents.md` from these attributes and your preferred tools, MCP (Model Context Protocol) servers, and skills. When `use_agents_package: true` activates `setup_agent_profile` (included in `super_projects_default`), you can invoke the on-demand `setup-agent-profile` skill directly.
+Ask your AI agent to interview you and build `/workspaces/agents.md` from these attributes and your preferred tools, MCP (Model Context Protocol) servers, and skills. When `use_agents_package: true` activates `build_customized_agent_profile_from_attributes` (included in `super_projects_default`), you can invoke the on-demand `build-customized-agent-profile-from-attributes` skill directly.
 
 Or copy-paste selected attribute files and ask your agent to combine them into `/workspaces/agents.md` alongside notes about the tools you have enabled.
 

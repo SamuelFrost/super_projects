@@ -1,9 +1,9 @@
 ---
-name: setup-agent-profile
+name: build-customized-agent-profile-from-attributes
 description: Interactively build or update /workspaces/agents.md from super_projects attribute guidelines, predetermined profiles, and the user's preferred tools, MCP servers, and skills.
 ---
 
-# Setup Agent Profile
+# Build Customized Agent Profile From Attributes
 
 Help the user create or refine `/workspaces/agents.md` so it reflects their actual workflow and the tools enabled in this devcontainer.
 

@@ -76,8 +76,8 @@
 !.devcontainer/config/agents/packages/mcps/figma_mcp/**
 .devcontainer/config/agents/packages/skills/*
 !.devcontainer/config/agents/packages/skills/.directory_information.md
-!.devcontainer/config/agents/packages/skills/setup_agent_profile/
-!.devcontainer/config/agents/packages/skills/setup_agent_profile/**
+!.devcontainer/config/agents/packages/skills/build_customized_agent_profile_from_attributes/
+!.devcontainer/config/agents/packages/skills/build_customized_agent_profile_from_attributes/**
 !.devcontainer/config/agents/packages/skills/modern_web_guidance/
 !.devcontainer/config/agents/packages/skills/modern_web_guidance/**
 !.devcontainer/config/agents/packages/skills/chrome_extensions_guidance/

@@ -1239,10 +1239,10 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 |---|---|---|---|---|
 | `agent_profiles/` | `default_super_projects_agent` | Active (`agent_profile:`) | — | Default `/workspaces/agents.md` template. |
 | `agent_profiles/` | `meta_development_super_projects_agent` | Opt-in | — | Meta-development `/workspaces/agents.md` template. |
-| `custom_packages/` | `super_projects_default` | Active (`target_package:`) | 5 packages below | Composite default package inheriting `setup_agent_profile`, `pstack`, `modern_web_guidance`, `chrome_extensions_guidance`, and `chrome_devtools_web_mcp`. |
+| `custom_packages/` | `super_projects_default` | Active (`target_package:`) | 5 packages below | Composite default package inheriting `build_customized_agent_profile_from_attributes`, `pstack`, `modern_web_guidance`, `chrome_extensions_guidance`, and `chrome_devtools_web_mcp`. |
 | `custom_packages/` | `super_projects_meta_development` | Opt-in | `super_projects_default`, `meta_development_super_projects_agent` | Inherits `super_projects_default` and `meta_development_super_projects_agent`. |
 | `custom_packages/` | `pstack` | Via default | `pstack_skills`, `pstack_agents` | Bundle inheriting both split `pstack` packages (shares one cached/staged archive and `.agents/packages/pstack/` dir). |
-| `skills/` | `setup_agent_profile` | Via default | — | On-demand skill for interactively crafting `/workspaces/agents.md` from `packages/agent_profiles/attributes/`. |
+| `skills/` | `build_customized_agent_profile_from_attributes` | Via default | — | On-demand skill (root `SKILL.md`) for interactively crafting `/workspaces/agents.md` from `packages/agent_profiles/attributes/`. |
 | `skills/` | `pstack_skills` | Via `pstack` | — | Pinned `cursor/plugins` SHA (`agents: none`, `namespace: pstack`): 60 on-demand engineering skills (`pstack-*`). |
 | `skills/` | `modern_web_guidance` | Via default | `nodejs` | Pinned SHA + npm `1.0.5`: on-demand `modern-web-guidance` skill + pinned global CLI. |
 | `skills/` | `chrome_extensions_guidance` | Via default | — | Pinned SHA: on-demand Manifest V3 `chrome-extensions-guidance-chrome-extensions` skill. |

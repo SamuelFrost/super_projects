@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "figma": {
+      "displayName": "Figma MCP",
+      "description": "Connect to Figma's remote Streamable HTTP MCP server.",
+      "type": "http",
+      "url": "https://mcp.figma.com/mcp",
+      "startupTimeoutSec": 30,
+      "toolTimeoutSec": 120
+    }
+  }
+}

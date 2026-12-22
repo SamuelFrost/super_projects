@@ -1,0 +1,5 @@
+# Copy to agent_profile.override.yaml for machine-local profile selection (gitignored):
+#   cp .devcontainer/config/agents/agent_profiles/agent_profile.override.example.yaml \
+#      .devcontainer/config/agents/agent_profiles/agent_profile.override.yaml
+#
+# profile: meta_development_super_projects_agent

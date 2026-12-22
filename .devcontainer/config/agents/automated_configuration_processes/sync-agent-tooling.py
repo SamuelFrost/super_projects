@@ -939,6 +939,125 @@ def rewrite_frontmatter(
     return f"{opening}{new_body}{closing}{content[match.end():]}"
 
 
+ANTIGRAVITY_VALID_MODEL_TIERS = frozenset({"inherit", "flash", "flash_lite", "pro"})
+ANTIGRAVITY_DEFAULT_AGENT_TOOLS = (
+    "read_file",
+    "edit_file",
+    "write_file",
+    "run_command",
+    "manage_task",
+    "search_web",
+)
+ANTIGRAVITY_TOOL_MAP: dict[str, tuple[str, ...]] = {
+    "read": ("read_file",),
+    "glob": ("read_file",),
+    "grep": ("read_file",),
+    "ls": ("read_file",),
+    "edit": ("edit_file",),
+    "multiedit": ("edit_file",),
+    "write": ("write_file",),
+    "notebookedit": ("write_file",),
+    "bash": ("run_command", "manage_task"),
+    "websearch": ("search_web",),
+    "webfetch": ("search_web",),
+    "task": ("invoke_subagent", "send_message"),
+    "agent": ("invoke_subagent", "send_message"),
+}
+
+
+def normalize_antigravity_agent_frontmatter(content: str) -> str:
+    """Normalize agent frontmatter for Antigravity (.agents/agents/<name>.md).
+
+    Antigravity's loader skips agents declaring unsupported model tiers (e.g.
+    Claude/Cursor model strings) and restricts agents without `tools:` to a
+    minimal read-only set.
+    """
+    match = FRONTMATTER_RE.match(content)
+    if not match:
+        return content
+    opening, body, closing = match.groups()
+    newline = "\r\n" if opening.endswith("\r\n") else "\n"
+
+    # Group top-level frontmatter keys with any indented continuation lines.
+    blocks: list[tuple[str | None, list[str]]] = []
+    for line in body.splitlines():
+        if line and not line[0].isspace() and ":" in line:
+            key = line.split(":", 1)[0].strip()
+            blocks.append((key, [line]))
+        elif blocks:
+            blocks[-1][1].append(line)
+        else:
+            blocks.append((None, [line]))
+
+    out_lines: list[str] = []
+    has_tools = False
+    has_subagent = False
+    has_main_agent = False
+
+    for key, block_lines in blocks:
+        if key in ("color", "is_background"):
+            continue
+        if key == "model":
+            raw_val = strip_quotes(block_lines[0].split(":", 1)[1].strip())
+            if raw_val not in ANTIGRAVITY_VALID_MODEL_TIERS:
+                continue
+            out_lines.extend(block_lines)
+            continue
+        if key == "tools":
+            has_tools = True
+            raw_inline = block_lines[0].split(":", 1)[1].strip()
+            raw_items: list[str] = []
+            if raw_inline.startswith("[") and raw_inline.endswith("]"):
+                raw_items = [
+                    strip_quotes(tok.strip())
+                    for tok in raw_inline[1:-1].split(",")
+                    if tok.strip()
+                ]
+            elif raw_inline:
+                raw_items = [
+                    strip_quotes(tok.strip())
+                    for tok in raw_inline.split(",")
+                    if tok.strip()
+                ]
+            for extra in block_lines[1:]:
+                s = extra.strip()
+                if s.startswith("- "):
+                    tok = strip_quotes(s[2:].strip())
+                    if tok:
+                        raw_items.append(tok)
+            mapped: list[str] = []
+            for item in raw_items:
+                repl = ANTIGRAVITY_TOOL_MAP.get(item.lower())
+                if repl is not None:
+                    for native in repl:
+                        if native not in mapped:
+                            mapped.append(native)
+                elif re.match(r"^[a-z][a-z0-9_]*$", item):
+                    if item not in mapped:
+                        mapped.append(item)
+            if mapped:
+                out_lines.append(f"tools: [{', '.join(mapped)}]")
+            else:
+                out_lines.append(
+                    f"tools: [{', '.join(ANTIGRAVITY_DEFAULT_AGENT_TOOLS)}]"
+                )
+            continue
+        if key == "subagent":
+            has_subagent = True
+        elif key == "mainAgent":
+            has_main_agent = True
+        out_lines.extend(block_lines)
+
+    if not has_subagent:
+        out_lines.append("subagent: true")
+    if not has_main_agent:
+        out_lines.append("mainAgent: true")
+    if not has_tools:
+        out_lines.append(f"tools: [{', '.join(ANTIGRAVITY_DEFAULT_AGENT_TOOLS)}]")
+
+    return f"{opening}{newline.join(out_lines)}{closing}{content[match.end():]}"
+
+
 def is_within_root(target: Path, root_real: Path) -> bool:
     try:
         return target.exists() and target.resolve().is_relative_to(root_real)
@@ -2028,9 +2147,11 @@ def main() -> int:
             if stale_link.is_symlink():
                 stale_link.unlink()
 
-        # Sync subagents into tools that support them (Claude Code and Cursor).
+        # Sync subagents into tools that support them (Antigravity, Claude Code, and Cursor).
+        agents_agents_dir = WORKSPACE_ROOT / ".agents" / "agents"
         claude_agents_dir = WORKSPACE_ROOT / ".claude" / "agents"
         cursor_agents_dir = WORKSPACE_ROOT / ".cursor" / "agents"
+        ensure_safe_dir(agents_agents_dir)
         ensure_safe_dir(claude_agents_dir)
         ensure_safe_dir(cursor_agents_dir)
         for projected_agent, (
@@ -2045,6 +2166,14 @@ def main() -> int:
             asset_dir_name = pkg_info["asset_dir_name"]
             assets_for_group = group_assets[asset_dir_name]
             agent_src_rel = "agent.md" if is_root_agent else f"agents/{raw_agent}.md"
+            antigravity_content = rewrite_markdown_content(
+                normalize_antigravity_agent_frontmatter(named_content),
+                src_rel=agent_src_rel,
+                dest_rel=f".agents/agents/{projected_agent}.md",
+                pkg_name=asset_dir_name,
+                pkg_info=pkg_info,
+                discovered_assets=assets_for_group,
+            )
             claude_content = rewrite_markdown_content(
                 named_content,
                 src_rel=agent_src_rel,
@@ -2061,9 +2190,13 @@ def main() -> int:
                 pkg_info=pkg_info,
                 discovered_assets=assets_for_group,
             )
+            atomic_write_text(
+                agents_agents_dir / f"{projected_agent}.md", antigravity_content
+            )
             atomic_write_text(claude_agents_dir / f"{projected_agent}.md", claude_content)
             atomic_write_text(cursor_agents_dir / f"{projected_agent}.md", cursor_content)
         for stale in sorted(prev_agents - set(agent_sources)):
+            remove_path_if_exists(agents_agents_dir / f"{stale}.md")
             remove_path_if_exists(claude_agents_dir / f"{stale}.md")
             remove_path_if_exists(cursor_agents_dir / f"{stale}.md")
 

@@ -160,6 +160,8 @@ set -euo pipefail
 test -f /workspaces/.agents/skills/pstack-poteto-mode/SKILL.md
 test -f /workspaces/.claude/skills/pstack-poteto-mode/SKILL.md
 grep -Fq "name: pstack-poteto-mode" /workspaces/.agents/skills/pstack-poteto-mode/SKILL.md
+test -f /workspaces/.agents/agents/pstack-poteto-agent.md
+grep -Fq "name: pstack-poteto-agent" /workspaces/.agents/agents/pstack-poteto-agent.md
 test -f /workspaces/.claude/agents/pstack-poteto-agent.md
 grep -Fq "name: pstack-poteto-agent" /workspaces/.claude/agents/pstack-poteto-agent.md
 test -L /workspaces/.claude/packages

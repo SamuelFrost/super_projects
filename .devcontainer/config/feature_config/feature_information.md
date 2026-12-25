@@ -1323,7 +1323,7 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 | `custom_packages/` | `super_projects_meta_development` | Opt-in | `super_projects_default`, `meta_development_super_projects_agent` | Inherits `super_projects_default` and `meta_development_super_projects_agent`. |
 | `custom_packages/` | `pstack` | Via default | `skills/pstack`, `agents/pstack` | Bundle inheriting both split `pstack` packages (shares one cached/staged archive and `.agents/packages/pstack/` dir). |
 | `skills/` | `build_customized_agent_profile_from_attributes` | Via default | — | On-demand skill (root `SKILL.md`) for interactively crafting `/workspaces/agents.md` from `packages/agent_profiles/attributes/`. |
-| `skills/` | `sync_agent_chats` | Via default | — | On-demand skill (root `SKILL.md`) driving `t3-chat-sync` for same-provider two-way chat sync (Claude/Codex/Pi ↔ T3; Antigravity IDE/CLI/T3 ACP) and cross-provider transcript lookup/handoff. |
+| `skills/` | `sync_agent_chats` | Via default | — | On-demand skill (root `SKILL.md`) driving `t3-chat-sync` for same-provider two-way chat sync (Claude/Codex ↔ T3; Cursor Agent CLI/ACP ↔ T3; Antigravity IDE/CLI/T3 ACP ↔ T3) and cross-provider transcript lookup/handoff. |
 | `skills/` | `pstack` | Via `pstack` | — | Pinned `cursor/plugins` SHA: 60 on-demand engineering skills (`pstack-*`). |
 | `skills/` | `modern_web_guidance` | Via default | `nodejs` | Pinned SHA + npm `1.0.5`: on-demand `modern-web-guidance` skill + pinned global CLI. |
 | `skills/` | `chrome_extensions_guidance` | Via default | — | Pinned SHA: on-demand Manifest V3 `chrome-extensions-guidance-chrome-extensions` skill. |

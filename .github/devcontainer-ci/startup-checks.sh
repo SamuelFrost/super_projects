@@ -214,7 +214,9 @@ if [ "${FEATURE_T3_CODE:-false}" = true ] && [ "${FEATURE_AUTO_START_T3_CODE:-fa
   devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
 t3 --version >/dev/null
-t3-chat-sync --help >/dev/null
+if command -v python3 >/dev/null 2>&1; then
+  t3-chat-sync --help >/dev/null
+fi
 ready=0
 attempt=0
 while [ "$attempt" -lt 12 ]; do
@@ -226,6 +228,13 @@ while [ "$attempt" -lt 12 ]; do
   sleep 2
 done
 test "$ready" -eq 1
+if [ -f /tmp/t3-code.log ]; then
+  test "$(stat -c "%a" /tmp/t3-code.log)" = 600
+fi
+t3_pid=$(pgrep -f "t3 serve" | head -n 1 || true)
+if [ -n "$t3_pid" ] && [ -r "/proc/${t3_pid}/status" ]; then
+  ! grep -Eq "^Umask:[[:space:]]*0077$" "/proc/${t3_pid}/status"
+fi
 '
 fi
 

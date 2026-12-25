@@ -43,11 +43,15 @@ ARG INSTALL_HARNESS2=false
 ARG ENABLED_AGENT_PACKAGES=""
 ARG ENABLED_NPM_AGENT_PACKAGES=""
 ARG T3_CODE_VERSION=0.1.17
+ARG T3_CODE_SHA256_AMD64=bf4f5fb427ccc44d980f67884252febc8f34f5902ac07734c1cac2b2b33f332e
+ARG T3_CODE_SHA256_ARM64=16e3f22dcad0a3263d8c8908961ab085a7ccdfcbc69abd9400f262a7def0f931
 ARG CLOUDFLARED_VERSION=2026.10.4
 ARG CLOUDFLARED_SHA256_AMD64=ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42
 ARG CLOUDFLARED_SHA256_ARM64=2b7203b4fb0ba28a0c1e12f8855ce2c25f76d266a8d5edafac5540b6812acff6
 ARG HARNESS2_REVISION=6868817518876de8fd170c6a8354daca273b6191
 ARG UV_VERSION=0.14.0
+ARG UV_SHA256_AMD64=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+ARG UV_SHA256_ARM64=8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef
 
 # ------------------------------------------------------------------------------
 # Minimal target (< 100 MB total on Ubuntu 24.04).
@@ -432,23 +436,23 @@ FROM empty-dir AS ollama-bin-true
 COPY --from=ollama-raw /usr/bin/ollama /stage/usr/local/bin/ollama
 FROM ollama-bin-${INSTALL_LOCAL_LLM} AS ollama-bin
 
-# T3 Code CLI / server tarball (SHA-256 verified).
+# T3 Code CLI / server tarball (pinned SHA-256 verified).
 FROM empty-dir AS t3-code-download-false
 FROM installer-base AS t3-code-download-true
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG TARGETARCH
 ARG T3_CODE_VERSION
+ARG T3_CODE_SHA256_AMD64
+ARG T3_CODE_SHA256_ARM64
 WORKDIR /tmp/t3-download
 RUN case "$TARGETARCH" in \
-      amd64) t3_arch=x64 ;; \
-      arm64) t3_arch=arm64 ;; \
+      amd64) t3_arch=x64; expected="${T3_CODE_SHA256_AMD64}" ;; \
+      arm64) t3_arch=arm64; expected="${T3_CODE_SHA256_ARM64}" ;; \
       *) echo "Unsupported target architecture for T3 Code: $TARGETARCH" >&2; exit 1 ;; \
     esac \
   && archive="t3-${T3_CODE_VERSION}-linux-${t3_arch}.tar.gz" \
   && base_url="https://github.com/pingdotgg/t3code/releases/download/v${T3_CODE_VERSION}" \
-  && curl -fsSL --retry 3 --retry-delay 2 "${base_url}/SHA256SUMS" -o SHA256SUMS \
   && curl -fsSL --retry 3 --retry-delay 2 "${base_url}/${archive}" -o "${archive}" \
-  && expected="$(grep " \*\{0,1\}${archive}\$" SHA256SUMS | cut -d' ' -f1)" \
   && test -n "$expected" \
   && actual="$(sha256sum "${archive}" | cut -d' ' -f1)" \
   && test "$actual" = "$expected" \
@@ -513,21 +517,25 @@ RUN case "$TARGETARCH" in \
   && rm -rf /tmp/cloudflared-download
 FROM cloudflared-download-${INSTALL_CLOUDFLARED} AS cloudflared-download
 
-# Harness² CLI (Python 3.12 + uv venv, pinned commit SHA).
+# Harness² CLI (Python 3.12 + uv venv, pinned commit SHA and uv SHA-256).
 FROM empty-dir AS harness2-false
+RUN mkdir -p /stage/opt /stage/usr
 FROM builder-toolchain AS harness2-true
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG TARGETARCH
 ARG HARNESS2_REVISION
 ARG UV_VERSION
+ARG UV_SHA256_AMD64
+ARG UV_SHA256_ARM64
 RUN case "$TARGETARCH" in \
-      amd64) uv_arch=x86_64-unknown-linux-gnu ;; \
-      arm64) uv_arch=aarch64-unknown-linux-gnu ;; \
+      amd64) uv_arch=x86_64-unknown-linux-gnu; uv_expected="${UV_SHA256_AMD64}" ;; \
+      arm64) uv_arch=aarch64-unknown-linux-gnu; uv_expected="${UV_SHA256_ARM64}" ;; \
       *) echo "Unsupported target architecture for uv: $TARGETARCH" >&2; exit 1 ;; \
     esac \
   && curl -fsSL --retry 3 --retry-delay 2 \
        "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${uv_arch}.tar.gz" \
        -o /tmp/uv.tar.gz \
+  && test "$(sha256sum /tmp/uv.tar.gz | cut -d' ' -f1)" = "$uv_expected" \
   && mkdir -p /tmp/uv-extract \
   && tar -xzf /tmp/uv.tar.gz -C /tmp/uv-extract --strip-components=1 \
   && install -m 0755 /tmp/uv-extract/uv /usr/local/bin/uv \
@@ -563,14 +571,16 @@ RUN --mount=type=cache,id=super-projects-agent-packages-cache,target=/tmp/agent-
     /usr/local/bin/fetch-agent-packages
 
 # Short-lived environment initialization container running feature-gated setup tasks.
+# Uses Alpine's built-in /etc/passwd entry instead of BusyBox `adduser` (which caps UIDs
+# at 256000) so Active Directory / LDAP host UIDs work without extra packages.
 FROM alpine:3.21 AS devcontainer-init
 ARG DEVELOPER_UID=501
 RUN apk add --no-cache python3 \
   && addgroup -S developer \
-  && adduser -D -S -u "${DEVELOPER_UID}" -G developer -h /home/developer developer 2>/dev/null \
-     || { conflict_user="$(getent passwd "${DEVELOPER_UID}" | cut -d: -f1)"; \
-          [ -n "$conflict_user" ] && deluser "$conflict_user"; \
-          adduser -D -S -u "${DEVELOPER_UID}" -G developer -h /home/developer developer; } \
+  && dev_gid="$(getent group developer | cut -d: -f3)" \
+  && awk -F: -v uid="${DEVELOPER_UID}" '$3 != uid' /etc/passwd > /etc/passwd.tmp \
+  && printf 'developer:x:%s:%s::/home/developer:/bin/sh\n' "${DEVELOPER_UID}" "${dev_gid}" >> /etc/passwd.tmp \
+  && mv /etc/passwd.tmp /etc/passwd \
   && mkdir -p /home/developer/.t3 \
   && chown -R developer:developer /home/developer
 COPY --from=agent-packages /stage/ /
@@ -959,7 +969,8 @@ COPY --link --from=google-adk /stage/ /
 COPY --link --from=ollama-bin /stage/ /
 COPY --link --from=t3-code-download /stage/ /
 COPY --link --from=cloudflared-download /stage/ /
-COPY --link --from=harness2 /stage/ /
+COPY --from=harness2 --chown=developer:developer /stage/opt/ /opt/
+COPY --link --from=harness2 /stage/usr/ /usr/
 COPY --link --from=agent-packages /stage/ /
 
 ARG INSTALL_NODEJS=false
@@ -997,9 +1008,6 @@ RUN if [ "$INSTALL_NODEJS" = "true" ]; then \
        printf '%s\n' \
          '[ -r /workspaces/.devcontainer/scripts/shell/mise-shell-init.sh ] && . /workspaces/.devcontainer/scripts/shell/mise-shell-init.sh' \
          >> /home/developer/.bashrc; \
-     fi \
-  && if [ "$INSTALL_HARNESS2" = "true" ]; then \
-       chown -Rh developer:developer /opt/harness2; \
      fi
 
 COPY --chmod=0755 \
@@ -1089,17 +1097,18 @@ RUN if [ "$INSTALL_CHROME" = "true" ] && [ -f /usr/share/applications/google-chr
          [ -f "$desktop_entry" ] || continue; \
          sed -i -E 's#^Exec=(/usr/share/cursor/cursor|chatgpt|claude-desktop) #Exec=\1 --disable-gpu #' "$desktop_entry"; \
          if [ "$desktop_entry" = /usr/share/applications/t3code.desktop ]; then \
-           sed -i 's#^Exec="/opt/T3 Code (Beta)/t3code" #Exec=env T3CODE_HOME=/home/developer/.config/t3code-v2/t3-home "/opt/T3 Code (Beta)/t3code" --disable-gpu --ozone-platform=x11 #' "$desktop_entry"; \
+           sed -i 's#^Exec="/opt/T3 Code (Beta)/t3code" #Exec=env -u T3CODE_PORT -u T3CODE_HOST T3CODE_HOME=/home/developer/.config/t3code-v2/t3-home "/opt/T3 Code (Beta)/t3code" --disable-gpu --ozone-platform=x11 #' "$desktop_entry"; \
          fi; \
          if [ "$desktop_entry" = /usr/share/applications/cursor.desktop ]; then \
-           sed -i 's#^Exec=/usr/share/cursor/cursor --disable-gpu %F#Exec=/usr/share/cursor/cursor --disable-gpu --ozone-platform=x11 --new-window /workspaces %F#' "$desktop_entry"; \
+           sed -i 's#^Exec=/usr/share/cursor/cursor --disable-gpu %F#Exec=/usr/share/cursor/cursor --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 --extensions-dir /home/developer/.cursor-server/extensions --new-window /workspaces %F#' "$desktop_entry"; \
          fi; \
          install -o developer -g developer -m 0755 "$desktop_entry" /home/developer/Desktop/; \
        done; \
        if dpkg -s cursor >/dev/null 2>&1; then \
-         for desktop_entry in $(dpkg-query -L cursor | sed -n '\#^/usr/share/applications/.*\.desktop$#p') /home/developer/Desktop/cursor.desktop; do \
+         for desktop_entry in $(dpkg-query -L cursor | sed -n '\#^/usr/share/applications/.*\.desktop$#p'); do \
            [ -f "$desktop_entry" ] || continue; \
-           sed -i 's#^Exec=/usr/share/cursor/cursor\( --disable-gpu\)\? #Exec=/usr/share/cursor/cursor --disable-gpu --disable-telemetry --disable-crash-reporter --extensions-dir /home/developer/.cursor-server/extensions #' "$desktop_entry"; \
+           [ "$desktop_entry" != /usr/share/applications/cursor.desktop ] || continue; \
+           sed -i 's#^Exec=/usr/share/cursor/cursor\( --disable-gpu\)\? #Exec=/usr/share/cursor/cursor --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 --extensions-dir /home/developer/.cursor-server/extensions #' "$desktop_entry"; \
          done; \
        fi; \
        if dpkg -s code >/dev/null 2>&1; then \

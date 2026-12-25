@@ -26,6 +26,7 @@ FEATURE_T3_CODE=false
 FEATURE_AUTO_START_T3_CODE=false
 FEATURE_T3_CODE_DESKTOP=false
 FEATURE_USE_AGENTS_PACKAGE=false
+FEATURE_ANY_DEVCONTAINER_INIT=false
 
 # Parse resolved-features.env as data without dot-sourcing a workspace-writable file.
 while IFS='=' read -r _k _v || [ -n "$_k" ]; do
@@ -38,6 +39,7 @@ while IFS='=' read -r _k _v || [ -n "$_k" ]; do
     FEATURE_AUTO_START_T3_CODE) FEATURE_AUTO_START_T3_CODE=$_v ;;
     FEATURE_T3_CODE_DESKTOP) FEATURE_T3_CODE_DESKTOP=$_v ;;
     FEATURE_USE_AGENTS_PACKAGE) FEATURE_USE_AGENTS_PACKAGE=$_v ;;
+    FEATURE_ANY_DEVCONTAINER_INIT) FEATURE_ANY_DEVCONTAINER_INIT=$_v ;;
   esac
 done <"$resolved_features"
 
@@ -75,15 +77,15 @@ strip_unquoted_comment() {
 parse_yaml_scalar() {
   _val=$(trim_ws "$1")
   case "$_val" in
-    \"*\")
-      _val=${_val#\"}
-      _val=${_val%\"}
+    \"*)
+      # Extract double-quoted YAML scalar while tolerating trailing `# comment`.
+      _val=$(printf '%s' "$_val" | sed -n 's/^"\(\([^"\\]\|\\.\)*\)"[[:space:]]*\(#.*\)\{0,1\}$/\1/p')
       # Unescape \" and \\ inside double-quoted YAML scalars.
       _val=$(printf '%s' "$_val" | sed 's/\\"/"/g; s/\\\\/\\/g')
       ;;
-    \'*\')
-      _val=${_val#\'}
-      _val=${_val%\'}
+    \'*)
+      # Extract single-quoted YAML scalar while tolerating trailing `# comment`.
+      _val=$(printf '%s' "$_val" | sed -n "s/^'\(\([^']\|''\)*\)'[[:space:]]*\(#.*\)\{0,1\}\$/\1/p")
       # Unescape '' inside single-quoted YAML scalars.
       _val=$(printf '%s' "$_val" | sed "s/''/'/g")
       ;;
@@ -334,7 +336,7 @@ else
       printf '%s\n' '      - "t3-desktop-state:/workspaces/.devcontainer/persist/t3-desktop"'
     fi
 
-    if [ "$FEATURE_T3_CODE" = true ] && [ "$FEATURE_USE_AGENTS_PACKAGE" = true ]; then
+    if [ "$FEATURE_T3_CODE" = true ] && { [ "$FEATURE_USE_AGENTS_PACKAGE" = true ] || [ "$FEATURE_ANY_DEVCONTAINER_INIT" = true ]; }; then
       printf '%s\n' '  devcontainer-init:'
       printf '%s\n' '    volumes:'
       printf '%s\n' '      - "t3-data:/home/developer/.t3"'

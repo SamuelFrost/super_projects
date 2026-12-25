@@ -740,6 +740,7 @@ load_target_packages() {
 expand_active_packages() {
   _visiting=""
   _visited=""
+  _cur_vp=""
   ACTIVE_AGENT_PACKAGES=""
   _depth=0
 
@@ -833,6 +834,8 @@ enable_dependency() {
 }
 
 # 1. Load container feature catalog (all false), then layer config, override, and env overrides.
+# Note: `false` means non-opt-in (not an explicit opt-out); step 3 enables any dependencies
+# required by enabled features or active agent packages.
 load_feature_catalog
 load_config_file "${SUPER_PROJECTS_CONFIG:-${features_directory}/feature_config.yaml}"
 load_config_file "${SUPER_PROJECTS_CONFIG_OVERRIDE:-${features_directory}/feature_config.override.yaml}"
@@ -983,7 +986,9 @@ if [ -n "$enabled_npm_agent_packages" ]; then
 fi
 
 any_devcontainer_init=false
-if [ "$(get_feature copy_agent_profile_to_workspace)" = true ] || [ "$(get_feature use_agents_package)" = true ]; then
+if [ "$(get_feature copy_agent_profile_to_workspace)" = true ] \
+  || [ "$(get_feature use_agents_package)" = true ] \
+  || [ -f ".agents/.super-projects-managed.json" ]; then
   any_devcontainer_init=true
 fi
 

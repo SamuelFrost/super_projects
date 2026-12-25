@@ -479,7 +479,7 @@ def ensure_safe_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
-def atomic_write_text(path: Path, content: str) -> None:
+def atomic_write_text(path: Path, content: str, *, mode: int = 0o644) -> None:
     ensure_safe_dir(path.parent)
     if path.is_symlink():
         raise SyncError(f"Refusing to overwrite symlink: {path}")
@@ -488,7 +488,7 @@ def atomic_write_text(path: Path, content: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(content)
-        os.chmod(tmp_path, 0o644)
+        os.chmod(tmp_path, mode)
         os.replace(tmp_path, path)
     except Exception:
         if tmp_path.exists():
@@ -496,8 +496,8 @@ def atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
-def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    atomic_write_text(path, json.dumps(payload, indent=2) + "\n")
+def atomic_write_json(path: Path, payload: dict[str, Any], *, mode: int = 0o644) -> None:
+    atomic_write_text(path, json.dumps(payload, indent=2) + "\n", mode=mode)
 
 
 def load_json_if_present(path: Path) -> dict[str, Any]:
@@ -508,10 +508,41 @@ def load_json_if_present(path: Path) -> dict[str, Any]:
     raw = path.read_text(encoding="utf-8").strip()
     if not raw:
         return {}
-    parsed = json.loads(raw)
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        # Strip full-line `//` comment headers (such as those emitted in .vscode/mcp.json and .gemini/settings.json).
+        stripped = "\n".join(ln for ln in raw.splitlines() if not ln.lstrip().startswith("//"))
+        parsed = json.loads(stripped)
     if not isinstance(parsed, dict):
         raise SyncError(f"Expected JSON object in {path}")
     return parsed
+
+
+def _load_existing_json_or_none(path: Path) -> dict[str, Any] | None:
+    """Load an existing JSON file, or warn and return None so unparseable user JSON is never overwritten."""
+    if not path.is_file() or path.is_symlink():
+        return {}
+    try:
+        return load_json_if_present(path)
+    except (SyncError, ValueError, OSError) as exc:
+        print(
+            f"devcontainer-init: WARNING: skipping {path} because existing JSON could not be parsed: {exc}",
+            file=sys.stderr,
+        )
+        return None
+
+
+def ensure_profile_symlinks() -> None:
+    """Create CLAUDE.md and GEMINI.md symlinks to agents.md only when nothing exists at each path."""
+    if not (WORKSPACE_ROOT / "agents.md").exists():
+        return
+    for alias in ("CLAUDE.md", "GEMINI.md"):
+        alias_path = WORKSPACE_ROOT / alias
+        if alias_path.exists() or alias_path.is_symlink():
+            continue
+        alias_path.symlink_to("agents.md")
+        print(f"devcontainer-init: linked {alias} -> agents.md", flush=True)
 
 
 def remove_path_if_exists(path: Path) -> None:
@@ -528,7 +559,11 @@ def normalize_none_list(value: Any) -> list[str]:
     return items
 
 
-def discover_packages(packages_root: Path) -> dict[str, dict[str, Any]]:
+def discover_packages(
+    packages_root: Path,
+    *,
+    errors: dict[str, str] | None = None,
+) -> dict[str, dict[str, Any]]:
     packages: dict[str, dict[str, Any]] = {}
     if not packages_root.is_dir():
         return packages
@@ -550,60 +585,66 @@ def discover_packages(packages_root: Path) -> dict[str, dict[str, Any]]:
             manifest_path = pkg_dir / "package.yaml"
             if not manifest_path.is_file() and not manifest_path.is_symlink():
                 continue
-            if pkg_dir.is_symlink():
-                raise SyncError(
-                    f"Refusing to scan symlinked package directory: {pkg_dir}"
+            pkg_id = f"{category}/{pkg_dir.name}"
+            try:
+                if pkg_dir.is_symlink():
+                    raise SyncError(
+                        f"Refusing to scan symlinked package directory: {pkg_dir}"
+                    )
+                name = pkg_dir.name
+                if not VALID_PACKAGE_NAME.match(name):
+                    raise SyncError(f"Invalid package folder name: {pkg_dir}")
+                manifest = parse_package_manifest(manifest_path)
+                raw_inherits = manifest.get("inherits", [])
+                if not isinstance(raw_inherits, list):
+                    raise SyncError(f"Invalid 'inherits:' in {manifest_path}")
+                raw_dmi = manifest.get("disable_model_invocation")
+                disable_model_invocation = (
+                    None if raw_dmi in (None, "", []) else as_bool(raw_dmi)
                 )
-            name = pkg_dir.name
-            if not VALID_PACKAGE_NAME.match(name):
-                raise SyncError(f"Invalid package folder name: {pkg_dir}")
-            pkg_id = f"{category}/{name}"
-            manifest = parse_package_manifest(manifest_path)
-            raw_inherits = manifest.get("inherits", [])
-            if not isinstance(raw_inherits, list):
-                raise SyncError(f"Invalid 'inherits:' in {manifest_path}")
-            raw_dmi = manifest.get("disable_model_invocation")
-            disable_model_invocation = (
-                None if raw_dmi in (None, "", []) else as_bool(raw_dmi)
-            )
-            raw_mcp = str(manifest.get("mcp", "")).strip()
-            if raw_mcp and raw_mcp.lower() != "none":
-                raise SyncError(
-                    f"Invalid value {raw_mcp!r} for 'mcp:' in {manifest_path} (expected 'none')"
-                )
-            agent_profile_val = str(manifest.get("agent_profile", "")).strip()
-            skills_list = normalize_none_list(manifest.get("skills"))
-            agents_list = normalize_none_list(manifest.get("agents"))
-            plugins_list = normalize_none_list(manifest.get("plugins"))
-            projected_kinds = CATEGORY_PROJECTED_KINDS[category]
-            if (
-                agent_profile_val
-                and agent_profile_val.lower() != "none"
-                and "profile" not in projected_kinds
-            ):
-                raise SyncError(
-                    f"'agent_profile:' is not allowed in '{category}/' package '{pkg_id}'"
-                )
-            if skills_list and "skills" not in projected_kinds:
-                raise SyncError(
-                    f"'skills:' is not allowed in '{category}/' package '{pkg_id}'"
-                )
-            if agents_list and "agents" not in projected_kinds:
-                raise SyncError(
-                    f"'agents:' is not allowed in '{category}/' package '{pkg_id}'"
-                )
-            if plugins_list and "plugins" not in projected_kinds:
-                raise SyncError(
-                    f"'plugins:' is not allowed in '{category}/' package '{pkg_id}'"
-                )
-            if "autoload" in manifest and "mcp" not in projected_kinds:
-                raise SyncError(
-                    f"'autoload:' is not allowed in '{category}/' package '{pkg_id}'"
-                )
-            if "disable_model_invocation" in manifest and "skills" not in projected_kinds:
-                raise SyncError(
-                    f"'disable_model_invocation:' is not allowed in '{category}/' package '{pkg_id}'"
-                )
+                raw_mcp = str(manifest.get("mcp", "")).strip()
+                if raw_mcp and raw_mcp.lower() != "none":
+                    raise SyncError(
+                        f"Invalid value {raw_mcp!r} for 'mcp:' in {manifest_path} (expected 'none')"
+                    )
+                agent_profile_val = str(manifest.get("agent_profile", "")).strip()
+                skills_list = normalize_none_list(manifest.get("skills"))
+                agents_list = normalize_none_list(manifest.get("agents"))
+                plugins_list = normalize_none_list(manifest.get("plugins"))
+                projected_kinds = CATEGORY_PROJECTED_KINDS[category]
+                if (
+                    agent_profile_val
+                    and agent_profile_val.lower() != "none"
+                    and "profile" not in projected_kinds
+                ):
+                    raise SyncError(
+                        f"'agent_profile:' is not allowed in '{category}/' package '{pkg_id}'"
+                    )
+                if skills_list and "skills" not in projected_kinds:
+                    raise SyncError(
+                        f"'skills:' is not allowed in '{category}/' package '{pkg_id}'"
+                    )
+                if agents_list and "agents" not in projected_kinds:
+                    raise SyncError(
+                        f"'agents:' is not allowed in '{category}/' package '{pkg_id}'"
+                    )
+                if plugins_list and "plugins" not in projected_kinds:
+                    raise SyncError(
+                        f"'plugins:' is not allowed in '{category}/' package '{pkg_id}'"
+                    )
+                if "autoload" in manifest and "mcp" not in projected_kinds:
+                    raise SyncError(
+                        f"'autoload:' is not allowed in '{category}/' package '{pkg_id}'"
+                    )
+                if "disable_model_invocation" in manifest and "skills" not in projected_kinds:
+                    raise SyncError(
+                        f"'disable_model_invocation:' is not allowed in '{category}/' package '{pkg_id}'"
+                    )
+            except SyncError as exc:
+                if errors is not None:
+                    errors[pkg_id] = str(exc)
+                    continue
+                raise
             packages[pkg_id] = {
                 "id": pkg_id,
                 "name": name,
@@ -940,6 +981,10 @@ def rewrite_frontmatter(
 
 
 ANTIGRAVITY_VALID_MODEL_TIERS = frozenset({"inherit", "flash", "flash_lite", "pro"})
+ANTIGRAVITY_READONLY_AGENT_TOOLS = (
+    "read_file",
+    "search_web",
+)
 ANTIGRAVITY_DEFAULT_AGENT_TOOLS = (
     "read_file",
     "edit_file",
@@ -958,6 +1003,7 @@ ANTIGRAVITY_TOOL_MAP: dict[str, tuple[str, ...]] = {
     "write": ("write_file",),
     "notebookedit": ("write_file",),
     "bash": ("run_command", "manage_task"),
+    "shell": ("run_command", "manage_task"),
     "websearch": ("search_web",),
     "webfetch": ("search_web",),
     "task": ("invoke_subagent", "send_message"),
@@ -965,12 +1011,51 @@ ANTIGRAVITY_TOOL_MAP: dict[str, tuple[str, ...]] = {
 }
 
 
+def _parse_frontmatter_tool_list(block_lines: list[str]) -> list[str]:
+    raw_inline = strip_quotes(block_lines[0].split(":", 1)[1].strip())
+    raw_items: list[str] = []
+    if raw_inline.startswith("[") and raw_inline.endswith("]"):
+        raw_items = [
+            strip_quotes(tok.strip())
+            for tok in raw_inline[1:-1].split(",")
+            if tok.strip()
+        ]
+    elif raw_inline:
+        raw_items = [
+            strip_quotes(tok.strip())
+            for tok in raw_inline.split(",")
+            if tok.strip()
+        ]
+    for extra in block_lines[1:]:
+        s = extra.strip()
+        if s.startswith("- "):
+            tok = strip_quotes(s[2:].strip())
+            if tok:
+                raw_items.append(tok)
+    return raw_items
+
+
+def _map_tools_for_antigravity(raw_items: list[str]) -> list[str]:
+    mapped: list[str] = []
+    for item in raw_items:
+        repl = ANTIGRAVITY_TOOL_MAP.get(item.lower())
+        if repl is not None:
+            for native in repl:
+                if native not in mapped:
+                    mapped.append(native)
+        elif re.match(r"^[a-z][a-z0-9_]*$", item):
+            if item not in mapped:
+                mapped.append(item)
+    return mapped
+
+
 def normalize_antigravity_agent_frontmatter(content: str) -> str:
     """Normalize agent frontmatter for Antigravity (.agents/agents/<name>.md).
 
     Antigravity's loader skips agents declaring unsupported model tiers (e.g.
     Claude/Cursor model strings) and restricts agents without `tools:` to a
-    minimal read-only set.
+    minimal read-only set. Preserves read-only constraints (`readonly: true`,
+    `disallowedTools:`, and quoted `tools: "Read, Grep"`).
     """
     match = FRONTMATTER_RE.match(content)
     if not match:
@@ -991,11 +1076,25 @@ def normalize_antigravity_agent_frontmatter(content: str) -> str:
 
     out_lines: list[str] = []
     has_tools = False
+    explicit_tools_mapped: list[str] = []
+    explicit_tools_raw_nonempty = False
+    disallowed_mapped: set[str] = set()
+    is_readonly = False
     has_subagent = False
     has_main_agent = False
 
     for key, block_lines in blocks:
         if key in ("color", "is_background"):
+            continue
+        if key == "readonly":
+            raw_ro = strip_quotes(block_lines[0].split(":", 1)[1].strip()).lower()
+            if raw_ro == "true":
+                is_readonly = True
+            continue
+        if key == "disallowedTools":
+            disallowed_mapped.update(
+                _map_tools_for_antigravity(_parse_frontmatter_tool_list(block_lines))
+            )
             continue
         if key == "model":
             raw_val = strip_quotes(block_lines[0].split(":", 1)[1].strip())
@@ -1005,42 +1104,9 @@ def normalize_antigravity_agent_frontmatter(content: str) -> str:
             continue
         if key == "tools":
             has_tools = True
-            raw_inline = block_lines[0].split(":", 1)[1].strip()
-            raw_items: list[str] = []
-            if raw_inline.startswith("[") and raw_inline.endswith("]"):
-                raw_items = [
-                    strip_quotes(tok.strip())
-                    for tok in raw_inline[1:-1].split(",")
-                    if tok.strip()
-                ]
-            elif raw_inline:
-                raw_items = [
-                    strip_quotes(tok.strip())
-                    for tok in raw_inline.split(",")
-                    if tok.strip()
-                ]
-            for extra in block_lines[1:]:
-                s = extra.strip()
-                if s.startswith("- "):
-                    tok = strip_quotes(s[2:].strip())
-                    if tok:
-                        raw_items.append(tok)
-            mapped: list[str] = []
-            for item in raw_items:
-                repl = ANTIGRAVITY_TOOL_MAP.get(item.lower())
-                if repl is not None:
-                    for native in repl:
-                        if native not in mapped:
-                            mapped.append(native)
-                elif re.match(r"^[a-z][a-z0-9_]*$", item):
-                    if item not in mapped:
-                        mapped.append(item)
-            if mapped:
-                out_lines.append(f"tools: [{', '.join(mapped)}]")
-            else:
-                out_lines.append(
-                    f"tools: [{', '.join(ANTIGRAVITY_DEFAULT_AGENT_TOOLS)}]"
-                )
+            raw_items = _parse_frontmatter_tool_list(block_lines)
+            explicit_tools_raw_nonempty = bool(raw_items)
+            explicit_tools_mapped = _map_tools_for_antigravity(raw_items)
             continue
         if key == "subagent":
             has_subagent = True
@@ -1048,12 +1114,32 @@ def normalize_antigravity_agent_frontmatter(content: str) -> str:
             has_main_agent = True
         out_lines.extend(block_lines)
 
+    if is_readonly:
+        base_tools = (
+            [t for t in explicit_tools_mapped if t in ANTIGRAVITY_READONLY_AGENT_TOOLS]
+            if explicit_tools_mapped
+            else list(ANTIGRAVITY_READONLY_AGENT_TOOLS)
+        )
+    elif has_tools:
+        if explicit_tools_mapped:
+            base_tools = list(explicit_tools_mapped)
+        elif explicit_tools_raw_nonempty:
+            # Explicit unrecognized tools must never silently escalate to write/shell access.
+            base_tools = list(ANTIGRAVITY_READONLY_AGENT_TOOLS)
+        else:
+            base_tools = list(ANTIGRAVITY_DEFAULT_AGENT_TOOLS)
+    else:
+        base_tools = list(ANTIGRAVITY_DEFAULT_AGENT_TOOLS)
+
+    final_tools = [t for t in base_tools if t not in disallowed_mapped]
+    if not final_tools and not disallowed_mapped:
+        final_tools = list(ANTIGRAVITY_READONLY_AGENT_TOOLS)
+
     if not has_subagent:
         out_lines.append("subagent: true")
     if not has_main_agent:
         out_lines.append("mainAgent: true")
-    if not has_tools:
-        out_lines.append(f"tools: [{', '.join(ANTIGRAVITY_DEFAULT_AGENT_TOOLS)}]")
+    out_lines.append(f"tools: [{', '.join(final_tools)}]")
 
     return f"{opening}{newline.join(out_lines)}{closing}{content[match.end():]}"
 
@@ -1470,6 +1556,7 @@ def build_mcp_server_entry(
 
 
 def write_codex_config(servers: dict[str, dict[str, Any]]) -> None:
+    codex_path = WORKSPACE_ROOT / ".codex" / "config.toml"
     lines = [
         f"# {EDIT_POINTER_TEXT}",
         "#",
@@ -1511,15 +1598,28 @@ def write_codex_config(servers: dict[str, dict[str, Any]]) -> None:
                     f"{toml_table_key(hdr_key)} = {toml_quote(str(spec['headers'][hdr_key]))}"
                 )
         lines.append("")
-    atomic_write_text(WORKSPACE_ROOT / ".codex" / "config.toml", "\n".join(lines))
+    atomic_write_text(codex_path, "\n".join(lines))
 
 
-def write_vscode_mcp(servers: dict[str, dict[str, Any]]) -> None:
-    active = {
-        name: build_mcp_server_entry(spec, "vscode")
-        for name, spec in sorted(servers.items())
-        if spec["autoload"]
-    }
+def write_vscode_mcp(
+    servers: dict[str, dict[str, Any]],
+    prev_managed_mcps: set[str],
+) -> None:
+    vscode_path = WORKSPACE_ROOT / ".vscode" / "mcp.json"
+    existing = _load_existing_json_or_none(vscode_path)
+    if existing is None:
+        return
+    existing_servers = existing.get("servers")
+    merged_servers: dict[str, Any] = (
+        dict(existing_servers) if isinstance(existing_servers, dict) else {}
+    )
+    for stale in prev_managed_mcps:
+        merged_servers.pop(stale, None)
+    for name, spec in sorted(servers.items()):
+        if spec["autoload"]:
+            merged_servers[name] = build_mcp_server_entry(spec, "vscode")
+        else:
+            merged_servers.pop(name, None)
     omitted = [name for name, spec in sorted(servers.items()) if not spec["autoload"]]
     header_lines = [
         f"// {EDIT_POINTER_TEXT}",
@@ -1528,19 +1628,35 @@ def write_vscode_mcp(servers: dict[str, dict[str, Any]]) -> None:
     ]
     if omitted:
         header_lines.append(f"// Omitted (autoload: false): {', '.join(omitted)}")
-    body = json.dumps({"inputs": [], "servers": active}, indent=2)
+    inputs = existing.get("inputs") if isinstance(existing.get("inputs"), list) else []
+    body = json.dumps({"inputs": inputs, "servers": merged_servers}, indent=2)
     atomic_write_text(
-        WORKSPACE_ROOT / ".vscode" / "mcp.json",
+        vscode_path,
         "\n".join(header_lines) + "\n" + body + "\n",
     )
 
 
-def write_gemini_settings(servers: dict[str, dict[str, Any]]) -> None:
-    active = {
-        name: build_mcp_server_entry(spec, "gemini", include_timeouts=True)
-        for name, spec in sorted(servers.items())
-        if spec["autoload"]
-    }
+def write_gemini_settings(
+    servers: dict[str, dict[str, Any]],
+    prev_managed_mcps: set[str],
+) -> None:
+    gemini_path = WORKSPACE_ROOT / ".gemini" / "settings.json"
+    existing = _load_existing_json_or_none(gemini_path)
+    if existing is None:
+        return
+    existing_servers = existing.get("mcpServers")
+    merged_servers: dict[str, Any] = (
+        dict(existing_servers) if isinstance(existing_servers, dict) else {}
+    )
+    for stale in prev_managed_mcps:
+        merged_servers.pop(stale, None)
+    for name, spec in sorted(servers.items()):
+        if spec["autoload"]:
+            merged_servers[name] = build_mcp_server_entry(
+                spec, "gemini", include_timeouts=True
+            )
+        else:
+            merged_servers.pop(name, None)
     omitted = [name for name, spec in sorted(servers.items()) if not spec["autoload"]]
     header_lines = [
         f"// {EDIT_POINTER_TEXT}",
@@ -1550,44 +1666,90 @@ def write_gemini_settings(servers: dict[str, dict[str, Any]]) -> None:
     ]
     if omitted:
         header_lines.append(f"// Omitted (autoload: false): {', '.join(omitted)}")
-    body = json.dumps({"mcpServers": active}, indent=2)
+    payload = dict(existing)
+    payload["mcpServers"] = merged_servers
+    body = json.dumps(payload, indent=2)
     atomic_write_text(
-        WORKSPACE_ROOT / ".gemini" / "settings.json",
+        gemini_path,
         "\n".join(header_lines) + "\n" + body + "\n",
     )
 
 
-def write_claude_configs(servers: dict[str, dict[str, Any]]) -> None:
-    all_entries = {
-        name: build_mcp_server_entry(spec, "claude")
-        for name, spec in sorted(servers.items())
-    }
-    atomic_write_json(
-        WORKSPACE_ROOT / ".mcp.json",
-        {"$comment": EDIT_POINTER_TEXT, "mcpServers": all_entries},
-    )
+def write_claude_configs(
+    servers: dict[str, dict[str, Any]],
+    prev_managed_mcps: set[str],
+    prev_mcp_autoload: dict[str, bool],
+) -> None:
+    mcp_path = WORKSPACE_ROOT / ".mcp.json"
+    existing_mcp = _load_existing_json_or_none(mcp_path)
+    if existing_mcp is not None:
+        existing_servers = existing_mcp.get("mcpServers")
+        merged_servers: dict[str, Any] = (
+            dict(existing_servers) if isinstance(existing_servers, dict) else {}
+        )
+        for stale in prev_managed_mcps - set(servers):
+            merged_servers.pop(stale, None)
+        for name, spec in sorted(servers.items()):
+            merged_servers[name] = build_mcp_server_entry(spec, "claude")
+        mcp_payload = dict(existing_mcp)
+        mcp_payload["$comment"] = EDIT_POINTER_TEXT
+        mcp_payload["mcpServers"] = merged_servers
+        atomic_write_json(mcp_path, mcp_payload)
 
-    disabled_names = sorted(
-        name for name, spec in servers.items() if not spec["autoload"]
-    )
     settings_path = WORKSPACE_ROOT / ".claude" / "settings.local.json"
-    existing = load_json_if_present(settings_path)
-    existing["disabledMcpjsonServers"] = disabled_names
+    existing = _load_existing_json_or_none(settings_path)
+    if existing is None:
+        return
+    raw_disabled = existing.get("disabledMcpjsonServers")
+    disabled_set: set[str] = (
+        {str(x) for x in raw_disabled if isinstance(x, str)}
+        if isinstance(raw_disabled, list)
+        else set()
+    )
+    # Prune stale managed servers no longer projected, keep unmanaged user rejections,
+    # and only change a managed server's disabled state when first added or when its
+    # package `autoload` setting changed (preserving user choices in Claude Code).
+    for stale in prev_managed_mcps - set(servers):
+        disabled_set.discard(stale)
+    for name, spec in sorted(servers.items()):
+        want_autoload = bool(spec["autoload"])
+        if name not in prev_managed_mcps or prev_mcp_autoload.get(name) != want_autoload:
+            if want_autoload:
+                disabled_set.discard(name)
+            else:
+                disabled_set.add(name)
+    existing["disabledMcpjsonServers"] = sorted(disabled_set)
     atomic_write_json(settings_path, existing)
 
 
-def write_cursor_mcp(servers: dict[str, dict[str, Any]]) -> None:
-    active = {
-        name: build_mcp_server_entry(spec, "cursor")
-        for name, spec in sorted(servers.items())
-        if spec["autoload"]
-    }
+def write_cursor_mcp(
+    servers: dict[str, dict[str, Any]],
+    prev_managed_mcps: set[str],
+) -> None:
+    cursor_path = WORKSPACE_ROOT / ".cursor" / "mcp.json"
+    existing = _load_existing_json_or_none(cursor_path)
+    if existing is None:
+        return
+    existing_servers = existing.get("mcpServers")
+    merged_servers: dict[str, Any] = (
+        dict(existing_servers) if isinstance(existing_servers, dict) else {}
+    )
+    for stale in prev_managed_mcps:
+        merged_servers.pop(stale, None)
+    for name, spec in sorted(servers.items()):
+        if spec["autoload"]:
+            merged_servers[name] = build_mcp_server_entry(spec, "cursor")
+        else:
+            merged_servers.pop(name, None)
     omitted = [name for name, spec in sorted(servers.items()) if not spec["autoload"]]
-    payload: dict[str, Any] = {"$comment": EDIT_POINTER_TEXT}
+    payload: dict[str, Any] = dict(existing)
+    payload["$comment"] = EDIT_POINTER_TEXT
     if omitted:
         payload["$omittedDisabledServers"] = omitted
-    payload["mcpServers"] = active
-    atomic_write_json(WORKSPACE_ROOT / ".cursor" / "mcp.json", payload)
+    else:
+        payload.pop("$omittedDisabledServers", None)
+    payload["mcpServers"] = merged_servers
+    atomic_write_json(cursor_path, payload)
 
 
 def write_antigravity_plugins(
@@ -1756,8 +1918,12 @@ def write_t3_settings(servers: dict[str, dict[str, Any]], features: dict[str, st
 
     prev_state = load_json_if_present(T3_MANAGED_STATE_PATH)
     prev_managed = set(prev_state.get("servers", []))
+    prev_autoload = prev_state.get("serverAutoload")
+    if not isinstance(prev_autoload, dict):
+        prev_autoload = {}
     prev_seeded = set(prev_state.get("seededProviders", []))
     new_managed: set[str] = set()
+    new_autoload: dict[str, bool] = {}
 
     for name, spec in sorted(servers.items()):
         t3_name = name.lower()
@@ -1771,14 +1937,23 @@ def write_t3_settings(servers: dict[str, dict[str, Any]], features: dict[str, st
         if t3_name in ("t3-code", "t3-code-direct"):
             continue
         new_managed.add(t3_name)
+        want_autoload = bool(spec["autoload"])
+        new_autoload[t3_name] = want_autoload
         entry = build_mcp_server_entry(spec, "t3")
-        entry["enabled"] = bool(spec["autoload"])
-        # Preserve any user-saved OAuth or redacted credentials on existing entries.
+        entry["enabled"] = want_autoload
+        # Preserve any user-saved OAuth/credentials AND user enabled toggle on existing managed servers
+        # unless the package's `autoload` setting itself changed.
         if isinstance(existing_servers.get(t3_name), dict):
             prev_entry = existing_servers[t3_name]
             for keep_key in ("oauth", "valueRedacted"):
                 if keep_key in prev_entry and keep_key not in entry:
                     entry[keep_key] = prev_entry[keep_key]
+            if (
+                t3_name in prev_managed
+                and "enabled" in prev_entry
+                and prev_autoload.get(t3_name) == want_autoload
+            ):
+                entry["enabled"] = bool(prev_entry["enabled"])
         existing_servers[t3_name] = entry
 
     for stale in prev_managed - new_managed:
@@ -1786,13 +1961,15 @@ def write_t3_settings(servers: dict[str, dict[str, Any]], features: dict[str, st
 
     existing["mcpServers"] = existing_servers
     new_seeded = _seed_t3_provider_instances(existing, prev_seeded, features)
-    atomic_write_json(settings_path, existing)
+    atomic_write_json(settings_path, existing, mode=0o600)
     atomic_write_json(
         T3_MANAGED_STATE_PATH,
         {
             "servers": sorted(new_managed),
+            "serverAutoload": new_autoload,
             "seededProviders": sorted(new_seeded),
         },
+        mode=0o600,
     )
 
 
@@ -1862,15 +2039,62 @@ def apply_mcp_file(
         plugin_ops[server_name] = ("mcp", spec)
 
 
+def prune_managed_projections(features: dict[str, str]) -> None:
+    """Remove previously projected managed skills, subagents, plugins, and MCP entries when use_agents_package is false."""
+    if not MANAGED_STATE_PATH.is_file():
+        return
+    prev_state = load_json_if_present(MANAGED_STATE_PATH)
+    prev_skills = set(prev_state.get("skills", []))
+    prev_asset_pkgs = set(
+        prev_state.get("asset_packages", prev_state.get("docs_packages", []))
+    )
+    prev_agents = set(prev_state.get("agents", []))
+    prev_plugins = set(prev_state.get("plugins", []))
+    prev_mcps = set(prev_state.get("mcp_servers", []))
+    prev_mcp_autoload = prev_state.get("mcp_autoload")
+    if not isinstance(prev_mcp_autoload, dict):
+        prev_mcp_autoload = {}
+
+    for stale in sorted(prev_skills):
+        remove_path_if_exists(WORKSPACE_ROOT / ".agents" / "skills" / stale)
+        stale_link = WORKSPACE_ROOT / ".claude" / "skills" / stale
+        if stale_link.is_symlink():
+            stale_link.unlink()
+    for stale in sorted(prev_agents):
+        remove_path_if_exists(WORKSPACE_ROOT / ".agents" / "agents" / f"{stale}.md")
+        remove_path_if_exists(WORKSPACE_ROOT / ".claude" / "agents" / f"{stale}.md")
+        remove_path_if_exists(WORKSPACE_ROOT / ".cursor" / "agents" / f"{stale}.md")
+    for stale in sorted(prev_asset_pkgs):
+        remove_path_if_exists(WORKSPACE_ROOT / ".agents" / "packages" / stale)
+    claude_packages_link = WORKSPACE_ROOT / ".claude" / "packages"
+    if claude_packages_link.is_symlink():
+        claude_packages_link.unlink()
+    for stale in sorted(prev_plugins):
+        remove_path_if_exists(WORKSPACE_ROOT / ".agents" / "plugins" / stale)
+    if prev_mcps:
+        write_codex_config({})
+        write_vscode_mcp({}, prev_mcps)
+        write_gemini_settings({}, prev_mcps)
+        write_claude_configs({}, prev_mcps, prev_mcp_autoload)
+        write_cursor_mcp({}, prev_mcps)
+        write_t3_settings({}, features)
+    remove_path_if_exists(MANAGED_STATE_PATH)
+    print("devcontainer-init: removed previously projected agent packages (use_agents_package: false)", flush=True)
+
+
 def main() -> int:
     features = parse_resolved_features(FEATURE_ENV_PATH)
     copy_profile = features.get("FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE") == "true"
     use_packages = features.get("FEATURE_USE_AGENTS_PACKAGE") == "true"
 
+    if not use_packages and MANAGED_STATE_PATH.is_file():
+        prune_managed_projections(features)
+
     if not copy_profile and not use_packages:
         return 0
 
-    packages = discover_packages(PACKAGES_SOURCE_ROOT)
+    pkg_errors: dict[str, str] = {}
+    packages = discover_packages(PACKAGES_SOURCE_ROOT, errors=pkg_errors)
     base_cfg = parse_target_config_file(TARGET_PACKAGE_CONFIG_PATH)
     override_cfg = parse_target_config_file(TARGET_PACKAGE_OVERRIDE_PATH)
 
@@ -1889,7 +2113,17 @@ def main() -> int:
         else:
             target_refs = []
 
+        for ref in target_refs:
+            if ref["id"] in pkg_errors:
+                raise SyncError(pkg_errors[ref["id"]])
+        for bad_id, err_msg in sorted(pkg_errors.items()):
+            print(
+                f"devcontainer-init: WARNING: ignoring unselected invalid package '{bad_id}': {err_msg}",
+                file=sys.stderr,
+            )
+
         resolved_steps = resolve_package_steps(packages, target_refs)
+
         seen_resolved_ids: set[str] = set()
         for step_id, _step_opts in resolved_steps:
             if step_id not in seen_resolved_ids:
@@ -1898,6 +2132,10 @@ def main() -> int:
 
         prev_state = load_json_if_present(MANAGED_STATE_PATH)
         prev_skills = set(prev_state.get("skills", []))
+        prev_mcps = set(prev_state.get("mcp_servers", []))
+        prev_mcp_autoload = prev_state.get("mcp_autoload")
+        if not isinstance(prev_mcp_autoload, dict):
+            prev_mcp_autoload = {}
         prev_asset_pkgs = set(
             prev_state.get("asset_packages", prev_state.get("docs_packages", []))
         )
@@ -2228,8 +2466,9 @@ def main() -> int:
                     link_path.unlink()
                     link_path.symlink_to(target)
             elif link_path.exists():
-                raise SyncError(
-                    f"Refusing to replace non-symlink user path at {link_path}"
+                print(
+                    f"devcontainer-init: WARNING: keeping existing non-symlink user path at {link_path}",
+                    file=sys.stderr,
                 )
             else:
                 link_path.symlink_to(target)
@@ -2315,8 +2554,9 @@ def main() -> int:
                     claude_packages_link.unlink()
                     claude_packages_link.symlink_to(pkg_link_target)
             elif claude_packages_link.exists():
-                raise SyncError(
-                    f"Refusing to replace non-symlink user path at {claude_packages_link}"
+                print(
+                    f"devcontainer-init: WARNING: keeping existing non-symlink user path at {claude_packages_link}",
+                    file=sys.stderr,
                 )
             else:
                 claude_packages_link.symlink_to(pkg_link_target)
@@ -2325,10 +2565,10 @@ def main() -> int:
 
         # Project MCP server configs to all 7 supported AI tools and copy native plugins.
         write_codex_config(mcp_servers)
-        write_vscode_mcp(mcp_servers)
-        write_gemini_settings(mcp_servers)
-        write_claude_configs(mcp_servers)
-        write_cursor_mcp(mcp_servers)
+        write_vscode_mcp(mcp_servers, prev_mcps)
+        write_gemini_settings(mcp_servers, prev_mcps)
+        write_claude_configs(mcp_servers, prev_mcps, prev_mcp_autoload)
+        write_cursor_mcp(mcp_servers, prev_mcps)
         projected_plugins = write_antigravity_plugins(plugin_ops, prev_plugins)
         write_t3_settings(mcp_servers, features)
 
@@ -2341,6 +2581,10 @@ def main() -> int:
                 "asset_packages": sorted(active_asset_pkgs),
                 "agents": sorted(agent_sources),
                 "plugins": projected_plugins,
+                "mcp_servers": sorted(mcp_servers),
+                "mcp_autoload": {
+                    k: bool(v["autoload"]) for k, v in sorted(mcp_servers.items())
+                },
             },
         )
         write_workspace_agents_readme(
@@ -2380,6 +2624,7 @@ def main() -> int:
                     env_profile, packages
                 )
         copy_profile_if_missing(selected_profile_source)
+        ensure_profile_symlinks()
 
     return 0
 

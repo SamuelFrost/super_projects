@@ -29,8 +29,6 @@ on:
       - ".mise.toml"
       - "not_devcontainer"
       - "AGENTS.md"
-      - "CLAUDE.md"
-      - "GEMINI.md"
       - ".gitignore"
       - "VERSION"
       - ".github/workflows/devcontainer-up.yml"

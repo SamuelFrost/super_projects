@@ -11,9 +11,13 @@
 #      .devcontainer/config/feature_config/feature_config.override.yaml
 #
 # Any feature omitted from both files is false.
+# Note: `false` means "do not enable directly" (non-opt-in), NOT an explicit
+# opt-out or blocklist. If another enabled feature or active agent package
+# depends on a flag, that dependency is still enabled automatically (see each
+# flag's `# auto-enables: ...` comment). To keep a feature off, also set any
+# features or packages that depend on it to `false` (for example both
+# `t3_code: false` and `auto_start_t3_code: false`).
 # Setting every feature to false builds a minimal Ubuntu 24.04 container (< 100 MB total).
-# Flags that automatically turn on other flags carry a trailing `# auto-enables: ...`
-# comment listing both direct and transitive dependencies.
 
 # Core command-line utilities
 curl: true

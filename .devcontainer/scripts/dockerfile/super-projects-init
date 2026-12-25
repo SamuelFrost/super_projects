@@ -29,8 +29,10 @@ if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
   done <"$resolved_features"
 fi
 
-# Step 1: Copy target agents.md profile (if missing) and/or project target agent package(s).
-if [ "$FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE" = true ] || [ "$FEATURE_USE_AGENTS_PACKAGE" = true ]; then
+# Step 1: Copy target agents.md profile (if missing) and/or project (or prune) target agent package(s).
+if [ "$FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE" = true ] \
+  || [ "$FEATURE_USE_AGENTS_PACKAGE" = true ] \
+  || [ -f "${workspace_root}/.agents/.super-projects-managed.json" ]; then
   if ! command -v python3 >/dev/null 2>&1; then
     printf 'super-projects-init: python3 is not installed in this container.\n' >&2
     printf 'Run "devcontainer up --remove-existing-container" to re-run devcontainer-init instead.\n' >&2

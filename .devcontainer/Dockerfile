@@ -518,8 +518,9 @@ RUN case "$TARGETARCH" in \
 FROM cloudflared-download-${INSTALL_CLOUDFLARED} AS cloudflared-download
 
 # Harness² CLI (Python 3.12 + uv venv, pinned commit SHA and uv SHA-256).
-FROM empty-dir AS harness2-false
-RUN mkdir -p /stage/opt /stage/usr
+FROM scratch AS harness2-false
+COPY --from=empty-stage /empty /stage/opt
+COPY --from=empty-stage /empty /stage/usr
 FROM builder-toolchain AS harness2-true
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG TARGETARCH

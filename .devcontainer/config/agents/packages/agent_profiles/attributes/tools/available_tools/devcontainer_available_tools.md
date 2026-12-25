@@ -58,7 +58,8 @@ The devcontainer installs or configures tools through `.devcontainer/config/feat
 - `docker`: Docker CLI from `docker-ce-cli`, using the host Docker daemon through `/var/run/docker.sock`.
 - `docker compose`: Docker Compose plugin from `docker-compose-plugin`.
 - `docker buildx`: Docker Buildx plugin from `docker-buildx-plugin`.
-- `az`: Azure CLI.
+- `az`: Azure CLI (`azure_cli: true`, off by default).
+- `gcloud`: Google Cloud CLI (`google_cloud_cli: true`, off by default; auto-enabled by `harness2: true`, with auth persisted in the `gcloud-config` Docker volume).
 - `cloudflared`: Cloudflare Tunnel CLI (dependency for T3 Connect; auto-enabled when `t3_code: true`, opt-in standalone).
 - `node`: Node.js 24 LTS from NodeSource in the base image.
 - `npm`: bundled with the NodeSource Node.js install.

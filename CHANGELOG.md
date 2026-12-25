@@ -37,7 +37,8 @@ Follows [Semantic Versioning](https://semver.org/) and [Keep a Changelog](https:
 - **Cloudflare Tunnel CLI (`cloudflared`):** opt-in `cloudflared` feature (`cloudflared: false` standalone, automatically enabled when `t3_code: true` as the dependency for T3 Connect), installing pinned SHA-256-verified `2026.10.4` to `/usr/local/bin/cloudflared` so `t3 connect` uses `PATH` instead of downloading a binary into `~/.t3`.
 - **Inline dependency comments:** `feature_config.yaml` and the opt-in examples in `feature_config.override.example.yaml` now append `# auto-enables: ...` comments showing direct and transitive flags enabled by each feature.
 - **Caddy HTTPS reverse-proxy sidecar:** opt-in `caddy` feature (`caddy: false` by default) configured in `.devcontainer/config/caddy/` (`compose.caddy.yaml`, `Caddyfile`, and gitignored overrides). Shares the devcontainer's network namespace, defaults to proxying T3 Code over HTTPS (`3774` → `127.0.0.1:3773`), and exports only the public root CA certificate to `.devcontainer/persist/caddy/root.crt`.
-- **Harness² container feature:** `harness2` (opt-in Google Research CLI installed in `/opt/harness2` via pinned `uv`).
+- **Google Cloud CLI (`google_cloud_cli`):** opt-in `google_cloud_cli` feature (`google_cloud_cli: false` standalone, automatically enabled by `harness2: true`), installing `gcloud` from Google's official APT repository with `CLOUDSDK_CORE_DISABLE_USAGE_REPORTING=true` and persisted `~/.config/gcloud` (`gcloud-config` volume).
+- **Harness² container feature:** `harness2` (opt-in Google Research CLI installed editably with `[render,bridge]` extras in `/opt/harness2` via pinned `uv`, owned by `developer`, plus `unzip` and `pandoc`, auto-enabling official `docs/SETUP.md` dependencies `python`, `git`, `curl`, `nodejs`, `poppler_utils`, `docker_cli`, and `google_cloud_cli`, with persisted `harness2-dependencies` and `harness2-runs` volumes).
 
 ### Changed
 

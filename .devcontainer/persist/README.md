@@ -26,6 +26,9 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `c
 | `t3-desktop/` | `<name>_t3-desktop-state` | `~/.config/t3code-v2` | T3 Code Linux desktop app profile and separate `t3-home/` runtime (when `t3_code_desktop: true`) |
 | `chrome/` | `<name>_chrome-devtools-mcp-profile` | `~/chrome-profile` | Browser logins, profiles, extensions; Gemini web app; separate `pwa/` profile |
 | `gh/` | `<name>_gh-data` | `~/.config/gh` | GitHub CLI authentication |
+| `gcloud/` | `<name>_gcloud-config` | `~/.config/gcloud` | Google Cloud CLI (`gcloud`) config and Application Default Credentials (`google_cloud_cli: true`) |
+| `harness2-dependencies/` | `<name>_harness2-dependencies` | `/opt/harness2/src/dependencies` | Harness² benchmark checkouts, Bun/Python venvs, datasets, and Codex bridge state (`harness2: true`) |
+| `harness2-runs/` | `<name>_harness2-runs` | `/opt/harness2/src/runs` | Harness² default benchmark runs and evaluation results (`harness2: true`) |
 | `git/` | `<name>_git-config` | `~/.config/git` | Git configuration |
 | `mise/` | `<name>_mise-data` | `~/.local/share/mise` | Runtime/tool installations and caches |
 | `caddy/` | `<name>_caddy-data` | `.devcontainer/persist/caddy` (`:ro` in `devcontainer`, `/data` in `caddy`) | Caddy sidecar state (`caddy: true`); public root CA is exported to `caddy/root.crt` (private keys stay root-only) |
@@ -64,6 +67,7 @@ to the container application; your account password need not enter the container
 | Gemini CLI | `NO_BROWSER=true gemini` | Select Google login and follow the manual URL/code prompts. |
 | Antigravity CLI | `agy login --no-browser` | Open the printed URL, sign in, and paste the authorization code (or full callback URL) into the prompt. |
 | T3 Connect | `t3 connect link --headless` (or `t3 connect`) | Open the printed sign-in link on any device to link this environment (depends on `cloudflared`, auto-enabled by `t3_code: true` so `/usr/local/bin/cloudflared` is installed in the image; set `remote_connect_hint: true` in `.devcontainer/config/t3-code/t3-code.config.override.yaml` for a startup hint). |
+| Google Cloud (`gcloud`) | `gcloud auth application-default login --no-browser` (or `gcloud auth login --no-browser`) | Run the printed auth command on a machine with a browser (or open the sign-in flow) and paste the response into the container; credentials persist in `gcloud-config` (`~/.config/gcloud`). |
 
 The resulting login state uses the volumes listed above and survives rebuilds.
 Applications refresh credentials according to provider behavior; expired or revoked

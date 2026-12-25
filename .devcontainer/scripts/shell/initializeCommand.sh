@@ -23,6 +23,8 @@ if [ -r "$resolved_features_file" ] && [ ! -L "$resolved_features_file" ]; then
     case "$_feature_key" in
       FEATURE_GIT) FEATURE_GIT=$_feature_value ;;
       FEATURE_GITHUB_CLI) FEATURE_GITHUB_CLI=$_feature_value ;;
+      FEATURE_GOOGLE_CLOUD_CLI) FEATURE_GOOGLE_CLOUD_CLI=$_feature_value ;;
+      FEATURE_HARNESS2) FEATURE_HARNESS2=$_feature_value ;;
       FEATURE_MISE) FEATURE_MISE=$_feature_value ;;
       FEATURE_CHROME) FEATURE_CHROME=$_feature_value ;;
       FEATURE_GEMINI_CLI) FEATURE_GEMINI_CLI=$_feature_value ;;
@@ -71,6 +73,11 @@ create_persist_dir() {
 
 [ "${FEATURE_GIT:-false}" = true ] && create_persist_dir git
 [ "${FEATURE_GITHUB_CLI:-false}" = true ] && create_persist_dir gh
+[ "${FEATURE_GOOGLE_CLOUD_CLI:-false}" = true ] && create_persist_dir gcloud
+if [ "${FEATURE_HARNESS2:-false}" = true ]; then
+  create_persist_dir harness2-dependencies
+  create_persist_dir harness2-runs
+fi
 [ "${FEATURE_MISE:-false}" = true ] && create_persist_dir mise
 [ "${FEATURE_CHROME:-false}" = true ] && create_persist_dir chrome
 if [ "${FEATURE_GEMINI_CLI:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY_CLI:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY_REMOTE:-false}" = true ]; then

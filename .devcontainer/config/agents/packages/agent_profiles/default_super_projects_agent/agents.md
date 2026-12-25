@@ -160,7 +160,8 @@ The devcontainer configures tools through `.devcontainer/config/feature_config/f
 - `docker`: Docker CLI from `docker-ce-cli`, using the host Docker daemon through `/var/run/docker.sock`.
 - `docker compose`: Docker Compose plugin from `docker-compose-plugin`.
 - `docker buildx`: Docker Buildx plugin from `docker-buildx-plugin`.
-- `az`: Azure CLI.
+- `az`: Azure CLI (`azure_cli: true`, off by default).
+- `gcloud`: Google Cloud CLI (`google_cloud_cli: true`, off by default; auto-enabled by `harness2: true`, with auth persisted in the `gcloud-config` Docker volume).
 - `cloudflared`: Cloudflare Tunnel CLI (dependency for T3 Connect; auto-enabled when `t3_code: true`, opt-in standalone).
 - `node`: Node.js 24 LTS from NodeSource in the base image.
 - `npm`: bundled with the NodeSource Node.js install.
@@ -171,7 +172,7 @@ The devcontainer configures tools through `.devcontainer/config/feature_config/f
 - `codex`: OpenAI Codex CLI installed globally with npm as `@openai/codex` (`codex_cli: true`, off by default).
 - `claude`: Claude Code CLI installed through the official native installer (`claude_cli: true`, off by default).
 - `t3`: T3 Code CLI/server control plane (`t3_code: true` and `auto_start_t3_code: true` by default; `t3_code_desktop` is opt-in; port publishing, startup command, `remote_connect_hint`, and `extra_ca_certs` live in `.devcontainer/config/t3-code/t3-code.config.yaml`).
-- `harness2`: Google Research Harness² CLI (`harness2: true`, off by default).
+- `harness2`: Google Research Harness² CLI (`harness2: true`, off by default; editable `[render,bridge]` install in `/opt/harness2` with `uv`, `unzip`, `pandoc`, auto-enabled official dependencies including `gcloud`, and persisted `harness2-dependencies` / `harness2-runs` volumes).
 - Desktop IDEs (`vscode`, `cursor`, `antigravity`) and AI desktop apps (`chatgpt_desktop`, `claude_desktop`) are off by default; remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`) are enabled by default. See `.devcontainer/persist/README.md` for storage and `.devcontainer/privacy/README.md` for privacy controls.
 
 #### mise-managed Workspace Runtimes

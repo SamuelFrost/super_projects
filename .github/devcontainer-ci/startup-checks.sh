@@ -36,6 +36,7 @@ if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
       FEATURE_T3_CODE) FEATURE_T3_CODE=$_feature_value ;;
       FEATURE_AUTO_START_T3_CODE) FEATURE_AUTO_START_T3_CODE=$_feature_value ;;
       FEATURE_CLOUDFLARED) FEATURE_CLOUDFLARED=$_feature_value ;;
+      FEATURE_GOOGLE_CLOUD_CLI) FEATURE_GOOGLE_CLOUD_CLI=$_feature_value ;;
       FEATURE_CADDY) FEATURE_CADDY=$_feature_value ;;
       FEATURE_HARNESS2) FEATURE_HARNESS2=$_feature_value ;;
       FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE) FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE=$_feature_value ;;
@@ -258,14 +259,52 @@ fi
 '
 fi
 
+if [ "${FEATURE_GOOGLE_CLOUD_CLI:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+gcloud --version >/dev/null
+test -d /home/developer/.config/gcloud
+'
+else
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+if command -v gcloud >/dev/null 2>&1; then
+  echo "gcloud should not be installed when google_cloud_cli is false" >&2
+  exit 1
+fi
+'
+fi
+
 if [ "${FEATURE_HARNESS2:-false}" = true ]; then
   # shellcheck disable=SC2016
   devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
+command -v uv >/dev/null
+command -v pandoc >/dev/null
+command -v unzip >/dev/null
+command -v pdftoppm >/dev/null
+command -v gcloud >/dev/null
+test -w /opt/harness2/src
+test -w /opt/harness2/src/dependencies
+test -w /opt/harness2/src/runs
+/opt/harness2/venv/bin/python -c "import openpyxl, pptx, litellm, fastapi, google.auth, harness2.config as c; assert c.ROOT == c.Path(\"/opt/harness2/src\") and c.THIRD_PARTY.is_dir()"
+setup_plan=$(harness2-setup lab --dry-run)
+printf "%s\n" "$setup_plan" | grep -Fq "/opt/harness2/src/third_party/patches/opencode-compat.diff"
 rm -rf /tmp/ci-harness2-demo
 harness2-demo --output /tmp/ci-harness2-demo --k 1
 test -d /tmp/ci-harness2-demo
 rm -rf /tmp/ci-harness2-demo
+'
+else
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+if command -v harness2 >/dev/null 2>&1; then
+  echo "harness2 should not be installed when harness2 is false" >&2
+  exit 1
+fi
 '
 fi
 

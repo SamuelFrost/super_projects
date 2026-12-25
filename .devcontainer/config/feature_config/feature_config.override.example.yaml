@@ -13,6 +13,7 @@
 # localhost_forward_proxy: true
 # caddy: true
 # cloudflared: true # auto-enables: curl
+# google_cloud_cli: true # auto-enables: curl
 # local_llm: true # auto-enables: python
 # antigravity_cli: true # auto-enables: curl
 # claude_cli: true
@@ -22,7 +23,7 @@
 # chatgpt_desktop: true # auto-enables: desktop_gui
 # claude_desktop: true # auto-enables: desktop_gui
 # t3_code_desktop: true # auto-enables: desktop_gui, t3_code, cloudflared, curl
-# harness2: true # auto-enables: python
+# harness2: true # auto-enables: python, git, curl, nodejs, poppler_utils, docker_cli, google_cloud_cli
 # chrome_devtools_dev_mcp: true
 # chrome_devtools_pwa_mcp: true
 # figma_mcp: true
@@ -40,6 +41,7 @@
 # devcontainers_cli: false
 # github_cli: false
 # azure_cli: false
+# google_cloud_cli: false
 # cloudflared: false
 # nodejs: false
 # python: false

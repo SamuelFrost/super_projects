@@ -16,6 +16,7 @@ ARG INSTALL_GITHUB_CLI=false
 ARG INSTALL_DOCKER_CLI=false
 ARG INSTALL_DOCKER_BUILDX=false
 ARG INSTALL_AZURE_CLI=false
+ARG INSTALL_GOOGLE_CLOUD_CLI=false
 ARG INSTALL_CLOUDFLARED=false
 ARG INSTALL_MISE=false
 ARG INSTALL_NODEJS=false
@@ -215,6 +216,25 @@ RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources \
   && cp /etc/apt/sources.list.d/azure-cli.sources /stage/azure-cli.sources \
   && rm -rf /var/lib/apt/lists/*
 FROM azure-package-${INSTALL_AZURE_CLI} AS azure-package
+
+# Google Cloud CLI (gcloud) package
+FROM empty-dir AS gcloud-package-false
+FROM installer-base AS gcloud-package-true
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+WORKDIR /stage
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources \
+  && curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors https://packages.cloud.google.com/apt/doc/apt-key.gpg \
+      | gpg --dearmor -o /etc/apt/keyrings/cloud.google.gpg \
+  && chmod a+r /etc/apt/keyrings/cloud.google.gpg \
+  && printf 'deb [signed-by=/etc/apt/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main\n' \
+      > /etc/apt/sources.list.d/google-cloud-sdk.list \
+  && apt-get update -qq \
+  && apt-get download google-cloud-cli \
+  && mv google-cloud-cli_*.deb /stage/google-cloud-cli.deb \
+  && cp /etc/apt/keyrings/cloud.google.gpg /stage/cloud.google.gpg \
+  && cp /etc/apt/sources.list.d/google-cloud-sdk.list /stage/google-cloud-sdk.list \
+  && rm -rf /var/lib/apt/lists/*
+FROM gcloud-package-${INSTALL_GOOGLE_CLOUD_CLI} AS gcloud-package
 
 # Google Chrome package
 FROM empty-dir AS chrome-package-false
@@ -520,7 +540,8 @@ RUN case "$TARGETARCH" in \
   && tar -xzf /tmp/harness2.tar.gz -C /opt/harness2/src --strip-components=1 \
   && rm -f /tmp/harness2.tar.gz \
   && uv venv --python python3 /opt/harness2/venv \
-  && uv pip install --no-cache --python /opt/harness2/venv/bin/python "/opt/harness2/src[render]" \
+  && uv pip install --no-cache --python /opt/harness2/venv/bin/python -e "/opt/harness2/src[render,bridge]" \
+  && install -d -m 0755 /opt/harness2/src/runs \
   && install -d -m 0755 /stage/opt /stage/usr/local/bin \
   && mv /opt/harness2 /stage/opt/harness2 \
   && cp -a /usr/local/bin/uv /usr/local/bin/uvx /stage/usr/local/bin/ \
@@ -856,6 +877,25 @@ RUN if [ -n "$ENABLED_NPM_AGENT_PACKAGES" ]; then \
       && npm cache clean --force; \
     fi
 
+# Google Cloud CLI (gcloud), placed late so toggling it keeps desktop and Node layers cached.
+ARG INSTALL_GOOGLE_CLOUD_CLI=false
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
+    --mount=from=gcloud-package,source=/stage,target=/tmp/gcloud-package \
+    if [ "$INSTALL_GOOGLE_CLOUD_CLI" = "true" ]; then \
+      { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
+      && apt-get install -y --no-install-recommends /tmp/gcloud-package/google-cloud-cli.deb \
+      && cp /tmp/gcloud-package/cloud.google.gpg /etc/apt/keyrings/cloud.google.gpg \
+      && cp /tmp/gcloud-package/google-cloud-sdk.list /etc/apt/sources.list.d/google-cloud-sdk.list; \
+    fi
+
+# Harness² benchmark system tools (official docs/SETUP.md: unzip and pandoc for LAB).
+ARG INSTALL_HARNESS2=false
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
+    if [ "$INSTALL_HARNESS2" = "true" ]; then \
+      { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
+      && apt-get install -y --no-install-recommends unzip pandoc; \
+    fi
+
 # ------------------------------------------------------------------------------
 # Final user-assembly stage.
 # Host UID/GID changes rebuild only this fast final section while all package
@@ -882,6 +922,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.local/state/mise \
        /home/developer/.config/gh \
        /home/developer/.config/git \
+       /home/developer/.config/gcloud \
        /home/developer/.gemini \
        /home/developer/.codex \
        /home/developer/.config/Codex \
@@ -927,6 +968,7 @@ ARG INSTALL_CHROME=false
 ARG INSTALL_DESKTOP_GUI=false
 ARG INSTALL_LOCAL_LLM=false
 ARG INSTALL_T3_CODE=false
+ARG INSTALL_HARNESS2=false
 ARG INSTALL_GEMINI_CLI=false
 ARG INSTALL_ANTIGRAVITY_CLI=false
 ARG INSTALL_CODEX_CLI=false
@@ -938,6 +980,7 @@ ENV PATH="/home/developer/.npm-global/bin:/home/developer/.local/bin:${PATH}" \
     DONT_PROMPT_WSL_INSTALL=1 \
     MISE_TRUSTED_CONFIG_PATHS=/workspaces/.mise.toml \
     DO_NOT_TRACK=1 \
+    CLOUDSDK_CORE_DISABLE_USAGE_REPORTING=true \
     T3CODE_TELEMETRY_ENABLED=false \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 \
@@ -954,6 +997,9 @@ RUN if [ "$INSTALL_NODEJS" = "true" ]; then \
        printf '%s\n' \
          '[ -r /workspaces/.devcontainer/scripts/shell/mise-shell-init.sh ] && . /workspaces/.devcontainer/scripts/shell/mise-shell-init.sh' \
          >> /home/developer/.bashrc; \
+     fi \
+  && if [ "$INSTALL_HARNESS2" = "true" ]; then \
+       chown -Rh developer:developer /opt/harness2; \
      fi
 
 COPY --chmod=0755 \

@@ -6,7 +6,7 @@ Human-readable reference for every optional `super_projects` feature.
 - **Shared team configuration:** [`feature_config.yaml`](feature_config.yaml) (flat single-level `feature: true|false` YAML).
 - **Machine-local overrides:** copy [`feature_config.override.example.yaml`](feature_config.override.example.yaml) to gitignored `feature_config.override.yaml`. Any feature omitted from both files stays `false`.
 
-Setting all 34 build-time features to `false` selects the `minimal` Ubuntu 24.04 Dockerfile target (zero `apt-get` runs; ~78 MB unpacked image size). When all 43 features (including runtime-only `*_remote` flags) are `false`, zero named volumes and zero sidecars are created; enabling any runtime-only remote IDE flag still keeps the `minimal` target while mounting that IDE's server volume. Enabling any build-time feature switches the target to `devcontainer`.
+Setting all 35 build-time features to `false` selects the `minimal` Ubuntu 24.04 Dockerfile target (zero `apt-get` runs; ~78 MB unpacked image size). When all 44 features (including runtime-only `*_remote` flags) are `false`, zero named volumes and zero sidecars are created; enabling any runtime-only remote IDE flag still keeps the `minimal` target while mounting that IDE's server volume. Enabling any build-time feature switches the target to `devcontainer`.
 
 *Note: Each "Files referencing" dropdown lists every tracked repository file outside `feature_information.md` that references that feature.*
 
@@ -39,7 +39,7 @@ Installs `ca-certificates`, `curl`, and `gnupg` for HTTPS downloads and package 
 
 - Installs `ca-certificates`, `curl`, and `gnupg` via `apt-get` in the `runtime` image stage.
 - Switches the Dockerfile build target from `minimal` to `devcontainer` when `true`.
-- Automatically enabled when `chrome`, `antigravity_cli`, `t3_code`, or `cloudflared` is `true` (used by `/usr/local/bin/chrome` to poll the DevTools endpoint and provides `ca-certificates` for HTTPS requests in `agy`, `t3`, and `cloudflared`).
+- Automatically enabled when `chrome`, `antigravity_cli`, `t3_code`, `cloudflared`, `google_cloud_cli`, or `harness2` is `true` (used by `/usr/local/bin/chrome` to poll the DevTools endpoint and provides `ca-certificates` for HTTPS requests in `agy`, `t3`, `cloudflared`, `gcloud`, and Harness²).
 - Adds no named volumes or sidecar services.
 
 </details>
@@ -361,6 +361,47 @@ Installs the Microsoft Azure CLI (`az`).
 
 </details>
 
+### `google_cloud_cli`
+
+Installs the Google Cloud CLI (`gcloud`) from Google's official APT repository (`packages.cloud.google.com`) with persisted credentials in `~/.config/gcloud`. Dependency for Harness² Vertex AI authentication; also usable standalone.
+
+| Feature key | Build argument | Approx. size | Purpose | Auto-enables |
+|---|---|---|---|---|
+| `google_cloud_cli` | `INSTALL_GOOGLE_CLOUD_CLI` | ~433 MB | Cloud service provider tool / Harness² dependency | `curl` |
+
+<details>
+<summary>Environment effects</summary>
+
+- Runs the `gcloud-package` BuildKit stage to download and install `google-cloud-cli` plus Google's APT repo and keyring in a late conditional layer (so toggling it keeps desktop and Node layers cached).
+- Sets `CLOUDSDK_CORE_DISABLE_USAGE_REPORTING=true` in the image environment.
+- Declares and dual-mounts the `gcloud-config` named volume at `/home/developer/.config/gcloud` and `.devcontainer/persist/gcloud` (created by `initializeCommand.sh`).
+- Automatically enabled when `harness2` is `true`.
+- Automatically enables `curl` (for `ca-certificates` and HTTPS requests).
+- Verified by CI `startup-checks.sh` (`gcloud --version` when `true`; absent when `false`).
+- Switches the Dockerfile build target from `minimal` to `devcontainer`.
+
+</details>
+
+<details>
+<summary>Files referencing <code>google_cloud_cli</code> (14)</summary>
+
+- [`.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv`](automated_configuration_processes/supported_features.tsv)
+- [`.devcontainer/config/feature_config/feature_config.yaml`](feature_config.yaml)
+- [`.devcontainer/config/feature_config/feature_config.override.example.yaml`](feature_config.override.example.yaml)
+- [`.devcontainer/config/feature_config/automated_configuration_processes/write-compose-features`](automated_configuration_processes/write-compose-features)
+- [`.devcontainer/Dockerfile`](../../Dockerfile)
+- [`.devcontainer/scripts/shell/initializeCommand.sh`](../../scripts/shell/initializeCommand.sh)
+- [`.github/devcontainer-ci/startup-checks.sh`](../../../.github/devcontainer-ci/startup-checks.sh)
+- [`.devcontainer/persist/README.md`](../../persist/README.md)
+- [`.devcontainer/privacy/README.md`](../../privacy/README.md)
+- [`README.md`](../../../README.md)
+- [`CHANGELOG.md`](../../../CHANGELOG.md)
+- [`.devcontainer/config/agents/packages/agent_profiles/attributes/tools/available_tools/devcontainer_available_tools.md`](../agents/packages/agent_profiles/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.devcontainer/config/agents/packages/agent_profiles/default_super_projects_agent/agents.md`](../agents/packages/agent_profiles/default_super_projects_agent/agents.md)
+- [`.devcontainer/config/agents/packages/agent_profiles/meta_development_super_projects_agent/agents.md`](../agents/packages/agent_profiles/meta_development_super_projects_agent/agents.md)
+
+</details>
+
 ### `cloudflared`
 
 Installs the Cloudflare Tunnel CLI (`cloudflared`, pinned `2026.10.4`, SHA-256 verified) to `/usr/local/bin/cloudflared`. Dependency for T3 Connect; also usable standalone.
@@ -451,7 +492,7 @@ Installs Python 3 and the `venv` module.
 <summary>Environment effects</summary>
 
 - Installs `python3` and `python3-venv` in the `runtime` image stage.
-- Automatically enabled by `local_llm` (required to run `/opt/google-adk` for `lllm`).
+- Automatically enabled by `local_llm` (required to run `/opt/google-adk` for `lllm`) and `harness2` (required by `/opt/harness2/venv`).
 - Switches the Dockerfile build target from `minimal` to `devcontainer`.
 - Adds no named volumes or sidecar services.
 
@@ -1268,7 +1309,7 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 | `auto_start_t3_code` | — | `true` | `t3_code` | Runs `T3CODE_START_COMMAND` from `../t3-code/t3-code.config.yaml` (default `t3 serve --host 0.0.0.0 --port 3773`) in the background on container boot. |
 | `t3_code_desktop` | `INSTALL_T3_CODE_DESKTOP` (`0.1.17`, SHA-512 verified) | `false` | `desktop_gui`, `t3_code` | Installs T3 Code Linux desktop `.deb` app (`t3code.desktop`, `~/.config/t3code-v2` persisted in `t3-desktop-state`; launches with `T3CODE_HOME=/home/developer/.config/t3code-v2/t3-home` so it persists inside the same volume without colliding with `auto_start_t3_code`). |
 | `caddy` | None (runtime-only, `caddy:2.10.2-alpine`) | `false` | — | Opt-in Caddy HTTPS reverse-proxy sidecar (`network_mode: service:devcontainer`) configured in [`../caddy/`](../caddy/.directory_information.md). Defaults to proxying T3 Code on HTTPS port `3774` → `127.0.0.1:3773` and exports only the public root CA to `.devcontainer/persist/caddy/root.crt`. |
-| `harness2` | `INSTALL_HARNESS2` (pinned commit SHA) | `false` | `python` | Installs Google Research Harness² CLI (`harness2`, `harness2-demo`, etc.) + pinned `uv` in `/opt/harness2`. |
+| `harness2` | `INSTALL_HARNESS2` (pinned commit SHA) | `false` | `python`, `git`, `curl`, `nodejs`, `poppler_utils`, `docker_cli`, `google_cloud_cli` | Editable install (`-e "/opt/harness2/src[render,bridge]"`) of Google Research Harness² CLI (`harness2`, `harness2-demo`, `harness2-setup`, `harness2-check`, `harness2-judge`, `harness2-report`, `harness2-bridge`) + pinned `uv`, `unzip`, and `pandoc`. Owned by `developer` with persisted `harness2-dependencies` (`/opt/harness2/src/dependencies`) and `harness2-runs` (`/opt/harness2/src/runs`) named volumes. |
 | `copy_agent_profile_to_workspace` | — (`config/agents/target_package.config.yaml`) | `true` | — | Copies the winning `agents.md` profile to `/workspaces/agents.md` only if missing; never overwrites. |
 | `use_agents_package` | — (`config/agents/target_package.config.yaml`) | `true` | package `requires:` | Activates the target agent package(s) under `.devcontainer/config/agents/packages/<category>/`, expands `inherits:`, and projects skills, subagents, plugins, and MCP configs. |
 

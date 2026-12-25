@@ -919,8 +919,17 @@ while [ "$dep_changed" = true ]; do
     enable_dependency curl t3_code
     enable_dependency cloudflared t3_code
   fi
+  if [ "$(get_feature google_cloud_cli)" = true ]; then
+    enable_dependency curl google_cloud_cli
+  fi
   if [ "$(get_feature harness2)" = true ]; then
     enable_dependency python harness2
+    enable_dependency git harness2
+    enable_dependency curl harness2
+    enable_dependency nodejs harness2
+    enable_dependency poppler_utils harness2
+    enable_dependency docker_cli harness2
+    enable_dependency google_cloud_cli harness2
   fi
   if [ "$(get_feature cloudflared)" = true ]; then
     enable_dependency curl cloudflared
@@ -1028,6 +1037,13 @@ if [ "$(get_feature git)" = true ]; then
 fi
 if [ "$(get_feature github_cli)" = true ]; then
   add_dual_volume gh-data /home/developer/.config/gh gh
+fi
+if [ "$(get_feature google_cloud_cli)" = true ]; then
+  add_dual_volume gcloud-config /home/developer/.config/gcloud gcloud
+fi
+if [ "$(get_feature harness2)" = true ]; then
+  add_dual_volume harness2-dependencies /opt/harness2/src/dependencies harness2-dependencies
+  add_dual_volume harness2-runs /opt/harness2/src/runs harness2-runs
 fi
 if [ "$(get_feature mise)" = true ]; then
   add_dual_volume mise-data /home/developer/.local/share/mise mise

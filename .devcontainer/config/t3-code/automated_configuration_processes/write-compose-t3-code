@@ -78,22 +78,50 @@ parse_yaml_scalar() {
   _val=$(trim_ws "$1")
   case "$_val" in
     \"*)
-      # Extract double-quoted YAML scalar while tolerating trailing `# comment`.
-      _val=$(printf '%s' "$_val" | sed -n 's/^"\(\([^"\\]\|\\.\)*\)"[[:space:]]*\(#.*\)\{0,1\}$/\1/p')
-      # Unescape \" and \\ inside double-quoted YAML scalars.
-      _val=$(printf '%s' "$_val" | sed 's/\\"/"/g; s/\\\\/\\/g')
+      # Extract double-quoted YAML scalar (unescaping \" and \\) while tolerating trailing `# comment`.
+      # Uses POSIX awk instead of sed so macOS BSD sed, GNU sed, and mawk behave identically.
+      YAML_SCALAR=$_val awk 'BEGIN {
+        s = ENVIRON["YAML_SCALAR"]; out = ""; i = 2; n = length(s)
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (c == "\\" && i < n) {
+            nxt = substr(s, i + 1, 1)
+            if (nxt == "\"" || nxt == "\\") { out = out nxt } else { out = out c nxt }
+            i += 2
+          } else if (c == "\"") {
+            rest = substr(s, i + 1)
+            if (rest == "" || rest ~ /^[ \t]*(#.*)?$/) { printf "%s", out }
+            exit 0
+          } else {
+            out = out c; i++
+          }
+        }
+      }'
       ;;
     \'*)
-      # Extract single-quoted YAML scalar while tolerating trailing `# comment`.
-      _val=$(printf '%s' "$_val" | sed -n "s/^'\(\([^']\|''\)*\)'[[:space:]]*\(#.*\)\{0,1\}\$/\1/p")
-      # Unescape '' inside single-quoted YAML scalars.
-      _val=$(printf '%s' "$_val" | sed "s/''/'/g")
+      # Extract single-quoted YAML scalar (unescaping '') while tolerating trailing `# comment`.
+      YAML_SCALAR=$_val awk 'BEGIN {
+        s = ENVIRON["YAML_SCALAR"]; out = ""; i = 2; n = length(s)
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (c == "\047") {
+            if (i < n && substr(s, i + 1, 1) == "\047") {
+              out = out "\047"; i += 2
+            } else {
+              rest = substr(s, i + 1)
+              if (rest == "" || rest ~ /^[ \t]*(#.*)?$/) { printf "%s", out }
+              exit 0
+            }
+          } else {
+            out = out c; i++
+          }
+        }
+      }'
       ;;
     *)
-      _val=$(strip_unquoted_comment "$_val")
+      strip_unquoted_comment "$_val"
       ;;
   esac
-  printf '%s' "$_val"
 }
 
 load_config_file() {

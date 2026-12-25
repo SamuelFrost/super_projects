@@ -889,12 +889,14 @@ RUN if [ -n "$ENABLED_NPM_AGENT_PACKAGES" ]; then \
     fi
 
 # Google Cloud CLI (gcloud), placed late so toggling it keeps desktop and Node layers cached.
+# Skip postinst's multi-process .pyc recompilation (Google's postinst supports
+# CLOUDSDK_SKIP_PY_COMPILATION=1 to avoid BrokenProcessPool OOM crashes on constrained VMs).
 ARG INSTALL_GOOGLE_CLOUD_CLI=false
 RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
     --mount=from=gcloud-package,source=/stage,target=/tmp/gcloud-package \
     if [ "$INSTALL_GOOGLE_CLOUD_CLI" = "true" ]; then \
       { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
-      && apt-get install -y --no-install-recommends /tmp/gcloud-package/google-cloud-cli.deb \
+      && CLOUDSDK_SKIP_PY_COMPILATION=1 apt-get install -y --no-install-recommends /tmp/gcloud-package/google-cloud-cli.deb \
       && cp /tmp/gcloud-package/cloud.google.gpg /etc/apt/keyrings/cloud.google.gpg \
       && cp /tmp/gcloud-package/google-cloud-sdk.list /etc/apt/sources.list.d/google-cloud-sdk.list; \
     fi

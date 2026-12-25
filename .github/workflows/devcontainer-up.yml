@@ -45,7 +45,7 @@ jobs:
   devcontainer:
     name: devcontainer up (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.timeout }}
+    timeout-minutes: ${{ (matrix.platform == 'macos' && github.event_name == 'workflow_dispatch' && (inputs.feature_set == 'all' || inputs.install_all == true || inputs.install_all == 'true')) && 120 || matrix.timeout }}
     env:
       CI_FEATURE_SET: ${{ (github.event_name == 'workflow_dispatch' && (inputs.install_all == true || inputs.install_all == 'true')) && 'all' || (github.event_name == 'workflow_dispatch' && inputs.feature_set) || matrix.feature_set }}
     strategy:

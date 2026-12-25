@@ -26,7 +26,8 @@ Whenever asking for sync scope (or when the user asks about limits), briefly tel
 
 - **Claude Code / Codex → T3 Code (`agentSessions.import`):**
   - **Chat length:** T3 Code imports up to **200 messages per thread** (the first user message plus the latest 199 messages; T3 inserts a `system_notice` if earlier messages were omitted). Native `~/.claude` and `~/.codex` transcripts stay completely untruncated; read or hand off full history with `t3-chat-sync show <ref> --max-turns 0 --max-chars 100000`.
-  - **Chat count:** T3 Code scans up to **5,000** metadata transcripts (up to 20,000 files) per scan.
+  - **Time window and chat count:** T3 Code `0.1.17` scans up to **5,000** metadata transcripts (up to 20,000 files), and `agentSessions.import` only imports sessions modified within the **last 30 days** and at most **100 sessions per call**.
+  - **In-place updates without deletion:** `t3-chat-sync` never deletes Claude Code or Codex threads in T3 Code. T3 Code's `agentSessions.import` already updates imported threads in place when they have no T3 runs (preserving custom titles, pins, and permission modes), and protects threads that already have T3 runs. Any threads with newer local messages that T3 could not refresh in place are reported under `out_of_date_threads`.
   - **Mixed projects:** T3 Code `0.1.17`'s `agentSessions.import` imports all providers in a project together; when syncing a subset of providers on a mixed project, pass `--allow-mixed-t3-import` if you want all providers in that project imported.
 - **Cursor Agent CLI ↔ Cursor ACP (`~/.cursor/chats` ↔ `~/.cursor/acp-sessions`) & T3 Code sidebar:**
   - **Chat length and count:** **No length or chat-count limit** between `cursor-cli` and `cursor-acp` (full SQLite `store.db` blob stores are backed up intact); T3 sidebar import is **unlimited by default** (`--acp-import-limit 0`, up to 20 pages per project).
@@ -35,18 +36,19 @@ Whenever asking for sync scope (or when the user asks about limits), briefly tel
 - **Antigravity store sync (`antigravity-ide` ↔ `antigravity-cli` ↔ T3 ACP):**
   - **Chat length and count:** **No length or chat-count limit** (full native SQLite conversation databases are backed up intact).
   - **Empty stubs:** 0-step untitled conversations are skipped by default; include them with `--include-empty`.
-- **Antigravity → T3 Code sidebar (`server.importAcpRegistrySession`):**
-  - **Chat length and count:** Full native history, **unlimited by default** (`--acp-import-limit 0`, up to 20 pages × 256 sessions = 5,120 sessions per project). Pass `--acp-import-limit <N>` to cap how many sessions import/refresh per run.
-  - **Progressed chats brought up to date by default:** When an already-imported Antigravity, Cursor ACP, Claude Code, or Codex thread has progressed outside T3 Code (and is not currently running or archived), `t3-chat-sync` automatically refreshes its T3 Code sidebar thread via official T3 Code RPCs (`thread.delete` + re-import) so all synced chats stay up to date.
+- **Antigravity / Cursor ACP → T3 Code sidebar (`server.importAcpRegistrySession`):**
+  - **Chat length and count:** Full native history, **unlimited by default** (`--acp-import-limit 0`, up to 20 pages × 256 sessions = 5,120 sessions per project). Pass `--acp-import-limit <N>` to cap how many sessions import per run.
+  - **Out-of-date ACP threads (safe by default):** T3 Code `0.1.17` does not update already-imported ACP threads in place; refreshing one requires deleting and re-importing the T3 thread (which resets T3-only metadata such as custom titles or pins). By default, `t3-chat-sync` **never deletes** existing ACP threads — it reports progressed threads under `out_of_date_threads`. Only pass `--refresh-acp-threads` when the user explicitly opts in to replacing idle out-of-date ACP sidebar threads (currently running threads are never deleted).
 - **Cross-provider inspection and handoff (`list`, `search`, `show`, `handoff`):**
   - `list` defaults to 25 chats (`--limit 0` for all).
   - `search` defaults to 20 matches (`--limit 0` for all).
   - `show` and `handoff` default to 12 recent turns and 12,000 characters (`--max-turns 0` for all turns, plus a higher `--max-chars <N>`).
 
-### 3. Preview and handle sandbox / conflicts safely
+### 3. Preview, active-chat protection, and diverged chats
 
 - **Sandbox check (Antigravity IDE):** Inside Antigravity IDE's sandboxed terminal, `t3-chat-sync` may be blocked from reaching `127.0.0.1:3773` (T3 Code) or reading `~/.gemini/antigravity-cli`, causing `status=skipped` or missing stores. If you see skipped stores or connection errors inside a sandboxed shell, re-run `t3-chat-sync` outside the sandbox with local access so it can reach both `~/.gemini/*` stores and `t3 serve`.
-- Run `--dry-run` before resolving any diverged Antigravity or Cursor conversation with `--prefer <store-label>`, and ask the user before overwriting a diverged conversation. When asking the user which copy to keep, always include the conversation **title** (and ID), and for **each conflicting store** show its step count, **last user prompt**, and **last couple of steps** (printed directly under each `! CONFLICT` in `t3-chat-sync sync --dry-run` and in `--json` under `antigravity_sync.conflicts[].stores[]` / `cursor_sync.conflicts[].stores[]`). (Note: running `/sync-agent-chats` from inside an active Antigravity IDE chat and then continuing that same chat in T3 Code can produce a 1-turn divergence on that conversation because the IDE writes its closing reply after sync finishes; resolve it with `--prefer antigravity-cli` or `--prefer antigravity-ide`.)
+- **Active chats skipped automatically:** Any Antigravity, Cursor, or T3 Code conversation that is currently running (or whose database was modified within the last few seconds) is left untouched and reported under `skipped_active`.
+- **Diverged chats kept as separate copies:** If the same Antigravity or Cursor conversation diverged on two stores (neither copy is a prefix of the other and both changed), `t3-chat-sync` does not overwrite either copy — it keeps both branches by giving the forked branch a distinct conversation UUID (reported under `forked`).
 - Before calling `t3-chat-sync handoff` (without `--dry-run`), confirm with the user because seeding a thread via `t3 thread start` or `ConversationService/CreateConversation` submits an initial prompt to a model.
 - Never copy or expose credentials, pairing tokens, or `secrets/` files when troubleshooting sync.
 
@@ -73,7 +75,7 @@ After running a live sync, **always** report all three sections clearly (using `
   - **Claude / Codex → T3** uses T3 Code's official `t3 auth session issue` (revoked immediately after) and WebSocket RPC (`agentSessions.scan` + `agentSessions.import`) against the live local `t3 serve` instance.
 - **Cursor Agent CLI (`~/.cursor/chats`) ↔ Cursor Agent ACP (`~/.cursor/acp-sessions`) ↔ T3 Code sidebar:**
   - Copies binary-compatible SQLite `store.db` blob stores via SQLite's online backup API (`sqlite3.Connection.backup()`) and keeps ACP `meta.json` (`cwd`, `title`) in sync with per-store watermark conflict detection.
-  - Imports Cursor ACP sessions natively into T3 Code's sidebar via T3 Code's official ACP registry RPCs (`server.listAcpRegistrySessions` + `server.importAcpRegistrySession`) for enabled Cursor ACP instances (auto-seeded as `acpRegistry_cursor_agent_acp` running `agent acp` when `cursor_cli: true`) and refreshes progressed threads via `thread.delete` + re-import.
+  - Imports Cursor ACP sessions natively into T3 Code's sidebar via T3 Code's official ACP registry RPCs (`server.listAcpRegistrySessions` + `server.importAcpRegistrySession`) for enabled Cursor ACP instances (auto-seeded as `acpRegistry_cursor_agent_acp` running `agent acp` when `cursor_cli: true`), reporting already-imported threads with newer local turns as `out_of_date` unless `--refresh-acp-threads` is passed.
   - T3 Code's built-in **Grok Build** (`driver: "cursor"`, backed by bundled `@cursor/sdk`, auto-seeded when Cursor features are enabled) stores threads natively in T3 Code and persists auth/state in `~/.cursor` (`cursor-data` volume); its local SDK stores and Cursor IDE `agent-transcripts` are also readable via `list`, `search`, `show`, and `handoff`.
 - **Antigravity (all local variants combined: `~/.gemini/antigravity`, `~/.gemini/antigravity-ide`, `~/.gemini/antigravity-cli`, and `~/.t3/userdata/providers/antigravity/*/antigravity-acp`) ↔ T3 Code sidebar:**
   - Copies native `conversations/<id>.db` via SQLite's online backup API (`sqlite3.Connection.backup()`), copies `brain/<id>/` and `annotations/<id>.pbtxt`, upserts `conversation_summaries.db`, pairs IDE and CLI/T3 copies under distinct deterministic UUIDs (tracked in `antigravity_links` in `~/.t3/userdata/super-projects-chat-sync-state.json`) so `agy --hub`'s cross-store summary reconciler never overwrites IDE chats with `source=CORTEX_TRAJECTORY_SOURCE_CLI` (which Antigravity IDE's sidebar filters out as external), resolves `"default-cli-project"` to the workspace's Antigravity IDE project UUID from `~/.gemini/config/projects/*.json` (updating `project_id`, `trajectory_meta`, `trajectory_metadata_blob`, and `agyhub_summaries_proto.pb`), and tracks per-store watermarks using the actual `steps`-table row count and SHA-256 hash.
@@ -103,8 +105,9 @@ t3-chat-sync sync --providers cursor --workspace /workspaces --create-projects
 t3-chat-sync sync --providers claude,codex --create-projects
 t3-chat-sync sync --providers claude --allow-mixed-t3-import --create-projects
 
-# Expand or cap optional flags
+# Expand or cap optional flags, or opt in to replacing idle out-of-date ACP sidebar threads
 t3-chat-sync sync --include-empty --acp-import-limit 0 --create-projects
+t3-chat-sync sync --refresh-acp-threads --create-projects
 t3-chat-sync sync --json --create-projects
 ```
 

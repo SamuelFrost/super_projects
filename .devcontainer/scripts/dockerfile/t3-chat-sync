@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import glob
 import hashlib
 import json
@@ -58,7 +59,12 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX host fallback
+    fcntl = None  # type: ignore[assignment]
 
 
 HOME = Path.home()
@@ -270,18 +276,22 @@ class T3LocalRpcSession:
         self.session_id = issued["sessionId"]
         token = issued["token"]
 
-        req = urllib.request.Request(
-            f"{self.origin}/api/auth/websocket-ticket/rpc",
-            method="POST",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            ticket_data = json.loads(resp.read().decode("utf-8"))
-        ticket = ticket_data["ticket"]
+        try:
+            req = urllib.request.Request(
+                f"{self.origin}/api/auth/websocket-ticket/rpc",
+                method="POST",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                ticket_data = json.loads(resp.read().decode("utf-8"))
+            ticket = ticket_data["ticket"]
 
-        ws_origin = self.origin.replace("http://", "ws://", 1)
-        ws_url = f"{ws_origin}/ws?wsTicket={urllib.parse.quote(ticket, safe='')}&orchestrationProtocol=2"
-        self.ws = LocalWebSocketClient(ws_url, timeout=self.timeout)
+            ws_origin = self.origin.replace("http://", "ws://", 1)
+            ws_url = f"{ws_origin}/ws?wsTicket={urllib.parse.quote(ticket, safe='')}&orchestrationProtocol=2"
+            self.ws = LocalWebSocketClient(ws_url, timeout=self.timeout)
+        except Exception:
+            self.__exit__(None, None, None)
+            raise
         return self
 
     def call(self, tag: str, payload: dict[str, Any]) -> Any:
@@ -375,6 +385,75 @@ def _parse_iso_epoch(ts: str | None) -> float | None:
         return None
 
 
+_ACTIVE_RUN_SQL_COND = (
+    "(r.completed_at IS NULL OR lower(r.status) IN ('running', 'queued', 'pending', 'starting', 'in_progress'))"
+)
+
+
+def _read_active_t3_runs(base_dir: Path) -> tuple[set[str], set[str]]:
+    """Return `(active_thread_ids, active_native_ids)` for T3 Code threads with a currently running/queued run."""
+    active_tids: set[str] = set()
+    active_native_ids: set[str] = set()
+    t3_db = base_dir / "userdata" / "statev2.sqlite"
+    if not t3_db.is_file():
+        return active_tids, active_native_ids
+    try:
+        con = sqlite3.connect(f"file:{t3_db}?mode=ro", uri=True, timeout=5.0)
+    except sqlite3.Error:
+        return active_tids, active_native_ids
+    try:
+        for (tid,) in con.execute(
+            f"SELECT DISTINCT r.thread_id FROM orchestration_v2_projection_runs r WHERE {_ACTIVE_RUN_SQL_COND}"
+        ).fetchall():
+            if tid:
+                active_tids.add(str(tid))
+        if active_tids:
+            for tid, native_id in con.execute(
+                "SELECT p.thread_id, json_extract(p.payload_json, '$.nativeThreadRef.nativeId') "
+                "FROM orchestration_v2_projection_provider_threads p"
+            ).fetchall():
+                if tid and str(tid) in active_tids and native_id:
+                    active_native_ids.add(str(native_id))
+    except sqlite3.OperationalError:
+        pass
+    finally:
+        con.close()
+    return active_tids, active_native_ids
+
+
+def _is_t3_thread_currently_running(base_dir: Path, thread_id: str) -> bool:
+    """Re-query T3 Code's state DB right before a destructive RPC to guarantee a running thread is never touched."""
+    active_tids, _ = _read_active_t3_runs(base_dir)
+    return thread_id in active_tids
+
+
+def _is_path_recently_modified(path: Path, window_s: float) -> bool:
+    if window_s <= 0:
+        return False
+    now = time.time()
+    for candidate in (path, path.parent / (path.name + "-wal")):
+        try:
+            if not candidate.is_file():
+                continue
+            st = candidate.stat()
+            if candidate != path and st.st_size == 0:
+                continue
+            if (now - st.st_mtime) < window_s:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _preserve_db_mtime(src_db: Path, dst_db: Path) -> None:
+    """Keep `src_db`'s mtime on synced copies so our own writes don't trip the active-write guard."""
+    try:
+        st = src_db.stat()
+        os.utime(dst_db, ns=(st.st_atime_ns, st.st_mtime_ns))
+    except OSError:
+        pass
+
+
 def _read_t3_provider_thread_info(base_dir: Path) -> tuple[dict[str, dict[str, Any]], dict[tuple[str, str], dict[str, Any]]]:
     """Read active T3 threads with native provider refs, message counts, and active run counts."""
     by_tid: dict[str, dict[str, Any]] = {}
@@ -389,14 +468,28 @@ def _read_t3_provider_thread_info(base_dir: Path) -> tuple[dict[str, dict[str, A
             "  json_extract(p.payload_json, '$.nativeThreadRef.nativeId'), "
             "  t.project_id, pr.workspace_root, t.title, t.updated_at, t.archived_at, "
             "  (SELECT count(*) FROM orchestration_v2_projection_messages m WHERE m.thread_id = p.thread_id), "
-            "  (SELECT count(*) FROM orchestration_v2_projection_runs r WHERE r.thread_id = p.thread_id AND r.status = 'running') "
+            f"  (SELECT count(*) FROM orchestration_v2_projection_runs r WHERE r.thread_id = p.thread_id AND {_ACTIVE_RUN_SQL_COND}), "
+            "  (SELECT count(*) FROM orchestration_v2_projection_runs r WHERE r.thread_id = p.thread_id) "
             "FROM orchestration_v2_projection_provider_threads p "
             "JOIN orchestration_v2_projection_threads t ON t.thread_id = p.thread_id "
             "LEFT JOIN projection_projects pr ON pr.project_id = t.project_id "
             "WHERE t.deleted_at IS NULL "
             "ORDER BY t.updated_at DESC"
         ).fetchall()
-        for tid, driver, inst_id, native_id, proj_id, ws_root, title, updated_at, archived_at, msg_cnt, running_cnt in rows:
+        for (
+            tid,
+            driver,
+            inst_id,
+            native_id,
+            proj_id,
+            ws_root,
+            title,
+            updated_at,
+            archived_at,
+            msg_cnt,
+            running_cnt,
+            total_runs,
+        ) in rows:
             if not tid:
                 continue
             info = {
@@ -412,6 +505,7 @@ def _read_t3_provider_thread_info(base_dir: Path) -> tuple[dict[str, dict[str, A
                 "archivedAt": archived_at,
                 "msgCount": int(msg_cnt or 0),
                 "runningRuns": int(running_cnt or 0),
+                "totalRuns": int(total_runs or 0),
             }
             by_tid.setdefault(info["threadId"], info)
             if info["nativeId"]:
@@ -501,8 +595,10 @@ def sync_t3_native_providers(
         "candidates": [],
         "imported_threads": [],
         "refreshed_threads": [],
+        "out_of_date_threads": [],
         "imported": 0,
         "refreshed": 0,
+        "out_of_date": 0,
         "skipped": 0,
         "projects_added": [],
         "warnings": [],
@@ -526,7 +622,7 @@ def sync_t3_native_providers(
     before_threads = {} if dry_run else _read_t3_threads_snapshot(base_dir)
     t3_by_tid, _ = _read_t3_provider_thread_info(base_dir)
     did_import = False
-    refreshed_tids: dict[str, dict[str, str]] = {}
+    stale_candidates: dict[str, tuple[dict[str, Any], int]] = {}
 
     with T3LocalRpcSession(base_dir, origin) as rpc:
         scan = rpc.call("agentSessions.scan", {})
@@ -592,8 +688,10 @@ def sync_t3_native_providers(
                 )
                 continue
 
-            # Detect already-imported Claude/Codex threads whose native transcript progressed outside T3 Code.
-            stale_in_project: list[dict[str, Any]] = []
+            # Detect already-imported Claude/Codex threads whose native transcript has more messages than T3.
+            # Never call thread.delete: T3 Code's `agentSessions.import` updates imported threads in place
+            # when they have no T3 runs, while preserving custom titles, pins, permission modes, and threads
+            # with T3 runs (plus avoiding data loss for sessions outside T3's 30-day / 100-session window).
             for info in t3_by_tid.values():
                 if info["projectId"] != project_id:
                     continue
@@ -608,60 +706,87 @@ def sync_t3_native_providers(
                     continue
                 file_mtime, native_msgs = prog
                 t3_epoch = info["updatedEpoch"]
-                if t3_epoch is not None and file_mtime > t3_epoch + 5.0 and native_msgs > info["msgCount"]:
-                    stale_in_project.append(info)
+                if native_msgs > info["msgCount"] and (t3_epoch is None or file_mtime > t3_epoch + 1.0):
+                    stale_candidates[info["threadId"]] = (info, native_msgs)
 
             if dry_run:
-                for info in stale_in_project:
-                    result["refreshed_threads"].append(
-                        {
-                            "threadId": info["threadId"],
-                            "title": info["title"],
-                            "provider": info["driver"],
-                            "projectPath": info["projectPath"] or path_str,
-                        }
-                    )
                 continue
 
-            for info in stale_in_project:
-                try:
-                    rpc.call(
-                        "orchestration.dispatchCommand",
-                        {
-                            "type": "thread.delete",
-                            "commandId": str(uuid.uuid4()),
-                            "threadId": info["threadId"],
-                        },
-                    )
-                    refreshed_tids[info["threadId"]] = {
-                        "threadId": info["threadId"],
-                        "title": info["title"],
-                        "provider": info["driver"],
-                        "projectPath": info["projectPath"] or path_str,
-                    }
-                except Exception as exc:
-                    result["warnings"].append(
-                        f"Could not refresh stale T3 thread {info['threadId']} ({info['title']}): {exc}"
-                    )
-
-            imp = rpc.call(
-                "agentSessions.import",
-                {"projectId": project_id, "expectedWorkspaceRoot": path_str},
-            )
+            try:
+                imp = rpc.call(
+                    "agentSessions.import",
+                    {"projectId": project_id, "expectedWorkspaceRoot": path_str},
+                )
+            except Exception as exc:
+                result["warnings"].append(f"Failed importing Claude/Codex sessions for {path_str}: {exc}")
+                continue
             did_import = True
             result["imported"] += int(imp.get("importedCount", 0))
             result["skipped"] += int(imp.get("skippedCount", 0))
 
-    if did_import and not dry_run:
+    if dry_run:
+        for info, native_msgs in stale_candidates.values():
+            entry = {
+                "threadId": info["threadId"],
+                "title": info["title"],
+                "provider": info["driver"],
+                "projectPath": info["projectPath"],
+            }
+            if info.get("totalRuns", 0) > 0:
+                entry["reason"] = (
+                    "Thread already has T3 runs; T3 protects it from automatic overwrite during agentSessions.import."
+                )
+                result["out_of_date_threads"].append(entry)
+            else:
+                result["refreshed_threads"].append(entry)
+        result["out_of_date"] = len(result["out_of_date_threads"])
+    elif did_import:
         after_threads = _read_t3_threads_snapshot(base_dir)
+        after_by_tid, _ = _read_t3_provider_thread_info(base_dir)
         for tid, info in after_threads.items():
-            if tid in refreshed_tids:
-                result["refreshed_threads"].append(info)
-            elif tid not in before_threads:
+            if tid not in before_threads:
                 result["imported_threads"].append(info)
+        for tid, after_info in after_by_tid.items():
+            before_info = t3_by_tid.get(tid)
+            if before_info is not None and after_info["msgCount"] > before_info["msgCount"]:
+                result["refreshed_threads"].append(
+                    {
+                        "threadId": tid,
+                        "title": after_info["title"],
+                        "provider": after_info["driver"],
+                        "projectPath": after_info["projectPath"],
+                    }
+                )
+        refreshed_ids = {t["threadId"] for t in result["refreshed_threads"]}
+        for tid, (before_info, native_msgs) in stale_candidates.items():
+            if tid in refreshed_ids:
+                continue
+            after_info = after_by_tid.get(tid, before_info)
+            if after_info["msgCount"] >= native_msgs:
+                continue
+            if after_info.get("totalRuns", 0) > 0:
+                reason = "Thread already has T3 runs; T3 does not overwrite it in place."
+            else:
+                reason = (
+                    "Not updated by T3 agentSessions.import (session may be older than T3's 30-day scan window, "
+                    "beyond its 100-session import cap, or at its 200-message cap)."
+                )
+            result["out_of_date_threads"].append(
+                {
+                    "threadId": tid,
+                    "title": after_info["title"],
+                    "provider": after_info["driver"],
+                    "projectPath": after_info["projectPath"],
+                    "reason": reason,
+                }
+            )
         result["refreshed"] = len(result["refreshed_threads"])
-        if result["refreshed"] > 0 and result["imported"] >= result["refreshed"]:
-            result["imported"] -= result["refreshed"]
+        result["out_of_date"] = len(result["out_of_date_threads"])
+        if result["out_of_date"] > 0:
+            result["warnings"].append(
+                f"{result['out_of_date']} imported Claude/Codex thread(s) have newer local messages that T3 "
+                "did not refresh in place (threads were preserved without deletion)."
+            )
 
     result["status"] = "dry-run" if dry_run else "ok"
     return result
@@ -763,12 +888,89 @@ def _matches_workspace_uris(workspace_uris_json: str | None, workspace_filter: s
     return False
 
 
+@contextlib.contextmanager
+def _sync_file_lock(lock_path: Path, *, shared: bool = False, timeout: float = 30.0) -> Iterator[None]:
+    """Serialize concurrent `t3-chat-sync sync` invocations across manual and automatic runs."""
+    if fcntl is None:
+        yield
+        return
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB
+        deadline = time.monotonic() + max(0.1, timeout)
+        while True:
+            try:
+                fcntl.flock(fd, mode)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        f"Timed out after {timeout:.0f}s waiting for another `t3-chat-sync` run (lock: {lock_path})."
+                    )
+                time.sleep(0.1)
+        try:
+            yield
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        os.close(fd)
+
+
+def _find_unique_prefix_superset(items_with_seq: list[tuple[Any, list[str]]]) -> Any | None:
+    """Return the unique strict prefix superset item (all shorter sequences are exact prefixes of it), or None."""
+    if not items_with_seq:
+        return None
+    max_len = max(len(seq) for _, seq in items_with_seq)
+    if max_len == 0:
+        return None
+    longest = [(item, seq) for item, seq in items_with_seq if len(seq) == max_len]
+    # Require at least one strictly shorter copy so differing equal-length copies are not resolved arbitrarily.
+    if len(longest) == len(items_with_seq):
+        return None
+    ref_seq = longest[0][1]
+    if any(seq != ref_seq for _, seq in longest[1:]):
+        return None
+    for _, seq in items_with_seq:
+        if ref_seq[: len(seq)] != seq:
+            return None
+    return longest[0][0]
+
+
 def _sqlite_backup_copy(src_db: Path, dst_db: Path) -> None:
+    """Copy a SQLite database safely: in-place via SQLite backup if `dst_db` exists, atomic replace if new."""
     dst_db.parent.mkdir(parents=True, exist_ok=True)
+    if dst_db.exists() and not dst_db.is_symlink():
+        src_con = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True, timeout=10.0)
+        dst_con = sqlite3.connect(dst_db, timeout=10.0)
+        try:
+            dst_con.execute("PRAGMA busy_timeout = 10000")
+            src_con.backup(dst_con)
+            try:
+                dst_con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.OperationalError:
+                pass
+        finally:
+            dst_con.close()
+            src_con.close()
+        try:
+            os.chmod(dst_db, 0o600)
+        except OSError:
+            pass
+        _preserve_db_mtime(src_db, dst_db)
+        return
+
     tmp_db = dst_db.parent / f".{dst_db.name}.tmp.{os.getpid()}"
     try:
-        src_con = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True, timeout=5.0)
-        dst_con = sqlite3.connect(tmp_db, timeout=5.0)
+        src_con = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True, timeout=10.0)
+        dst_con = sqlite3.connect(tmp_db, timeout=10.0)
         try:
             src_con.backup(dst_con)
         finally:
@@ -776,14 +978,7 @@ def _sqlite_backup_copy(src_db: Path, dst_db: Path) -> None:
             src_con.close()
         os.chmod(tmp_db, 0o600)
         os.replace(tmp_db, dst_db)
-        # Clean stale WAL/SHM sidecars for the replaced target DB when idle.
-        for suffix in ("-wal", "-shm"):
-            sidecar = dst_db.parent / (dst_db.name + suffix)
-            if sidecar.exists():
-                try:
-                    sidecar.unlink()
-                except OSError:
-                    pass
+        _preserve_db_mtime(src_db, dst_db)
     finally:
         if tmp_db.exists():
             tmp_db.unlink(missing_ok=True)
@@ -867,6 +1062,7 @@ def _pb_encode_fields(fields: list[tuple[int, int, bytes]]) -> bytes:
 _SYNC_NS_IDE = uuid.UUID("c2c44d8f-8b42-4c9d-9e77-2b4d9a3e1001")
 _SYNC_NS_CLI = uuid.UUID("c2c44d8f-8b42-4c9d-9e77-2b4d9a3e1002")
 _SYNC_NS_TRAJ = uuid.UUID("c2c44d8f-8b42-4c9d-9e77-2b4d9a3e1003")
+_SYNC_NS_FORK = uuid.UUID("c2c44d8f-8b42-4c9d-9e77-2b4d9a3e1004")
 
 
 def _derive_ide_cid(cli_cid: str) -> str:
@@ -879,6 +1075,10 @@ def _derive_cli_cid(ide_cid: str) -> str:
 
 def _derive_traj_id(cid: str) -> str:
     return str(uuid.uuid5(_SYNC_NS_TRAJ, cid))
+
+
+def _derive_fork_cid(kind: str, base_id: str, sig: str) -> str:
+    return str(uuid.uuid5(_SYNC_NS_FORK, f"{kind}:{base_id}:{sig}"))
 
 
 def _pb_set_trajectory_metadata_fields(
@@ -1029,6 +1229,58 @@ def _read_trajectory_source(db_path: Path) -> int | None:
     return _read_trajectory_meta(db_path)[2]
 
 
+def _normalize_antigravity_db_connection(
+    con: sqlite3.Connection,
+    cid: str,
+    *,
+    project_id: str | None,
+    set_ide_source: bool,
+    trajectory_id: str | None = None,
+) -> bool:
+    """Normalize cascade_id, trajectory_id, source, and trajectory_metadata_blob on an open SQLite connection."""
+    changed = False
+    has_meta = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='trajectory_meta'"
+    ).fetchone()
+    if has_meta:
+        meta_cols = [d[0] for d in con.execute("SELECT * FROM trajectory_meta LIMIT 0").description]
+        cols = set(meta_cols)
+        row = con.execute("SELECT rowid, * FROM trajectory_meta LIMIT 1").fetchone()
+        if row:
+            meta_map = dict(zip(meta_cols, row[1:]))
+            updates: list[str] = []
+            params: list[Any] = []
+            if "cascade_id" in cols and meta_map.get("cascade_id") != cid:
+                updates.append("cascade_id = ?")
+                params.append(cid)
+            if trajectory_id and "trajectory_id" in cols and meta_map.get("trajectory_id") != trajectory_id:
+                updates.append("trajectory_id = ?")
+                params.append(trajectory_id)
+            if set_ide_source and "source" in cols and meta_map.get("source") != 1:
+                updates.append("source = 1")
+            if updates:
+                con.execute(f"UPDATE trajectory_meta SET {', '.join(updates)}", params)
+                changed = True
+    has_blob = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='trajectory_metadata_blob'"
+    ).fetchone()
+    if has_blob:
+        row = con.execute("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").fetchone()
+        if row and isinstance(row[0], bytes) and row[0]:
+            new_blob = _pb_set_trajectory_metadata_fields(
+                row[0],
+                project_id=project_id,
+                root_conversation_id=cid,
+            )
+            if new_blob != row[0]:
+                con.execute(
+                    "UPDATE trajectory_metadata_blob SET data = ? WHERE id = 'main'",
+                    (new_blob,),
+                )
+                changed = True
+    return changed
+
+
 def _normalize_antigravity_conversation_db(
     db_path: Path,
     cid: str,
@@ -1037,70 +1289,92 @@ def _normalize_antigravity_conversation_db(
     set_ide_source: bool,
     trajectory_id: str | None = None,
 ) -> None:
-    """Atomically normalize cascade_id, trajectory_id, source, and trajectory_metadata_blob on a conversation DB."""
+    """Normalize conversation DB metadata in place inside a SQLite transaction (never unlinks open DBs)."""
     if not db_path.is_file():
         return
-    tmp_db = db_path.parent / f".{db_path.name}.norm.{os.getpid()}"
     try:
-        src_con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
-        dst_con = sqlite3.connect(tmp_db, timeout=5.0)
-        try:
-            src_con.backup(dst_con)
-            changed = False
-            has_meta = dst_con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='trajectory_meta'"
-            ).fetchone()
-            if has_meta:
-                cols = {d[0] for d in dst_con.execute("SELECT * FROM trajectory_meta LIMIT 0").description}
-                row = dst_con.execute("SELECT rowid, * FROM trajectory_meta LIMIT 1").fetchone()
-                if row:
-                    meta_cols = [d[0] for d in dst_con.execute("SELECT * FROM trajectory_meta LIMIT 0").description]
-                    meta_map = dict(zip(meta_cols, row[1:]))
-                    updates: list[str] = []
-                    params: list[Any] = []
-                    if "cascade_id" in cols and meta_map.get("cascade_id") != cid:
-                        updates.append("cascade_id = ?")
-                        params.append(cid)
-                    if trajectory_id and "trajectory_id" in cols and meta_map.get("trajectory_id") != trajectory_id:
-                        updates.append("trajectory_id = ?")
-                        params.append(trajectory_id)
-                    if set_ide_source and "source" in cols and meta_map.get("source") != 1:
-                        updates.append("source = 1")
-                    if updates:
-                        dst_con.execute(f"UPDATE trajectory_meta SET {', '.join(updates)}", params)
-                        changed = True
-            has_blob = dst_con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='trajectory_metadata_blob'"
-            ).fetchone()
-            if has_blob:
-                row = dst_con.execute("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").fetchone()
-                if row and isinstance(row[0], bytes) and row[0]:
-                    new_blob = _pb_set_trajectory_metadata_fields(
-                        row[0],
-                        project_id=project_id,
-                        root_conversation_id=cid,
-                    )
-                    if new_blob != row[0]:
-                        dst_con.execute(
-                            "UPDATE trajectory_metadata_blob SET data = ? WHERE id = 'main'",
-                            (new_blob,),
-                        )
-                        changed = True
-            if changed:
-                dst_con.commit()
-        finally:
-            dst_con.close()
-            src_con.close()
+        orig_st = db_path.stat()
+    except OSError:
+        orig_st = None
+    changed = False
+    con = sqlite3.connect(db_path, timeout=10.0)
+    try:
+        con.execute("PRAGMA busy_timeout = 10000")
+        con.execute("BEGIN IMMEDIATE")
+        changed = _normalize_antigravity_db_connection(
+            con,
+            cid,
+            project_id=project_id,
+            set_ide_source=set_ide_source,
+            trajectory_id=trajectory_id,
+        )
         if changed:
-            os.chmod(tmp_db, 0o600)
-            os.replace(tmp_db, db_path)
-            for suffix in ("-wal", "-shm"):
-                sidecar = db_path.parent / (db_path.name + suffix)
-                if sidecar.exists():
+            con.commit()
+        else:
+            con.rollback()
+    except Exception:
+        try:
+            con.rollback()
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        con.close()
+        if changed and orig_st is not None:
+            try:
+                os.utime(db_path, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+            except OSError:
+                pass
+
+
+def _copy_and_normalize_antigravity_db(
+    src_db: Path,
+    dst_db: Path,
+    cid: str,
+    *,
+    project_id: str | None,
+    set_ide_source: bool,
+    trajectory_id: str | None = None,
+) -> None:
+    """Copy `src_db` -> `dst_db` with metadata already normalized, writing in place if `dst_db` already exists."""
+    dst_db.parent.mkdir(parents=True, exist_ok=True)
+    tmp_db = dst_db.parent / f".{dst_db.name}.stage.{os.getpid()}"
+    try:
+        src_con = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True, timeout=10.0)
+        tmp_con = sqlite3.connect(tmp_db, timeout=10.0)
+        try:
+            src_con.backup(tmp_con)
+            if _normalize_antigravity_db_connection(
+                tmp_con,
+                cid,
+                project_id=project_id,
+                set_ide_source=set_ide_source,
+                trajectory_id=trajectory_id,
+            ):
+                tmp_con.commit()
+            if dst_db.exists() and not dst_db.is_symlink():
+                dst_con = sqlite3.connect(dst_db, timeout=10.0)
+                try:
+                    dst_con.execute("PRAGMA busy_timeout = 10000")
+                    tmp_con.backup(dst_con)
                     try:
-                        sidecar.unlink()
-                    except OSError:
+                        dst_con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    except sqlite3.OperationalError:
                         pass
+                finally:
+                    dst_con.close()
+                try:
+                    os.chmod(dst_db, 0o600)
+                except OSError:
+                    pass
+                _preserve_db_mtime(src_db, dst_db)
+                return
+        finally:
+            tmp_con.close()
+            src_con.close()
+        os.chmod(tmp_db, 0o600)
+        os.replace(tmp_db, dst_db)
+        _preserve_db_mtime(src_db, dst_db)
     finally:
         if tmp_db.exists():
             tmp_db.unlink(missing_ok=True)
@@ -1287,24 +1561,35 @@ def _upsert_antigravity_summary(
 
 
 def load_sync_state(state_file: Path) -> dict[str, Any]:
-    if not state_file.is_file():
+    if not state_file.exists():
         return {"antigravity": {}, "antigravity_links": {}}
     try:
         data = json.loads(state_file.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            data.setdefault("antigravity", {})
-            data.setdefault("antigravity_links", {})
-            return data
-    except (OSError, ValueError):
-        pass
-    return {"antigravity": {}, "antigravity_links": {}}
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(
+            f"Sync state file {state_file} is unreadable or corrupt ({exc}). "
+            "Fix or back up and remove it before syncing so diverged chats are not silently overwritten."
+        ) from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(
+            f"Sync state file {state_file} must contain a JSON object (got {type(data).__name__}). "
+            "Fix or back up and remove it before syncing."
+        )
+    data.setdefault("antigravity", {})
+    data.setdefault("antigravity_links", {})
+    return data
 
 
 def save_sync_state(state_file: Path, state: dict[str, Any]) -> None:
     state_file.parent.mkdir(parents=True, exist_ok=True)
     tmp = state_file.parent / f".{state_file.name}.tmp.{os.getpid()}"
-    tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, state_file)
+    try:
+        tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, state_file)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
 
 
 def _read_annotation_title(store: AntigravityStore, cid: str) -> str:
@@ -1349,96 +1634,35 @@ def _read_first_transcript_user_line(store: AntigravityStore, cid: str) -> str:
     return ""
 
 
-def _compact_snippet(text: str, limit: int = 160) -> str:
-    collapsed = " ".join(text.split())
-    if len(collapsed) <= limit:
-        return collapsed
-    return collapsed[: limit - 1].rstrip() + "…"
-
-
-def _extract_antigravity_conflict_context(
+def _is_antigravity_conversation_active(
     store: AntigravityStore,
     cid: str,
     rec: dict[str, Any],
+    active_t3_native_ids: set[str],
     *,
-    max_steps: int = 3,
-) -> dict[str, Any]:
-    """Return last user prompt and last few step summaries for conflict-resolution prompts."""
-    logs_dir = store.root / "brain" / cid / ".system_generated" / "logs"
-    transcript = logs_dir / "transcript_full.jsonl"
-    if not transcript.is_file():
-        transcript = logs_dir / "transcript.jsonl"
-
-    last_user_prompt = ""
-    steps: list[dict[str, Any]] = []
-    if transcript.is_file() and not transcript.is_symlink():
+    recent_write_window_s: float = 5.0,
+) -> str | None:
+    """Return a reason string if this Antigravity conversation appears to be running or actively written."""
+    if cid in active_t3_native_ids:
+        return "active run in T3 Code"
+    if str(rec.get("status") or "") == "CASCADE_RUN_STATUS_RUNNING" or bool(rec.get("not_fully_idle")):
+        return f"conversation is currently running in {store.label}"
+    db_file = store.root / "conversations" / f"{cid}.db"
+    if _is_path_recently_modified(db_file, recent_write_window_s):
+        return f"database was just modified in {store.label}"
+    try:
+        con = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=5.0)
         try:
-            with transcript.open("r", encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    if not line.strip():
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except ValueError:
-                        continue
-                    step_type = str(obj.get("type") or "STEP")
-                    step_index = obj.get("step_index")
-                    raw_content = obj.get("content") if isinstance(obj.get("content"), str) else ""
-                    if not raw_content and isinstance(obj.get("text"), str):
-                        raw_content = obj["text"]
-
-                    summary = ""
-                    if step_type == "USER_INPUT":
-                        cleaned = _clean_antigravity_user_text(raw_content)
-                        if cleaned:
-                            last_user_prompt = _compact_snippet(cleaned, 200)
-                            summary = _compact_snippet(cleaned, 140)
-                    elif step_type == "PLANNER_RESPONSE":
-                        if raw_content.strip():
-                            summary = _compact_snippet(raw_content, 140)
-                        elif isinstance(obj.get("tool_calls"), list) and obj["tool_calls"]:
-                            names = [
-                                str(tc.get("name") or "tool")
-                                for tc in obj["tool_calls"][:3]
-                                if isinstance(tc, dict)
-                            ]
-                            if names:
-                                summary = f"tool call(s): {', '.join(names)}"
-                        elif obj.get("model"):
-                            summary = f"(no text, model={obj['model']})"
-                    else:
-                        meaningful_lines = [
-                            ln.strip()
-                            for ln in raw_content.splitlines()
-                            if ln.strip()
-                            and not ln.startswith(("Created At:", "Completed At:", "Duration:"))
-                        ]
-                        if meaningful_lines:
-                            summary = _compact_snippet(" ".join(meaningful_lines[:2]), 140)
-                        elif obj.get("exit_code") is not None:
-                            summary = f"exit_code={obj['exit_code']}"
-
-                    if not summary:
-                        summary = f"status={obj.get('status') or 'unknown'}"
-                    steps.append(
-                        {
-                            "step_index": step_index,
-                            "type": step_type,
-                            "summary": summary,
-                        }
-                    )
-        except OSError:
-            pass
-
-    if not last_user_prompt and rec.get("preview"):
-        cleaned_prev = _clean_antigravity_user_text(str(rec["preview"]))
-        if cleaned_prev:
-            last_user_prompt = _compact_snippet(cleaned_prev, 200)
-
-    return {
-        "last_user_prompt": last_user_prompt or "(unavailable)",
-        "last_steps": steps[-max_steps:] if steps else [],
-    }
+            cols = {str(d[0]).lower() for d in con.execute("SELECT * FROM steps LIMIT 0").description}
+            if "status" in cols:
+                running_step = con.execute("SELECT 1 FROM steps WHERE status = 2 LIMIT 1").fetchone()
+                if running_step is not None:
+                    return f"conversation has an active running step in {store.label}"
+        finally:
+            con.close()
+    except sqlite3.Error:
+        pass
+    return None
 
 
 def _resolve_antigravity_title(
@@ -1476,28 +1700,53 @@ def _resolve_antigravity_title(
 def _antigravity_conversation_sig(store: AntigravityStore, cid: str, rec: dict[str, Any]) -> tuple[int, str]:
     """Content-based signature `(actual_step_rows, steps_sha256)` immune to cross-store summary reconciliation."""
     db_file = store.root / "conversations" / f"{cid}.db"
-    step_count = int(rec.get("step_count") or 0)
+    con = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=5.0)
     try:
-        con = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=5.0)
-        try:
+        h = hashlib.sha256()
+        row_count = 0
+        for row in con.execute("SELECT * FROM steps ORDER BY rowid"):
+            row_count += 1
+            for col in row:
+                if isinstance(col, bytes):
+                    h.update(col)
+                else:
+                    h.update(str(col).encode("utf-8"))
+                h.update(b"\x00")
+        # Always use the real step count in this store's .db file rather than
+        # conversation_summaries.db's step_count, because `agy --hub` reconciles
+        # summary rows across antigravity-cli without copying the .db rows.
+        return (row_count, h.hexdigest()[:32])
+    finally:
+        con.close()
+
+
+def _read_antigravity_step_hashes(store: AntigravityStore, cid: str) -> list[str]:
+    """Return per-step content hashes in rowid order for exact-prefix divergence detection.
+
+    Ignores only a standalone `status` column when other step columns exist so `agy acp`
+    status-only updates on old steps do not cause false conflicts while real step edits do.
+    """
+    db_file = store.root / "conversations" / f"{cid}.db"
+    con = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=5.0)
+    try:
+        cur = con.execute("SELECT * FROM steps ORDER BY rowid")
+        col_names = [str(d[0]).lower() for d in (cur.description or [])]
+        ignore_idx = {i for i, name in enumerate(col_names) if name == "status"} if len(col_names) > 1 else set()
+        hashes: list[str] = []
+        for row in cur.fetchall():
             h = hashlib.sha256()
-            row_count = 0
-            for row in con.execute("SELECT * FROM steps ORDER BY rowid"):
-                row_count += 1
-                for col in row:
-                    if isinstance(col, bytes):
-                        h.update(col)
-                    else:
-                        h.update(str(col).encode("utf-8"))
-                    h.update(b"\x00")
-            # Always use the real step count in this store's .db file rather than
-            # conversation_summaries.db's step_count, because `agy --hub` reconciles
-            # summary rows across antigravity-cli without copying the .db rows.
-            return (row_count, h.hexdigest()[:32])
-        finally:
-            con.close()
-    except sqlite3.Error:
-        return (step_count, str(rec.get("last_modified_time") or ""))
+            for i, col in enumerate(row):
+                if i in ignore_idx:
+                    continue
+                if isinstance(col, bytes):
+                    h.update(col)
+                else:
+                    h.update(str(col).encode("utf-8"))
+                h.update(b"\x00")
+            hashes.append(h.hexdigest()[:24])
+        return hashes
+    finally:
+        con.close()
 
 
 def _refresh_antigravity_watermarks_after_acp(
@@ -1519,7 +1768,7 @@ def _refresh_antigravity_watermarks_after_acp(
     for store in non_ide:
         try:
             _, _, rows = read_antigravity_summaries(store)
-        except sqlite3.OperationalError:
+        except sqlite3.Error:
             continue
         for key in state_keys:
             entry = ag_state.get(key)
@@ -1532,7 +1781,10 @@ def _refresh_antigravity_watermarks_after_acp(
             rec = rows.get(store_cid)
             if rec is None or not (store.root / "conversations" / f"{store_cid}.db").is_file():
                 continue
-            cur_sig = _antigravity_conversation_sig(store, store_cid, rec)
+            try:
+                cur_sig = _antigravity_conversation_sig(store, store_cid, rec)
+            except sqlite3.Error:
+                continue
             if int(wm.get("step_count") or 0) == cur_sig[0] and wm.get("steps_sha256") != cur_sig[1]:
                 wm["steps_sha256"] = cur_sig[1]
                 changed = True
@@ -1641,23 +1893,29 @@ def sync_antigravity_stores(
     stores: list[AntigravityStore],
     state_file: Path,
     *,
+    base_dir: Path | None = None,
     direction: str = "two-way",
     workspace_filter: str | None,
     include_empty: bool,
-    prefer_label: str | None,
+    recent_write_window_s: float = 5.0,
     dry_run: bool,
 ) -> dict[str, Any]:
-    """Conflict-safe two-way or one-way sync across detected Antigravity native stores."""
+    """Non-destructive two-way or one-way sync across detected Antigravity native stores.
+
+    Active/running conversations are skipped untouched. Diverged conversations are kept
+    on both sides by giving the forked branch a distinct conversation UUID.
+    """
     report: dict[str, Any] = {
         "status": "ok",
         "direction": direction,
         "stores": [{"label": s.label, "path": str(s.root), "app_data_dir": s.app_data_dir} for s in stores],
         "synced": [],
+        "forked": [],
         "migrated_collisions": 0,
         "metadata_normalized": 0,
-        "conflicts": [],
         "up_to_date": 0,
         "skipped_empty": 0,
+        "skipped_active": 0,
         "warnings": [],
     }
     if len(stores) < 2:
@@ -1667,22 +1925,67 @@ def sync_antigravity_stores(
         )
         return report
 
+    if direction not in ("two-way", "to-t3", "from-t3"):
+        raise ValueError(f"Unsupported sync direction: {direction}")
+
+    store_data: dict[str, tuple[list[str], list[str], dict[str, dict[str, Any]]]] = {}
+    unreadable_labels: set[str] = set()
+    for store in stores:
+        try:
+            cols, schema, rows = read_antigravity_summaries(store)
+        except (sqlite3.Error, OSError) as exc:
+            report["warnings"].append(
+                f"Could not read summary database for {store.label} ({store.root}); excluding store from this sync: {exc}"
+            )
+            unreadable_labels.add(store.label)
+            continue
+
+        # Also index any conversations/<cid>.db files whose summary row is missing so
+        # a missing summary row never causes an existing chat database to be treated as absent.
+        conv_dir = store.root / "conversations"
+        if conv_dir.is_dir():
+            for db_p in sorted(conv_dir.glob("*.db")):
+                if db_p.name.startswith(".") or not db_p.is_file():
+                    continue
+                cid = db_p.stem
+                if cid and cid not in rows:
+                    try:
+                        mtime_iso = _iso_from_mtime(db_p.stat().st_mtime)
+                    except OSError:
+                        mtime_iso = ""
+                    rows[cid] = {
+                        "conversation_id": cid,
+                        "app_data_dir": store.app_data_dir,
+                        "title": "",
+                        "step_count": 0,
+                        "last_modified_time": mtime_iso,
+                        "_synthetic_summary": True,
+                    }
+        store_data[store.label] = (cols, schema, rows)
+
+    readable_stores = [s for s in stores if s.label not in unreadable_labels]
+    if len(readable_stores) < 2:
+        report["status"] = "skipped"
+        report["warnings"].append(
+            f"Only {len(readable_stores)} readable Antigravity store(s) available; skipping sync to avoid overwriting unread chats."
+        )
+        return report
+
+    stores = readable_stores
     if direction == "two-way":
         source_stores = list(stores)
         dest_stores = list(stores)
     elif direction == "to-t3":
         source_stores = [s for s in stores if _is_antigravity_ide_store(s)]
         dest_stores = [s for s in stores if not _is_antigravity_ide_store(s)]
-    elif direction == "from-t3":
+    else:
         source_stores = [s for s in stores if not _is_antigravity_ide_store(s)]
         dest_stores = [s for s in stores if _is_antigravity_ide_store(s)]
-    else:
-        raise ValueError(f"Unsupported sync direction: {direction}")
 
     if not source_stores or not dest_stores:
         report["status"] = "skipped"
         report["warnings"].append(
-            f"Direction {direction!r} requires both Antigravity IDE and Antigravity CLI/T3 stores."
+            f"Direction {direction!r} requires readable Antigravity IDE and Antigravity CLI/T3 stores."
         )
         return report
 
@@ -1692,15 +1995,7 @@ def sync_antigravity_stores(
     hub_updates_by_store: dict[str, dict[str, bytes]] = {}
     hub_deletes_by_store: dict[str, set[str]] = {}
     store_by_label = {s.label: s for s in stores}
-
-    store_data: dict[str, tuple[list[str], list[str], dict[str, dict[str, Any]]]] = {}
-    for store in stores:
-        try:
-            cols, schema, rows = read_antigravity_summaries(store)
-        except sqlite3.OperationalError as exc:
-            report["warnings"].append(f"Could not read {store.label} ({store.root}): {exc}")
-            cols, schema, rows = [], [], {}
-        store_data[store.label] = (cols, schema, rows)
+    _, active_t3_native_ids = _read_active_t3_runs(base_dir) if base_dir is not None else (set(), set())
 
     state = load_sync_state(state_file)
     ag_state: dict[str, dict[str, dict[str, Any]]] = state.setdefault("antigravity", {})
@@ -1711,370 +2006,659 @@ def sync_antigravity_stores(
     def _target_cid_for(store: AntigravityStore, lc: _LogicalAntigravityConv) -> str:
         return lc.ide_cid if _is_antigravity_ide_store(store) else lc.cli_cid
 
-    def _current_cid_for(store: AntigravityStore, lc: _LogicalAntigravityConv) -> str:
-        if _is_antigravity_ide_store(store) and lc.legacy_ide_cid is not None:
-            if (store.root / "conversations" / f"{lc.legacy_ide_cid}.db").is_file():
-                return lc.legacy_ide_cid
-        return _target_cid_for(store, lc)
-
-    for lc in logical_convs:
-        present: list[tuple[AntigravityStore, str, dict[str, Any], tuple[int, str]]] = []
-        for store in stores:
-            s_cid = _current_cid_for(store, lc)
-            rec = store_data[store.label][2].get(s_cid)
-            if rec is None:
-                continue
-            db_file = store.root / "conversations" / f"{s_cid}.db"
-            if not db_file.is_file():
-                continue
-            sig = _antigravity_conversation_sig(store, s_cid, rec)
-            present.append((store, s_cid, rec, sig))
-
-        if not present:
-            continue
-
-        if not any(_matches_workspace_uris(rec.get("workspace_uris"), workspace_filter) for _, _, rec, _ in present):
-            continue
-
-        max_steps = max(sig[0] for _, _, _, sig in present)
-        any_title = any(bool((rec.get("title") or "").strip()) for _, _, rec, _ in present)
-        if not include_empty and max_steps <= 0 and not any_title:
-            report["skipped_empty"] += 1
-            continue
-
-        cid_by_store = {s.label: s_cid for s, s_cid, _, _ in present}
-        display_title = _resolve_antigravity_title(
-            [(s, r) for s, _, r, _ in present],
-            lc.cli_cid,
-            cid_by_store=cid_by_store,
-        )
-        prev_watermarks = ag_state.get(lc.state_key) or ag_state.get(lc.ide_cid) or {}
-        changed_stores: list[tuple[AntigravityStore, str, dict[str, Any], tuple[int, str]]] = []
-        changed_labels: set[str] = set()
-        strictly_advanced: list[tuple[AntigravityStore, str, dict[str, Any], tuple[int, str]]] = []
-        status_only_changed_labels: set[str] = set()
-
-        for store, s_cid, rec, cur_sig in present:
-            wm = prev_watermarks.get(str(store.root))
-            if wm is None:
-                changed_stores.append((store, s_cid, rec, cur_sig))
-                changed_labels.add(store.label)
-                strictly_advanced.append((store, s_cid, rec, cur_sig))
-            else:
-                prev_steps = int(wm.get("step_count") or 0)
-                prev_digest = wm.get("steps_sha256")
-                if prev_digest is None:
-                    if prev_steps != cur_sig[0]:
-                        changed_stores.append((store, s_cid, rec, cur_sig))
-                        changed_labels.add(store.label)
-                        if cur_sig[0] > prev_steps:
-                            strictly_advanced.append((store, s_cid, rec, cur_sig))
-                else:
-                    prev_sig = (prev_steps, str(prev_digest))
-                    if cur_sig != prev_sig:
-                        changed_stores.append((store, s_cid, rec, cur_sig))
-                        changed_labels.add(store.label)
-                        if cur_sig[0] > prev_steps:
-                            strictly_advanced.append((store, s_cid, rec, cur_sig))
-                        elif cur_sig[0] == prev_steps:
-                            status_only_changed_labels.add(store.label)
-
-        # In one-way modes, ignore conversations absent from all source stores.
-        present_sources = [item for item in present if item[0].label in source_labels]
-        if direction != "two-way" and not present_sources:
-            continue
-
-        # Detect genuine divergence: 2+ stores mutated independently to different content states.
-        # If strictly one store added new steps while other changed stores kept the exact same
-        # step count as their saved watermark (e.g. `agy acp` touching step status metadata),
-        # treat the strictly advancing store as the clean winner.
-        distinct_changed_sigs = {sig for _, _, _, sig in changed_stores}
-        winner: tuple[AntigravityStore, str, dict[str, Any], tuple[int, str]] | None = None
-        if len(changed_stores) > 1 and len(distinct_changed_sigs) > 1:
-            if (
-                len(strictly_advanced) == 1
-                and all(
-                    s.label == strictly_advanced[0][0].label or s.label in status_only_changed_labels
-                    for s, _, _, _ in changed_stores
-                )
-            ):
-                winner = strictly_advanced[0]
-            elif prefer_label:
-                for store, s_cid, rec, sig in present:
-                    if store.label == prefer_label:
-                        winner = (store, s_cid, rec, sig)
-                        break
-            if winner is None:
-                conflict_stores: list[dict[str, Any]] = []
-                for s, s_cid, r, sig in present:
-                    ctx = _extract_antigravity_conflict_context(s, s_cid, r)
-                    conflict_stores.append(
-                        {
-                            "label": s.label,
-                            "conversation_id": s_cid,
-                            "step_count": sig[0],
-                            "last_modified_time": r.get("last_modified_time"),
-                            "last_user_prompt": ctx["last_user_prompt"],
-                            "last_steps": ctx["last_steps"],
-                        }
-                    )
-                report["conflicts"].append(
-                    {
-                        "conversation_id": lc.cli_cid,
-                        "ide_conversation_id": lc.ide_cid,
-                        "title": display_title,
-                        "stores": conflict_stores,
-                        "resolution": "Re-run with --prefer <store-label> to choose a winning side.",
-                    }
-                )
-                continue
-
-        if direction != "two-way":
-            if winner is not None and winner[0].label not in source_labels:
-                report["up_to_date"] += 1
-                continue
-            if winner is None:
-                winner = max(
-                    present_sources,
-                    key=lambda item: (
-                        item[3][0],
-                        str(item[2].get("last_modified_time") or ""),
-                    ),
-                )
-        elif winner is None:
-            winner = max(
-                present,
-                key=lambda item: (
-                    item[3][0],
-                    str(item[2].get("last_modified_time") or ""),
-                ),
-            )
-
-        win_store, win_cid, win_rec, win_sig = winner
-        win_cols, win_schema, _ = store_data[win_store.label]
-        present_sig_by_label = {s.label: sig for s, _, _, sig in present}
-        present_rec_by_label = {s.label: r for s, _, r, _ in present}
-        present_cid_by_label = {s.label: s_cid for s, s_cid, _, _ in present}
-        target_project_id = _resolve_antigravity_project_id([r for _, _, r, _ in present], workspace_project_map)
-        ann_source = next(
+    def _select_summary_payload(
+        src_store: AntigravityStore,
+        src_rec: dict[str, Any],
+        src_sig: tuple[int, str],
+        all_present: list[tuple[AntigravityStore, str, dict[str, Any], tuple[int, str]]],
+    ) -> tuple[list[str], list[str], dict[str, Any]]:
+        s_cols, s_schema, _ = store_data[src_store.label]
+        if not src_rec.get("_synthetic_summary") and s_cols:
+            return s_cols, s_schema, src_rec
+        fallback = next(
             (
-                (s, s_cid)
-                for s, s_cid, _, _ in present
-                if (s.root / "annotations" / f"{s_cid}.pbtxt").is_file()
-                and (s.root / "annotations" / f"{s_cid}.pbtxt").stat().st_size > 0
+                (store_data[s.label][0], store_data[s.label][1], r)
+                for s, _, r, _ in all_present
+                if not r.get("_synthetic_summary") and store_data[s.label][0]
             ),
             None,
         )
+        if fallback is None:
+            return s_cols, s_schema, src_rec
+        fb_cols, fb_schema, fb_rec = fallback
+        merged = dict(fb_rec)
+        merged["step_count"] = src_sig[0]
+        if src_rec.get("last_modified_time"):
+            merged["last_modified_time"] = src_rec["last_modified_time"]
+        return fb_cols, fb_schema, merged
 
-        # Copy winner into every destination store that needs either content sync or legacy collision migration.
-        synced_targets: list[str] = []
-        migrated_targets: list[str] = []
-        skipped_ahead_targets: set[str] = set()
-        written_sigs: dict[str, tuple[int, str]] = {}
-        final_cid_by_label: dict[str, str] = dict(present_cid_by_label)
+    try:
+        for lc in logical_convs:
+            try:
+                present: list[tuple[AntigravityStore, str, dict[str, Any], tuple[int, str]]] = []
+                stale_legacy_cleanup_stores: set[str] = set()
+                diverged_legacy_copies: list[tuple[AntigravityStore, str, dict[str, Any], tuple[int, str]]] = []
 
-        for dst_store in dest_stores:
-            dst_target_cid = _target_cid_for(dst_store, lc)
-            dst_cur_cid = present_cid_by_label.get(dst_store.label)
-            dst_sig = present_sig_by_label.get(dst_store.label)
-            is_legacy_collision_here = bool(
-                _is_antigravity_ide_store(dst_store)
-                and lc.legacy_ide_cid is not None
-                and dst_cur_cid == lc.legacy_ide_cid
-                and dst_target_cid != lc.legacy_ide_cid
-            )
+                for store in stores:
+                    target_cid = _target_cid_for(store, lc)
+                    s_cid = target_cid
+                    if (
+                        _is_antigravity_ide_store(store)
+                        and lc.legacy_ide_cid is not None
+                        and lc.legacy_ide_cid != target_cid
+                    ):
+                        legacy_db = store.root / "conversations" / f"{lc.legacy_ide_cid}.db"
+                        target_db = store.root / "conversations" / f"{target_cid}.db"
+                        has_legacy = legacy_db.is_file()
+                        has_target = target_db.is_file()
+                        if has_legacy and has_target:
+                            legacy_hashes = _read_antigravity_step_hashes(store, lc.legacy_ide_cid)
+                            target_hashes = _read_antigravity_step_hashes(store, target_cid)
+                            if target_hashes[: len(legacy_hashes)] == legacy_hashes:
+                                # Target is equal or strictly ahead of legacy (e.g. interrupted prior migration).
+                                s_cid = target_cid
+                                stale_legacy_cleanup_stores.add(store.label)
+                            elif legacy_hashes[: len(target_hashes)] == target_hashes:
+                                s_cid = lc.legacy_ide_cid
+                            else:
+                                # Keep target_cid as primary AND preserve diverged legacy copy under its own forked UUID.
+                                s_cid = target_cid
+                                leg_rec = store_data[store.label][2].get(lc.legacy_ide_cid)
+                                if leg_rec is not None:
+                                    leg_sig = _antigravity_conversation_sig(store, lc.legacy_ide_cid, leg_rec)
+                                    diverged_legacy_copies.append((store, lc.legacy_ide_cid, leg_rec, leg_sig))
+                        elif has_legacy:
+                            s_cid = lc.legacy_ide_cid
 
-            if dst_store.label == win_store.label and not is_legacy_collision_here:
-                continue
-            if dst_sig == win_sig and not is_legacy_collision_here:
-                continue
-            if (
-                direction != "two-way"
-                and dst_sig is not None
-                and not is_legacy_collision_here
-                and prefer_label != win_store.label
-            ):
-                if dst_sig[0] > win_sig[0] or (
-                    dst_store.label in changed_labels and win_store.label not in changed_labels
+                    rec = store_data[store.label][2].get(s_cid)
+                    if rec is None:
+                        continue
+                    db_file = store.root / "conversations" / f"{s_cid}.db"
+                    if not db_file.is_file():
+                        continue
+                    sig = _antigravity_conversation_sig(store, s_cid, rec)
+                    present.append((store, s_cid, rec, sig))
+
+                if not present:
+                    continue
+
+                if not any(
+                    _matches_workspace_uris(rec.get("workspace_uris"), workspace_filter)
+                    for _, _, rec, _ in present
                 ):
-                    skipped_ahead_targets.add(dst_store.label)
                     continue
 
-            if not dry_run:
-                try:
-                    dst_db = dst_store.root / "conversations" / f"{dst_target_cid}.db"
-                    # Preserve destination's existing trajectory_id if updating an existing non-colliding DB;
-                    # otherwise derive a deterministic distinct trajectory_id when cross-side copying.
-                    existing_dst_traj = (
-                        _read_trajectory_meta(dst_db)[0]
-                        if dst_db.is_file() and not is_legacy_collision_here
-                        else None
+                max_steps = max(sig[0] for _, _, _, sig in present)
+                any_title = any(bool((rec.get("title") or "").strip()) for _, _, rec, _ in present)
+                if not include_empty and max_steps <= 0 and not any_title:
+                    report["skipped_empty"] += 1
+                    continue
+
+                cid_by_store = {s.label: s_cid for s, s_cid, _, _ in present}
+                display_title = _resolve_antigravity_title(
+                    [(s, r) for s, _, r, _ in present],
+                    lc.cli_cid,
+                    cid_by_store=cid_by_store,
+                )
+
+                # Never overwrite or fork a conversation that is currently running or being written.
+                active_reason: str | None = None
+                active_cid = lc.cli_cid
+                for s, s_cid, r, _ in present + diverged_legacy_copies:
+                    active_reason = _is_antigravity_conversation_active(
+                        s,
+                        s_cid,
+                        r,
+                        active_t3_native_ids,
+                        recent_write_window_s=recent_write_window_s,
                     )
-                    dst_traj_id = (
-                        existing_dst_traj
-                        if existing_dst_traj
-                        else (_derive_traj_id(dst_target_cid) if dst_target_cid != win_cid else None)
-                    )
-                    _sqlite_backup_copy(win_store.root / "conversations" / f"{win_cid}.db", dst_db)
-                    _normalize_antigravity_conversation_db(
-                        dst_db,
-                        dst_target_cid,
-                        project_id=target_project_id,
-                        set_ide_source=_is_antigravity_ide_store(dst_store),
-                        trajectory_id=dst_traj_id,
-                    )
-                    written_sigs[dst_store.label] = _antigravity_conversation_sig(dst_store, dst_target_cid, win_rec)
-                    _copy_brain_dir(win_store.root / "brain" / win_cid, dst_store.root / "brain" / dst_target_cid)
-                    if ann_source is not None:
-                        _copy_annotation_file(ann_source[0], ann_source[1], dst_store, dst_target_cid)
-                    new_raw = _upsert_antigravity_summary(
-                        dst_store,
-                        win_cols,
-                        win_schema,
-                        win_rec,
-                        target_cid=dst_target_cid,
-                        project_id=target_project_id,
-                        trajectory_id=dst_traj_id,
-                    )
-                    if _is_antigravity_ide_store(dst_store) and new_raw:
-                        hub_updates_by_store.setdefault(dst_store.label, {})[dst_target_cid] = new_raw
-                    if is_legacy_collision_here and lc.legacy_ide_cid is not None:
-                        _remove_antigravity_conversation(dst_store, lc.legacy_ide_cid)
-                        hub_deletes_by_store.setdefault(dst_store.label, set()).add(lc.legacy_ide_cid)
-                except (OSError, sqlite3.Error) as exc:
+                    if active_reason:
+                        active_cid = s_cid
+                        break
+                if active_reason:
+                    report["skipped_active"] += 1
                     report["warnings"].append(
-                        f"Failed syncing {win_cid} ({win_store.label}) -> {dst_target_cid} ({dst_store.label}): {exc}"
+                        f"Skipping active Antigravity conversation {active_cid} ({display_title}): {active_reason}."
                     )
                     continue
-            final_cid_by_label[dst_store.label] = dst_target_cid
-            if is_legacy_collision_here and dst_sig == win_sig:
-                migrated_targets.append(dst_store.label)
-            else:
-                synced_targets.append(dst_store.label)
-                if is_legacy_collision_here:
-                    migrated_targets.append(dst_store.label)
 
-        # Normalize IDE project_id / source / annotations / agyhub_summaries_proto.pb on stores that
-        # already had matching steps and distinct CIDs.
-        norm_stores = stores if direction == "two-way" else dest_stores
-        normalized_this_cid = False
-        for store in norm_stores:
-            if store.label in synced_targets or store.label in migrated_targets or store.label in skipped_ahead_targets:
-                continue
-            cur_rec = present_rec_by_label.get(store.label)
-            if cur_rec is None:
-                continue
-            s_cid = final_cid_by_label.get(store.label, _target_cid_for(store, lc))
-            cur_cols, cur_schema, _ = store_data[store.label]
-            is_ide = _is_antigravity_ide_store(store)
-            cur_pid = str(cur_rec.get("project_id") or "").strip()
-            needs_project_fix = bool(target_project_id and cur_pid in ("", "default-cli-project"))
-            cur_db = store.root / "conversations" / f"{s_cid}.db"
-            needs_ide_source_fix = bool(
-                is_ide
-                and (
-                    _read_trajectory_source(cur_db) not in (None, 1)
-                    or str(cur_rec.get("source") or "").strip() != ""
-                    or str(cur_rec.get("app_data_dir") or "").strip() != store.app_data_dir
-                )
-            )
-            needs_annotation = bool(
-                ann_source is not None
-                and ann_source[0].label != store.label
-                and not (
-                    (store.root / "annotations" / f"{s_cid}.pbtxt").is_file()
-                    and (store.root / "annotations" / f"{s_cid}.pbtxt").stat().st_size > 0
-                )
-            )
-            if not (needs_project_fix or needs_ide_source_fix or needs_annotation):
-                continue
-            normalized_this_cid = True
-            if not dry_run:
-                try:
-                    if needs_project_fix or needs_ide_source_fix:
-                        _normalize_antigravity_conversation_db(
-                            cur_db,
-                            s_cid,
-                            project_id=target_project_id if needs_project_fix else None,
-                            set_ide_source=needs_ide_source_fix,
+                # If an interrupted legacy collision left a diverged legacy IDE copy, re-ID it out of the
+                # colliding UUID into a fresh forked IDE UUID so both copies are kept without colliding.
+                for leg_store, leg_cid, leg_rec, leg_sig in diverged_legacy_copies:
+                    fork_ide = _derive_fork_cid("ide-legacy", leg_cid, leg_sig[1])
+                    fork_cli = _derive_cli_cid(fork_ide)
+                    if not dry_run:
+                        t_pid = _resolve_antigravity_project_id([leg_rec], workspace_project_map)
+                        fork_db = leg_store.root / "conversations" / f"{fork_ide}.db"
+                        fork_traj = _derive_traj_id(fork_ide)
+                        _copy_and_normalize_antigravity_db(
+                            leg_store.root / "conversations" / f"{leg_cid}.db",
+                            fork_db,
+                            fork_ide,
+                            project_id=t_pid,
+                            set_ide_source=True,
+                            trajectory_id=fork_traj,
                         )
-                        new_raw = _upsert_antigravity_summary(
-                            store,
-                            cur_cols,
-                            cur_schema,
-                            cur_rec,
-                            target_cid=s_cid,
-                            project_id=target_project_id if needs_project_fix else None,
+                        _copy_brain_dir(leg_store.root / "brain" / leg_cid, leg_store.root / "brain" / fork_ide)
+                        _copy_annotation_file(leg_store, leg_cid, leg_store, fork_ide)
+                        l_cols, l_schema, l_rec = _select_summary_payload(leg_store, leg_rec, leg_sig, present)
+                        if l_cols and not l_rec.get("_synthetic_summary"):
+                            f_rec = dict(l_rec)
+                            f_title = str(f_rec.get("title") or display_title or "").strip()
+                            if f_title and f"({leg_store.label})" not in f_title:
+                                f_rec["title"] = f"{f_title} ({leg_store.label} legacy)"
+                            new_raw = _upsert_antigravity_summary(
+                                leg_store,
+                                l_cols,
+                                l_schema,
+                                f_rec,
+                                target_cid=fork_ide,
+                                project_id=t_pid,
+                                trajectory_id=fork_traj,
+                            )
+                            if new_raw:
+                                hub_updates_by_store.setdefault(leg_store.label, {})[fork_ide] = new_raw
+                        _remove_antigravity_conversation(leg_store, leg_cid)
+                        hub_deletes_by_store.setdefault(leg_store.label, set()).add(leg_cid)
+                        ag_links[fork_ide] = fork_cli
+                    report["forked"].append(
+                        {
+                            "original_conversation_id": leg_cid,
+                            "new_conversation_id": fork_ide,
+                            "title": f"{display_title} ({leg_store.label} legacy)",
+                            "from": leg_store.label,
+                            "to": [leg_store.label],
+                            "step_count": leg_sig[0],
+                        }
+                    )
+
+                prev_watermarks = ag_state.get(lc.state_key) or ag_state.get(lc.ide_cid) or {}
+                changed_stores: list[tuple[AntigravityStore, str, dict[str, Any], tuple[int, str]]] = []
+                changed_labels: set[str] = set()
+                all_watermarked = True
+
+                for store, s_cid, rec, cur_sig in present:
+                    wm = prev_watermarks.get(str(store.root))
+                    if not isinstance(wm, dict):
+                        all_watermarked = False
+                        changed_stores.append((store, s_cid, rec, cur_sig))
+                        changed_labels.add(store.label)
+                    else:
+                        prev_steps = int(wm.get("step_count") or 0)
+                        prev_digest = wm.get("steps_sha256")
+                        if prev_digest is None:
+                            if prev_steps != cur_sig[0]:
+                                changed_stores.append((store, s_cid, rec, cur_sig))
+                                changed_labels.add(store.label)
+                        else:
+                            prev_sig = (prev_steps, str(prev_digest))
+                            if cur_sig != prev_sig:
+                                changed_stores.append((store, s_cid, rec, cur_sig))
+                                changed_labels.add(store.label)
+
+                # In one-way modes, ignore conversations absent from all source stores.
+                present_sources = [item for item in present if item[0].label in source_labels]
+                if direction != "two-way" and not present_sources:
+                    continue
+
+                distinct_present_sigs = {sig for _, _, _, sig in present}
+                distinct_changed_sigs = {sig for _, _, _, sig in changed_stores}
+                winner: tuple[AntigravityStore, str, dict[str, Any], tuple[int, str]] | None = None
+
+                if len(present) == 1:
+                    winner = present[0]
+                elif len(distinct_present_sigs) == 1:
+                    winner = present_sources[0] if (direction != "two-way" and present_sources) else present[0]
+                elif all_watermarked and len(changed_stores) == 1:
+                    # Exactly one store changed since the last synced watermark (including a rewind).
+                    winner = changed_stores[0]
+                elif all_watermarked and len(changed_stores) > 1 and len(distinct_changed_sigs) == 1:
+                    winner = next(
+                        (item for item in changed_stores if item[0].label in source_labels),
+                        changed_stores[0],
+                    )
+                else:
+                    # Multiple stores changed to different states, or at least one store has no watermark:
+                    # fast-forward if one copy has every other copy's step hashes as an exact prefix;
+                    # otherwise keep BOTH diverged copies under distinct identifiers!
+                    items_with_hashes = [
+                        (item, _read_antigravity_step_hashes(item[0], item[1])) for item in present
+                    ]
+                    winner = _find_unique_prefix_superset(items_with_hashes)
+
+                if winner is None:
+                    # Diverged conversation: keep every distinct branch intact under its own UUID and
+                    # copy each branch into the other allowed destination store(s) under a fresh fork UUID.
+                    target_project_id = _resolve_antigravity_project_id(
+                        [r for _, _, r, _ in present if not r.get("_synthetic_summary")],
+                        workspace_project_map,
+                    )
+                    branches_by_sig: dict[tuple[int, str], list[tuple[AntigravityStore, str, dict[str, Any], tuple[int, str]]]] = {}
+                    for item in present:
+                        branches_by_sig.setdefault(item[3], []).append(item)
+
+                    if not dry_run:
+                        ag_state.pop(lc.state_key, None)
+                        if lc.ide_cid != lc.state_key:
+                            ag_state.pop(lc.ide_cid, None)
+                        if ag_links.get(lc.ide_cid) == lc.cli_cid:
+                            ag_links.pop(lc.ide_cid, None)
+
+                    for branch_sig, branch_items in branches_by_sig.items():
+                        src_item = next(
+                            (x for x in branch_items if x[0].label in source_labels),
+                            branch_items[0],
                         )
-                        if is_ide and new_raw:
-                            hub_updates_by_store.setdefault(store.label, {})[s_cid] = new_raw
-                    if needs_annotation and ann_source is not None:
-                        _copy_annotation_file(ann_source[0], ann_source[1], store, s_cid)
-                except (OSError, sqlite3.Error) as exc:
-                    report["warnings"].append(f"Failed normalizing metadata for {s_cid} in {store.label}: {exc}")
-        if normalized_this_cid:
-            report["metadata_normalized"] += 1
-        if migrated_targets:
-            report["migrated_collisions"] += 1
+                        src_store, src_cid, src_rec, _ = src_item
+                        if direction != "two-way" and src_store.label not in source_labels:
+                            continue
 
-        if synced_targets:
-            report["synced"].append(
-                {
-                    "conversation_id": lc.cli_cid,
-                    "ide_conversation_id": lc.ide_cid,
-                    "title": display_title,
-                    "step_count": win_sig[0],
-                    "from": win_store.label,
-                    "to": synced_targets,
-                }
-            )
-        else:
-            report["up_to_date"] += 1
+                        branch_store_labels = {s.label for s, _, _, _ in branch_items}
+                        src_title = _resolve_antigravity_title([(src_store, src_rec)], src_cid)
+                        fork_title = (
+                            src_title
+                            if f"({src_store.label})" in src_title
+                            else f"{src_title} ({src_store.label})"
+                        )
+                        b_cols, b_schema, b_rec = _select_summary_payload(src_store, src_rec, branch_sig, present)
 
+                        # If src_store is an IDE store still holding a legacy colliding UUID, migrate it first
+                        # to its own non-colliding UUID so IDE and CLI no longer collide.
+                        effective_src_cid = src_cid
+                        migrated_src_legacy = False
+                        if (
+                            _is_antigravity_ide_store(src_store)
+                            and lc.legacy_ide_cid is not None
+                            and src_cid == lc.legacy_ide_cid
+                            and src_cid == lc.cli_cid
+                        ):
+                            effective_src_cid = _derive_fork_cid("ide", src_cid, branch_sig[1])
+                            migrated_src_legacy = True
+
+                        branch_ide_cid = effective_src_cid if _is_antigravity_ide_store(src_store) else None
+                        branch_cli_cid = effective_src_cid if not _is_antigravity_ide_store(src_store) else None
+                        fork_targets: list[str] = []
+                        branch_cids_by_root: dict[str, tuple[str, tuple[int, str]]] = {
+                            str(s.root): (
+                                effective_src_cid if (migrated_src_legacy and s.label == src_store.label) else sc,
+                                sg,
+                            )
+                            for s, sc, _, sg in branch_items
+                        }
+
+                        if migrated_src_legacy and not dry_run:
+                            src_new_db = src_store.root / "conversations" / f"{effective_src_cid}.db"
+                            src_traj = _derive_traj_id(effective_src_cid)
+                            _copy_and_normalize_antigravity_db(
+                                src_store.root / "conversations" / f"{src_cid}.db",
+                                src_new_db,
+                                effective_src_cid,
+                                project_id=target_project_id,
+                                set_ide_source=True,
+                                trajectory_id=src_traj,
+                            )
+                            _copy_brain_dir(
+                                src_store.root / "brain" / src_cid,
+                                src_store.root / "brain" / effective_src_cid,
+                            )
+                            _copy_annotation_file(src_store, src_cid, src_store, effective_src_cid)
+                            if b_cols and not b_rec.get("_synthetic_summary"):
+                                new_raw = _upsert_antigravity_summary(
+                                    src_store,
+                                    b_cols,
+                                    b_schema,
+                                    b_rec,
+                                    target_cid=effective_src_cid,
+                                    project_id=target_project_id,
+                                    trajectory_id=src_traj,
+                                )
+                                if new_raw:
+                                    hub_updates_by_store.setdefault(src_store.label, {})[effective_src_cid] = new_raw
+                            _remove_antigravity_conversation(src_store, src_cid)
+                            hub_deletes_by_store.setdefault(src_store.label, set()).add(src_cid)
+                            report["migrated_collisions"] += 1
+
+                        for dst_store in dest_stores:
+                            if dst_store.label in branch_store_labels:
+                                continue
+                            dst_is_ide = _is_antigravity_ide_store(dst_store)
+                            if dst_is_ide:
+                                dst_fork_cid = branch_ide_cid or _derive_fork_cid("ide", effective_src_cid, branch_sig[1])
+                                branch_ide_cid = dst_fork_cid
+                            else:
+                                dst_fork_cid = branch_cli_cid or _derive_fork_cid("cli", effective_src_cid, branch_sig[1])
+                                branch_cli_cid = dst_fork_cid
+
+                            if not dry_run:
+                                dst_db = dst_store.root / "conversations" / f"{dst_fork_cid}.db"
+                                dst_traj = _derive_traj_id(dst_fork_cid)
+                                src_db_path = src_store.root / "conversations" / f"{effective_src_cid}.db"
+                                _copy_and_normalize_antigravity_db(
+                                    src_db_path,
+                                    dst_db,
+                                    dst_fork_cid,
+                                    project_id=target_project_id,
+                                    set_ide_source=dst_is_ide,
+                                    trajectory_id=dst_traj,
+                                )
+                                written_sig = _antigravity_conversation_sig(dst_store, dst_fork_cid, src_rec)
+                                _copy_brain_dir(
+                                    src_store.root / "brain" / effective_src_cid,
+                                    dst_store.root / "brain" / dst_fork_cid,
+                                )
+                                _copy_annotation_file(src_store, effective_src_cid, dst_store, dst_fork_cid)
+                                if b_cols and not b_rec.get("_synthetic_summary"):
+                                    fork_rec = dict(b_rec)
+                                    fork_rec["title"] = fork_title
+                                    new_raw = _upsert_antigravity_summary(
+                                        dst_store,
+                                        b_cols,
+                                        b_schema,
+                                        fork_rec,
+                                        target_cid=dst_fork_cid,
+                                        project_id=target_project_id,
+                                        trajectory_id=dst_traj,
+                                    )
+                                    if dst_is_ide and new_raw:
+                                        hub_updates_by_store.setdefault(dst_store.label, {})[dst_fork_cid] = new_raw
+                                branch_cids_by_root[str(dst_store.root)] = (dst_fork_cid, written_sig)
+                            fork_targets.append(dst_store.label)
+
+                        if fork_targets:
+                            new_id = branch_cli_cid if not _is_antigravity_ide_store(dest_stores[0]) else (branch_ide_cid or branch_cli_cid or effective_src_cid)
+                            if branch_ide_cid and branch_cli_cid and not dry_run:
+                                ag_links[branch_ide_cid] = branch_cli_cid
+                            if not dry_run:
+                                state_k = branch_cli_cid or effective_src_cid
+                                b_entry = ag_state.setdefault(state_k, {})
+                                for root_str, (saved_cid, saved_sig) in branch_cids_by_root.items():
+                                    b_entry[root_str] = {
+                                        "cid": saved_cid,
+                                        "step_count": saved_sig[0],
+                                        "steps_sha256": saved_sig[1],
+                                        "last_modified_time": str(src_rec.get("last_modified_time") or ""),
+                                    }
+                            report["forked"].append(
+                                {
+                                    "original_conversation_id": effective_src_cid,
+                                    "cli_conversation_id": branch_cli_cid or effective_src_cid,
+                                    "ide_conversation_id": branch_ide_cid or effective_src_cid,
+                                    "new_conversation_id": branch_cli_cid if src_store.label in {s.label for s in stores if _is_antigravity_ide_store(s)} else (branch_ide_cid or new_id),
+                                    "title": fork_title,
+                                    "from": src_store.label,
+                                    "to": fork_targets,
+                                    "step_count": branch_sig[0],
+                                }
+                            )
+                    continue
+
+                assert winner is not None
+                if direction != "two-way" and winner[0].label not in source_labels:
+                    report["up_to_date"] += 1
+                    continue
+
+                win_store, win_cid, win_rec, win_sig = winner
+                summary_cols, summary_schema, summary_rec = _select_summary_payload(
+                    win_store, win_rec, win_sig, present
+                )
+
+                present_sig_by_label = {s.label: sig for s, _, _, sig in present}
+                present_rec_by_label = {s.label: r for s, _, r, _ in present}
+                present_cid_by_label = {s.label: s_cid for s, s_cid, _, _ in present}
+                target_project_id = _resolve_antigravity_project_id(
+                    [r for _, _, r, _ in present if not r.get("_synthetic_summary")],
+                    workspace_project_map,
+                )
+                ann_source = next(
+                    (
+                        (s, s_cid)
+                        for s, s_cid, _, _ in present
+                        if (s.root / "annotations" / f"{s_cid}.pbtxt").is_file()
+                        and (s.root / "annotations" / f"{s_cid}.pbtxt").stat().st_size > 0
+                    ),
+                    None,
+                )
+
+                # Copy winner into every destination store that needs either content sync or legacy collision migration.
+                synced_targets: list[str] = []
+                migrated_targets: list[str] = []
+                skipped_ahead_targets: set[str] = set()
+                written_sigs: dict[str, tuple[int, str]] = {}
+                final_cid_by_label: dict[str, str] = dict(present_cid_by_label)
+
+                for dst_store in dest_stores:
+                    dst_target_cid = _target_cid_for(dst_store, lc)
+                    dst_cur_cid = present_cid_by_label.get(dst_store.label)
+                    dst_sig = present_sig_by_label.get(dst_store.label)
+                    is_legacy_collision_here = bool(
+                        _is_antigravity_ide_store(dst_store)
+                        and lc.legacy_ide_cid is not None
+                        and dst_cur_cid == lc.legacy_ide_cid
+                        and dst_target_cid != lc.legacy_ide_cid
+                    )
+
+                    if dst_store.label == win_store.label and not is_legacy_collision_here:
+                        continue
+                    if dst_sig == win_sig and not is_legacy_collision_here:
+                        continue
+                    if (
+                        direction != "two-way"
+                        and dst_sig is not None
+                        and not is_legacy_collision_here
+                    ):
+                        if dst_sig[0] > win_sig[0] or (
+                            dst_store.label in changed_labels and win_store.label not in changed_labels
+                        ):
+                            skipped_ahead_targets.add(dst_store.label)
+                            continue
+
+                    if not dry_run:
+                        try:
+                            dst_db = dst_store.root / "conversations" / f"{dst_target_cid}.db"
+                            # Preserve destination's existing trajectory_id if updating an existing non-colliding DB;
+                            # otherwise derive a deterministic distinct trajectory_id when cross-side copying.
+                            existing_dst_traj = (
+                                _read_trajectory_meta(dst_db)[0]
+                                if dst_db.is_file() and not is_legacy_collision_here
+                                else None
+                            )
+                            dst_traj_id = (
+                                existing_dst_traj
+                                if existing_dst_traj
+                                else (_derive_traj_id(dst_target_cid) if dst_target_cid != win_cid else None)
+                            )
+                            _copy_and_normalize_antigravity_db(
+                                win_store.root / "conversations" / f"{win_cid}.db",
+                                dst_db,
+                                dst_target_cid,
+                                project_id=target_project_id,
+                                set_ide_source=_is_antigravity_ide_store(dst_store),
+                                trajectory_id=dst_traj_id,
+                            )
+                            written_sigs[dst_store.label] = _antigravity_conversation_sig(
+                                dst_store, dst_target_cid, win_rec
+                            )
+                            _copy_brain_dir(
+                                win_store.root / "brain" / win_cid,
+                                dst_store.root / "brain" / dst_target_cid,
+                            )
+                            if ann_source is not None:
+                                _copy_annotation_file(ann_source[0], ann_source[1], dst_store, dst_target_cid)
+                            if summary_cols and not summary_rec.get("_synthetic_summary"):
+                                new_raw = _upsert_antigravity_summary(
+                                    dst_store,
+                                    summary_cols,
+                                    summary_schema,
+                                    summary_rec,
+                                    target_cid=dst_target_cid,
+                                    project_id=target_project_id,
+                                    trajectory_id=dst_traj_id,
+                                )
+                                if _is_antigravity_ide_store(dst_store) and new_raw:
+                                    hub_updates_by_store.setdefault(dst_store.label, {})[dst_target_cid] = new_raw
+                            if is_legacy_collision_here and lc.legacy_ide_cid is not None:
+                                _remove_antigravity_conversation(dst_store, lc.legacy_ide_cid)
+                                hub_deletes_by_store.setdefault(dst_store.label, set()).add(lc.legacy_ide_cid)
+                        except (OSError, sqlite3.Error) as exc:
+                            report["warnings"].append(
+                                f"Failed syncing {win_cid} ({win_store.label}) -> {dst_target_cid} ({dst_store.label}): {exc}"
+                            )
+                            continue
+                    final_cid_by_label[dst_store.label] = dst_target_cid
+                    if is_legacy_collision_here and dst_sig == win_sig:
+                        migrated_targets.append(dst_store.label)
+                    else:
+                        synced_targets.append(dst_store.label)
+                        if is_legacy_collision_here:
+                            migrated_targets.append(dst_store.label)
+
+                # Clean up obsolete legacy collision copies when an interrupted prior migration already wrote
+                # an equal-or-newer target_ide copy.
+                for cleanup_label in sorted(stale_legacy_cleanup_stores):
+                    if lc.legacy_ide_cid is None or cleanup_label not in dest_labels:
+                        continue
+                    if not dry_run:
+                        _remove_antigravity_conversation(store_by_label[cleanup_label], lc.legacy_ide_cid)
+                        hub_deletes_by_store.setdefault(cleanup_label, set()).add(lc.legacy_ide_cid)
+                    if cleanup_label not in migrated_targets:
+                        migrated_targets.append(cleanup_label)
+
+                # Normalize IDE project_id / source / annotations / agyhub_summaries_proto.pb on stores that
+                # already had matching steps and distinct CIDs.
+                norm_stores = stores if direction == "two-way" else dest_stores
+                normalized_this_cid = False
+                for store in norm_stores:
+                    if (
+                        store.label in synced_targets
+                        or store.label in migrated_targets
+                        or store.label in skipped_ahead_targets
+                    ):
+                        continue
+                    cur_rec = present_rec_by_label.get(store.label)
+                    if cur_rec is None or cur_rec.get("_synthetic_summary"):
+                        continue
+                    s_cid = final_cid_by_label.get(store.label, _target_cid_for(store, lc))
+                    cur_cols, cur_schema, _ = store_data[store.label]
+                    is_ide = _is_antigravity_ide_store(store)
+                    cur_pid = str(cur_rec.get("project_id") or "").strip()
+                    needs_project_fix = bool(target_project_id and cur_pid in ("", "default-cli-project"))
+                    cur_db = store.root / "conversations" / f"{s_cid}.db"
+                    needs_ide_source_fix = bool(
+                        is_ide
+                        and (
+                            _read_trajectory_source(cur_db) not in (None, 1)
+                            or str(cur_rec.get("source") or "").strip() != ""
+                            or str(cur_rec.get("app_data_dir") or "").strip() != store.app_data_dir
+                        )
+                    )
+                    needs_annotation = bool(
+                        ann_source is not None
+                        and ann_source[0].label != store.label
+                        and not (
+                            (store.root / "annotations" / f"{s_cid}.pbtxt").is_file()
+                            and (store.root / "annotations" / f"{s_cid}.pbtxt").stat().st_size > 0
+                        )
+                    )
+                    if not (needs_project_fix or needs_ide_source_fix or needs_annotation):
+                        continue
+                    normalized_this_cid = True
+                    if not dry_run:
+                        try:
+                            if needs_project_fix or needs_ide_source_fix:
+                                _normalize_antigravity_conversation_db(
+                                    cur_db,
+                                    s_cid,
+                                    project_id=target_project_id if needs_project_fix else None,
+                                    set_ide_source=needs_ide_source_fix,
+                                )
+                                new_raw = _upsert_antigravity_summary(
+                                    store,
+                                    cur_cols,
+                                    cur_schema,
+                                    cur_rec,
+                                    target_cid=s_cid,
+                                    project_id=target_project_id if needs_project_fix else None,
+                                )
+                                if is_ide and new_raw:
+                                    hub_updates_by_store.setdefault(store.label, {})[s_cid] = new_raw
+                            if needs_annotation and ann_source is not None:
+                                _copy_annotation_file(ann_source[0], ann_source[1], store, s_cid)
+                        except (OSError, sqlite3.Error) as exc:
+                            report["warnings"].append(
+                                f"Failed normalizing metadata for {s_cid} in {store.label}: {exc}"
+                            )
+                if normalized_this_cid:
+                    report["metadata_normalized"] += 1
+                if migrated_targets:
+                    report["migrated_collisions"] += 1
+
+                if synced_targets:
+                    report["synced"].append(
+                        {
+                            "conversation_id": lc.cli_cid,
+                            "ide_conversation_id": lc.ide_cid,
+                            "title": display_title,
+                            "step_count": win_sig[0],
+                            "from": win_store.label,
+                            "to": synced_targets,
+                        }
+                    )
+                else:
+                    report["up_to_date"] += 1
+
+                if not dry_run:
+                    # Persist the IDE <-> CLI UUID link whenever both sides now exist (or were paired).
+                    if lc.ide_cid != lc.cli_cid and (
+                        synced_targets
+                        or migrated_targets
+                        or (
+                            any(_is_antigravity_ide_store(s) for s, _, _, _ in present)
+                            and any(not _is_antigravity_ide_store(s) for s, _, _, _ in present)
+                        )
+                    ):
+                        ag_links[lc.ide_cid] = lc.cli_cid
+
+                    if synced_targets or migrated_targets:
+                        entry = ag_state.setdefault(lc.state_key, {})
+                        for s in stores:
+                            if s.label == win_store.label or s.label in synced_targets or s.label in migrated_targets:
+                                saved_sig = written_sigs.get(s.label, win_sig)
+                                saved_cid = final_cid_by_label.get(s.label, _target_cid_for(s, lc))
+                                entry[str(s.root)] = {
+                                    "cid": saved_cid,
+                                    "step_count": saved_sig[0],
+                                    "steps_sha256": saved_sig[1],
+                                    "last_modified_time": str(win_rec.get("last_modified_time") or ""),
+                                }
+                    elif not skipped_ahead_targets:
+                        entry = ag_state.setdefault(lc.state_key, {})
+                        for s, s_cid, r, sig in present:
+                            if direction == "two-way" or s.label in dest_labels or s.label == win_store.label:
+                                entry[str(s.root)] = {
+                                    "cid": final_cid_by_label.get(s.label, s_cid),
+                                    "step_count": sig[0],
+                                    "steps_sha256": sig[1],
+                                    "last_modified_time": str(r.get("last_modified_time") or ""),
+                                }
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                report["warnings"].append(
+                    f"Skipping Antigravity conversation {lc.cli_cid}: {exc}"
+                )
+                continue
+    finally:
         if not dry_run:
-            # Persist the IDE <-> CLI UUID link whenever both sides now exist (or were paired).
-            if lc.ide_cid != lc.cli_cid and (
-                synced_targets
-                or migrated_targets
-                or (
-                    any(_is_antigravity_ide_store(s) for s, _, _, _ in present)
-                    and any(not _is_antigravity_ide_store(s) for s, _, _, _ in present)
-                )
-            ):
-                ag_links[lc.ide_cid] = lc.cli_cid
+            for store_label in set(hub_updates_by_store) | set(hub_deletes_by_store):
+                try:
+                    _update_agyhub_summaries_proto(
+                        store_by_label[store_label],
+                        hub_updates_by_store.get(store_label, {}),
+                        delete_cids=hub_deletes_by_store.get(store_label),
+                    )
+                except (OSError, ValueError) as exc:
+                    report["warnings"].append(f"Could not update hub summaries for {store_label}: {exc}")
+            save_sync_state(state_file, state)
 
-            if synced_targets or migrated_targets:
-                entry = ag_state.setdefault(lc.state_key, {})
-                for s in stores:
-                    if s.label == win_store.label or s.label in synced_targets or s.label in migrated_targets:
-                        saved_sig = written_sigs.get(s.label, win_sig)
-                        saved_cid = final_cid_by_label.get(s.label, _target_cid_for(s, lc))
-                        entry[str(s.root)] = {
-                            "cid": saved_cid,
-                            "step_count": saved_sig[0],
-                            "steps_sha256": saved_sig[1],
-                            "last_modified_time": str(win_rec.get("last_modified_time") or ""),
-                        }
-            elif not skipped_ahead_targets:
-                entry = ag_state.setdefault(lc.state_key, {})
-                for s, s_cid, r, sig in present:
-                    if direction == "two-way" or s.label in dest_labels or s.label == win_store.label:
-                        entry[str(s.root)] = {
-                            "cid": final_cid_by_label.get(s.label, s_cid),
-                            "step_count": sig[0],
-                            "steps_sha256": sig[1],
-                            "last_modified_time": str(r.get("last_modified_time") or ""),
-                        }
-
-    if not dry_run:
-        for store_label in set(hub_updates_by_store) | set(hub_deletes_by_store):
-            _update_agyhub_summaries_proto(
-                store_by_label[store_label],
-                hub_updates_by_store.get(store_label, {}),
-                delete_cids=hub_deletes_by_store.get(store_label),
-            )
-        save_sync_state(state_file, state)
-    else:
+    if dry_run:
         report["status"] = "dry-run"
     return report
 
@@ -2154,12 +2738,17 @@ def sync_t3_antigravity_acp_sessions(
     state_file: Path,
     *,
     updated_cli_cids: set[str] | None = None,
+    refresh_acp_threads: bool = False,
     create_projects: bool,
     workspace_filter: str | None,
     dry_run: bool,
     limit: int = 0,
 ) -> dict[str, Any]:
-    """Import new and refresh progressed Antigravity CLI/IDE chats in T3 Code's sidebar via official RPCs."""
+    """Import new Antigravity CLI/IDE chats into T3 Code's sidebar via official RPCs.
+
+    Existing T3 ACP threads that have progressed locally are reported under `out_of_date_threads`
+    and only replaced (delete + re-import) when `refresh_acp_threads=True`.
+    """
     report: dict[str, Any] = {
         "status": "skipped",
         "instances": [],
@@ -2168,8 +2757,10 @@ def sync_t3_antigravity_acp_sessions(
         "candidates": [],
         "imported_threads": [],
         "refreshed_threads": [],
+        "out_of_date_threads": [],
         "imported": 0,
         "refreshed": 0,
+        "out_of_date": 0,
         "already_imported": 0,
         "failed": 0,
         "warnings": [],
@@ -2217,7 +2808,9 @@ def sync_t3_antigravity_acp_sessions(
         if added_any:
             projects = _read_t3_projects(base_dir)
 
-    matching_projects = [p for p in projects if matches_filter(p["workspace_root"])]
+    matching_projects = [
+        p for p in projects if matches_filter(p["workspace_root"]) and Path(p["workspace_root"]).is_dir()
+    ]
     report["projects"] = [p["workspace_root"] for p in matching_projects]
     if not matching_projects:
         report["warnings"].append(
@@ -2236,7 +2829,10 @@ def sync_t3_antigravity_acp_sessions(
         for cid, rec in s_rows.items():
             if not (s.root / "conversations" / f"{cid}.db").is_file():
                 continue
-            sig = _antigravity_conversation_sig(s, cid, rec)
+            try:
+                sig = _antigravity_conversation_sig(s, cid, rec)
+            except sqlite3.Error:
+                continue
             mtime_epoch = _parse_iso_epoch(rec.get("last_modified_time"))
             resolved_t = _resolve_antigravity_title([(s, rec)], cid)
             prev = cli_info_by_cid.get(cid)
@@ -2404,6 +3000,20 @@ def sync_t3_antigravity_acp_sessions(
                     if not title and cli_meta and cli_meta[3] != "(untitled)":
                         title = cli_meta[3]
                     updated_at = str(sess.get("updatedAt") or "").strip()
+
+                    if needs_refresh and not refresh_acp_threads:
+                        report["out_of_date"] += 1
+                        report["out_of_date_threads"].append(
+                            {
+                                "sessionId": sid,
+                                "threadId": existing_tid,
+                                "title": title or "(untitled)",
+                                "projectPath": proj["workspace_root"],
+                                "instanceId": inst_id,
+                            }
+                        )
+                        continue
+
                     cand_entry = {
                         "instanceId": inst_id,
                         "projectId": proj["id"],
@@ -2422,7 +3032,12 @@ def sync_t3_antigravity_acp_sessions(
                     if limit > 0 and imported_so_far >= limit:
                         continue
 
-                    if needs_refresh and existing_tid:
+                    if needs_refresh and existing_tid and refresh_acp_threads:
+                        if _is_t3_thread_currently_running(base_dir, existing_tid):
+                            report["warnings"].append(
+                                f"Refusing to refresh Antigravity thread {existing_tid} ({title or 'untitled'}): thread currently has an active run in T3 Code."
+                            )
+                            continue
                         try:
                             rpc.call(
                                 "orchestration.dispatchCommand",
@@ -2483,6 +3098,12 @@ def sync_t3_antigravity_acp_sessions(
                             f"Failed importing Antigravity session {sid} ({title or 'untitled'}) into T3 Code: {exc}"
                         )
 
+    if report["out_of_date"] > 0:
+        report["warnings"].append(
+            f"{report['out_of_date']} existing Antigravity ACP thread(s) in T3 Code have newer local steps. "
+            "Refreshing ACP threads requires deleting and re-importing them (which resets T3-only metadata like custom titles or pins), "
+            "so they were left untouched. Re-run with --refresh-acp-threads to replace them."
+        )
     if state_dirty and not dry_run:
         save_sync_state(state_file, state)
     report["status"] = "dry-run" if dry_run else "ok"
@@ -2667,6 +3288,7 @@ def _decode_cursor_store_db(db_path: Path, *, include_turns: bool = False) -> di
         turns: list[tuple[str, str]] = []
         all_steps: list[dict[str, Any]] = []
         last_user_prompt = ""
+        turn_blob_ids: list[str] = []
         turn_count = 0
         step_count = 0
 
@@ -2814,6 +3436,7 @@ def _decode_cursor_store_db(db_path: Path, *, include_turns: bool = False) -> di
             "raw_name": raw_name,
             "is_subagent": is_subagent,
             "turn_count": turn_count,
+            "turn_blob_ids": turn_blob_ids,
             "step_count": step_count,
             "blob_count": len(blobs),
             "latest_root_blob_id": latest_root_hex,
@@ -2921,6 +3544,79 @@ def _cursor_sig_matches(info: dict[str, Any], wm: dict[str, Any] | None) -> bool
     )
 
 
+def _copy_cursor_store_db_with_id(
+    src_db: Path,
+    dst_db: Path,
+    *,
+    new_agent_id: str,
+    new_name: str | None = None,
+) -> None:
+    """Copy a Cursor `store.db` to `dst_db` while updating `meta['0'].agentId` (and optional `name`)."""
+    dst_db.parent.mkdir(parents=True, exist_ok=True)
+    tmp_db = dst_db.parent / f".{dst_db.name}.fork.{os.getpid()}"
+    try:
+        src_con = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True, timeout=10.0)
+        tmp_con = sqlite3.connect(tmp_db, timeout=10.0)
+        try:
+            src_con.backup(tmp_con)
+            row = tmp_con.execute("SELECT value FROM meta WHERE key = '0'").fetchone()
+            if row and row[0]:
+                raw_meta = str(row[0]).strip()
+                hex_encoded = True
+                try:
+                    meta = json.loads(bytes.fromhex(raw_meta).decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    hex_encoded = False
+                    meta = json.loads(raw_meta)
+                if isinstance(meta, dict):
+                    meta["agentId"] = new_agent_id
+                    if new_name:
+                        meta["name"] = new_name
+                    encoded_json = json.dumps(meta, separators=(",", ":"))
+                    new_val = encoded_json.encode("utf-8").hex() if hex_encoded else encoded_json
+                    tmp_con.execute("UPDATE meta SET value = ? WHERE key = '0'", (new_val,))
+                    tmp_con.commit()
+            if dst_db.exists() and not dst_db.is_symlink():
+                dst_con = sqlite3.connect(dst_db, timeout=10.0)
+                try:
+                    dst_con.execute("PRAGMA busy_timeout = 10000")
+                    tmp_con.backup(dst_con)
+                    try:
+                        dst_con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    except sqlite3.OperationalError:
+                        pass
+                finally:
+                    dst_con.close()
+                try:
+                    os.chmod(dst_db, 0o600)
+                except OSError:
+                    pass
+                _preserve_db_mtime(src_db, dst_db)
+                return
+        finally:
+            tmp_con.close()
+            src_con.close()
+        os.chmod(tmp_db, 0o600)
+        os.replace(tmp_db, dst_db)
+        _preserve_db_mtime(src_db, dst_db)
+    finally:
+        if tmp_db.exists():
+            tmp_db.unlink(missing_ok=True)
+
+
+def _is_cursor_session_active(
+    info: dict[str, Any],
+    active_t3_native_ids: set[str],
+    *,
+    recent_write_window_s: float = 5.0,
+) -> str | None:
+    if info["id"] in active_t3_native_ids:
+        return "active run in T3 Code"
+    if _is_path_recently_modified(info["db_path"], recent_write_window_s):
+        return "session database was just modified"
+    return None
+
+
 def sync_cursor_stores(
     cursor_dir: Path,
     base_dir: Path,
@@ -2929,10 +3625,14 @@ def sync_cursor_stores(
     direction: str = "two-way",
     workspace_filter: str | None = None,
     include_empty: bool = False,
-    prefer_label: str | None = None,
+    recent_write_window_s: float = 5.0,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Conflict-safe two-way sync between Cursor Agent CLI (`~/.cursor/chats`) and Cursor ACP (`~/.cursor/acp-sessions`)."""
+    """Non-destructive two-way sync between Cursor Agent CLI (`~/.cursor/chats`) and Cursor ACP (`~/.cursor/acp-sessions`).
+
+    Active sessions are skipped untouched. Diverged sessions are kept on both sides
+    under distinct session UUIDs.
+    """
     chats_root = cursor_dir / "chats"
     acp_root = cursor_dir / "acp-sessions"
     report: dict[str, Any] = {
@@ -2942,20 +3642,17 @@ def sync_cursor_stores(
             {"label": "cursor-acp", "path": str(acp_root)},
         ],
         "synced": [],
+        "forked": [],
         "up_to_date": 0,
-        "conflicts": [],
         "skipped_empty": 0,
+        "skipped_active": 0,
         "warnings": [],
     }
 
-    if prefer_label and prefer_label not in ("cursor-cli", "cursor-acp"):
-        # `--prefer` might belong to an Antigravity store label when running `--providers all`.
-        prefer_cursor: str | None = None
-    else:
-        prefer_cursor = prefer_label
-
     md5_map = _build_cursor_cwd_md5_map(base_dir, cursor_dir, workspace_filter)
     target_ws = os.path.realpath(workspace_filter) if workspace_filter else None
+    unreadable_sids: set[str] = set()
+    _, active_t3_native_ids = _read_active_t3_runs(base_dir)
 
     cli_sessions: dict[str, dict[str, Any]] = {}
     if chats_root.is_dir():
@@ -2972,8 +3669,14 @@ def sync_cursor_stores(
                 if not sess_dir.is_dir():
                     continue
                 db_path = sess_dir / "store.db"
+                if not db_path.is_file():
+                    continue
                 info = _decode_cursor_store_db(db_path)
-                if not info or info["is_subagent"]:
+                if info is None:
+                    unreadable_sids.add(sess_dir.name)
+                    report["warnings"].append(f"Skipping unreadable Cursor CLI database {db_path}.")
+                    continue
+                if info["is_subagent"]:
                     continue
                 info["cwd"] = resolved_cwd
                 info["cwd_md5"] = ws_hash
@@ -2988,8 +3691,14 @@ def sync_cursor_stores(
             if not sess_dir.is_dir():
                 continue
             db_path = sess_dir / "store.db"
+            if not db_path.is_file():
+                continue
             info = _decode_cursor_store_db(db_path)
-            if not info or info["is_subagent"]:
+            if info is None:
+                unreadable_sids.add(sess_dir.name)
+                report["warnings"].append(f"Skipping unreadable Cursor ACP database {db_path}.")
+                continue
+            if info["is_subagent"]:
                 continue
             meta = _read_cursor_acp_meta(sess_dir)
             cwd = str(meta.get("cwd") or "").strip()
@@ -3008,160 +3717,247 @@ def sync_cursor_stores(
     state_dirty = False
 
     all_sids = sorted(set(cli_sessions) | set(acp_sessions))
-    for sid in all_sids:
-        cli_info = cli_sessions.get(sid)
-        acp_info = acp_sessions.get(sid)
-        present = [x for x in (cli_info, acp_info) if x is not None]
-        if not present:
-            continue
-        max_turns = max(x["turn_count"] for x in present)
-        max_steps = max(x["step_count"] for x in present)
-        best_title = next((x["title"] for x in present if x["title"] != "(untitled)"), "(untitled)")
-        if not include_empty and max_turns == 0 and best_title == "(untitled)":
-            report["skipped_empty"] += 1
-            continue
-
-        wm_entry = cursor_wm.get(sid) if isinstance(cursor_wm.get(sid), dict) else {}
-        cli_wm = wm_entry.get("cursor-cli")
-        acp_wm = wm_entry.get("cursor-acp")
-
-        winner_label: str | None = None
-        target_label: str | None = None
-
-        if cli_info is not None and acp_info is None:
-            if direction in ("two-way", "to-t3"):
-                winner_label = "cursor-cli"
-                target_label = "cursor-acp"
-            else:
-                report["up_to_date"] += 1
+    try:
+        for sid in all_sids:
+            if sid in unreadable_sids:
                 continue
-        elif acp_info is not None and cli_info is None:
-            if direction in ("two-way", "from-t3"):
-                winner_label = "cursor-acp"
-                target_label = "cursor-cli"
-            else:
-                report["up_to_date"] += 1
-                continue
-        else:
-            assert cli_info is not None and acp_info is not None
-            if (
-                cli_info["blobs_sha256"] == acp_info["blobs_sha256"]
-                and cli_info["latest_root_blob_id"] == acp_info["latest_root_blob_id"]
-            ):
+            try:
+                cli_info = cli_sessions.get(sid)
+                acp_info = acp_sessions.get(sid)
+                present = [x for x in (cli_info, acp_info) if x is not None]
+                if not present:
+                    continue
+                max_turns = max(x["turn_count"] for x in present)
+                best_title = next((x["title"] for x in present if x["title"] != "(untitled)"), "(untitled)")
+                if not include_empty and max_turns == 0 and best_title == "(untitled)":
+                    report["skipped_empty"] += 1
+                    continue
+
+                # Never overwrite or fork a session that is currently running or being written.
+                active_reason: str | None = None
+                for item in present:
+                    active_reason = _is_cursor_session_active(
+                        item,
+                        active_t3_native_ids,
+                        recent_write_window_s=recent_write_window_s,
+                    )
+                    if active_reason:
+                        break
+                if active_reason:
+                    report["skipped_active"] += 1
+                    report["warnings"].append(
+                        f"Skipping active Cursor session {sid} ({best_title}): {active_reason}."
+                    )
+                    continue
+
+                wm_entry = cursor_wm.get(sid) if isinstance(cursor_wm.get(sid), dict) else {}
+                cli_wm = wm_entry.get("cursor-cli")
+                acp_wm = wm_entry.get("cursor-acp")
+
+                winner_label: str | None = None
+                target_label: str | None = None
+
+                if cli_info is not None and acp_info is None:
+                    if direction in ("two-way", "to-t3"):
+                        winner_label = "cursor-cli"
+                        target_label = "cursor-acp"
+                    else:
+                        report["up_to_date"] += 1
+                        continue
+                elif acp_info is not None and cli_info is None:
+                    if direction in ("two-way", "from-t3"):
+                        winner_label = "cursor-acp"
+                        target_label = "cursor-cli"
+                    else:
+                        report["up_to_date"] += 1
+                        continue
+                else:
+                    assert cli_info is not None and acp_info is not None
+                    if (
+                        cli_info["blobs_sha256"] == acp_info["blobs_sha256"]
+                        and cli_info["latest_root_blob_id"] == acp_info["latest_root_blob_id"]
+                    ):
+                        if not dry_run:
+                            new_wm = {
+                                "cursor-cli": _cursor_sig_dict(cli_info),
+                                "cursor-acp": _cursor_sig_dict(acp_info),
+                            }
+                            if wm_entry != new_wm:
+                                cursor_wm[sid] = new_wm
+                                state_dirty = True
+                        report["up_to_date"] += 1
+                        continue
+
+                    both_watermarked = (
+                        isinstance(cli_wm, dict)
+                        and bool(cli_wm)
+                        and isinstance(acp_wm, dict)
+                        and bool(acp_wm)
+                    )
+                    cli_changed = not _cursor_sig_matches(cli_info, cli_wm)
+                    acp_changed = not _cursor_sig_matches(acp_info, acp_wm)
+
+                    if both_watermarked and cli_changed and not acp_changed:
+                        # Only cursor-cli changed since last sync (including a rewind).
+                        winner_label, target_label = "cursor-cli", "cursor-acp"
+                    elif both_watermarked and acp_changed and not cli_changed:
+                        # Only cursor-acp changed since last sync (including a rewind).
+                        winner_label, target_label = "cursor-acp", "cursor-cli"
+                    else:
+                        # Both sides changed, or there is no saved watermark on at least one side:
+                        # fast-forward only if one side's turn history is a strict prefix of the other's.
+                        superset = _find_unique_prefix_superset(
+                            [
+                                ("cursor-cli", list(cli_info.get("turn_blob_ids") or [])),
+                                ("cursor-acp", list(acp_info.get("turn_blob_ids") or [])),
+                            ]
+                        )
+                        if superset == "cursor-cli":
+                            winner_label, target_label = "cursor-cli", "cursor-acp"
+                        elif superset == "cursor-acp":
+                            winner_label, target_label = "cursor-acp", "cursor-cli"
+
+                    if winner_label is None:
+                        # Diverged Cursor session: keep BOTH copies under distinct UUIDs.
+                        cwd = acp_info.get("cwd") or cli_info.get("cwd") or ""
+                        if not cwd:
+                            report["warnings"].append(
+                                f"Skipping diverged Cursor session {sid} ({best_title}): workspace path is unknown; "
+                                "pass --workspace <path> to fork cleanly."
+                            )
+                            continue
+                        if direction == "from-t3":
+                            fork_sid = _derive_fork_cid("cursor-acp", sid, acp_info["blobs_sha256"])
+                            fork_title = (
+                                acp_info["title"]
+                                if "(cursor-acp)" in acp_info["title"]
+                                else f"{acp_info['title']} (cursor-acp)"
+                            )
+                            dst_cli_db = chats_root / _cursor_cwd_md5(cwd) / fork_sid / "store.db"
+                            if not dry_run:
+                                _copy_cursor_store_db_with_id(
+                                    acp_info["db_path"], dst_cli_db, new_agent_id=fork_sid, new_name=fork_title
+                                )
+                            report["forked"].append(
+                                {
+                                    "original_conversation_id": sid,
+                                    "new_conversation_id": fork_sid,
+                                    "title": fork_title,
+                                    "from": "cursor-acp",
+                                    "to": ["cursor-cli"],
+                                    "turn_count": acp_info["turn_count"],
+                                    "step_count": acp_info["step_count"],
+                                }
+                            )
+                            continue
+
+                        fork_sid = _derive_fork_cid("cursor-cli", sid, cli_info["blobs_sha256"])
+                        fork_title = (
+                            cli_info["title"]
+                            if "(cursor-cli)" in cli_info["title"]
+                            else f"{cli_info['title']} (cursor-cli)"
+                        )
+                        acp_fork_dir = acp_root / fork_sid
+                        cli_fork_db = chats_root / _cursor_cwd_md5(cwd) / fork_sid / "store.db"
+                        if not dry_run:
+                            # Always write the forked CLI branch first so nothing is lost before updating `sid`.
+                            _copy_cursor_store_db_with_id(
+                                cli_info["db_path"],
+                                acp_fork_dir / "store.db",
+                                new_agent_id=fork_sid,
+                                new_name=fork_title,
+                            )
+                            _write_cursor_acp_meta(acp_fork_dir, cwd=cwd, title=fork_title)
+                            if direction == "two-way":
+                                _copy_cursor_store_db_with_id(
+                                    cli_info["db_path"],
+                                    cli_fork_db,
+                                    new_agent_id=fork_sid,
+                                    new_name=fork_title,
+                                )
+                                _sqlite_backup_copy(acp_info["db_path"], cli_info["db_path"])
+                                fork_sig = _cursor_sig_dict(
+                                    _decode_cursor_store_db(acp_fork_dir / "store.db") or cli_info
+                                )
+                                acp_sig = _cursor_sig_dict(acp_info)
+                                cursor_wm[fork_sid] = {"cursor-cli": fork_sig, "cursor-acp": fork_sig}
+                                cursor_wm[sid] = {"cursor-cli": acp_sig, "cursor-acp": acp_sig}
+                                state_dirty = True
+                        report["forked"].append(
+                            {
+                                "original_conversation_id": sid,
+                                "new_conversation_id": fork_sid,
+                                "title": fork_title,
+                                "from": "cursor-cli",
+                                "to": ["cursor-acp", "cursor-cli"] if direction == "two-way" else ["cursor-acp"],
+                                "turn_count": cli_info["turn_count"],
+                                "step_count": cli_info["step_count"],
+                            }
+                        )
+                        continue
+
+                    if direction == "to-t3" and target_label == "cursor-cli":
+                        report["up_to_date"] += 1
+                        continue
+                    if direction == "from-t3" and target_label == "cursor-acp":
+                        report["up_to_date"] += 1
+                        continue
+
+                src_info = cli_info if winner_label == "cursor-cli" else acp_info
+                assert src_info is not None and winner_label is not None and target_label is not None
+                cwd = (
+                    src_info.get("cwd")
+                    or (acp_info.get("cwd") if acp_info else "")
+                    or (cli_info.get("cwd") if cli_info else "")
+                )
+
+                if target_label == "cursor-acp":
+                    if not cwd:
+                        report["warnings"].append(
+                            f"Skipping Cursor CLI session {sid} ({best_title}): could not map workspace MD5 "
+                            f"'{src_info.get('cwd_md5', '')}' to an absolute path for ACP meta.json. "
+                            "Pass --workspace <path> or register the workspace in T3 Code."
+                        )
+                        continue
+                    dst_dir = acp_root / sid
+                    dst_db = dst_dir / "store.db"
+                    if not dry_run:
+                        _sqlite_backup_copy(src_info["db_path"], dst_db)
+                        _write_cursor_acp_meta(dst_dir, cwd=cwd, title=best_title)
+                else:
+                    if not cwd:
+                        report["warnings"].append(
+                            f"Skipping Cursor ACP session {sid} ({best_title}): ACP meta.json is missing cwd."
+                        )
+                        continue
+                    dst_dir = chats_root / _cursor_cwd_md5(cwd) / sid
+                    dst_db = dst_dir / "store.db"
+                    if not dry_run:
+                        _sqlite_backup_copy(src_info["db_path"], dst_db)
+
                 if not dry_run:
-                    new_wm = {
-                        "cursor-cli": _cursor_sig_dict(cli_info),
-                        "cursor-acp": _cursor_sig_dict(acp_info),
-                    }
-                    if wm_entry != new_wm:
-                        cursor_wm[sid] = new_wm
-                        state_dirty = True
-                report["up_to_date"] += 1
-                continue
+                    sig = _cursor_sig_dict(src_info)
+                    cursor_wm[sid] = {"cursor-cli": sig, "cursor-acp": sig}
+                    state_dirty = True
 
-            cli_changed = not _cursor_sig_matches(cli_info, cli_wm)
-            acp_changed = not _cursor_sig_matches(acp_info, acp_wm)
-
-            if cli_changed and not acp_changed:
-                winner_label, target_label = "cursor-cli", "cursor-acp"
-            elif acp_changed and not cli_changed:
-                winner_label, target_label = "cursor-acp", "cursor-cli"
-            elif not cli_wm and not acp_wm:
-                cli_rank = (cli_info["turn_count"], cli_info["step_count"], cli_info["blob_count"])
-                acp_rank = (acp_info["turn_count"], acp_info["step_count"], acp_info["blob_count"])
-                if cli_rank > acp_rank:
-                    winner_label, target_label = "cursor-cli", "cursor-acp"
-                elif acp_rank > cli_rank:
-                    winner_label, target_label = "cursor-acp", "cursor-cli"
-                elif prefer_cursor:
-                    winner_label = prefer_cursor
-                    target_label = "cursor-acp" if prefer_cursor == "cursor-cli" else "cursor-cli"
-            elif prefer_cursor:
-                winner_label = prefer_cursor
-                target_label = "cursor-acp" if prefer_cursor == "cursor-cli" else "cursor-cli"
-
-            if winner_label is None:
-                cli_rich = _decode_cursor_store_db(cli_info["db_path"], include_turns=True) or cli_info
-                acp_rich = _decode_cursor_store_db(acp_info["db_path"], include_turns=True) or acp_info
-                report["conflicts"].append(
+                report["synced"].append(
                     {
                         "conversation_id": sid,
                         "title": best_title,
-                        "stores": [
-                            {
-                                "label": "cursor-cli",
-                                "step_count": cli_rich["step_count"],
-                                "turn_count": cli_rich["turn_count"],
-                                "last_user_prompt": cli_rich.get("last_user_prompt") or "",
-                                "last_steps": cli_rich.get("last_steps") or [],
-                            },
-                            {
-                                "label": "cursor-acp",
-                                "step_count": acp_rich["step_count"],
-                                "turn_count": acp_rich["turn_count"],
-                                "last_user_prompt": acp_rich.get("last_user_prompt") or "",
-                                "last_steps": acp_rich.get("last_steps") or [],
-                            },
-                        ],
-                        "resolution": "Re-run with --prefer cursor-cli or --prefer cursor-acp to choose a winner.",
+                        "step_count": src_info["step_count"],
+                        "turn_count": src_info["turn_count"],
+                        "cwd": cwd,
+                        "from": winner_label,
+                        "to": [target_label],
                     }
                 )
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                report["warnings"].append(f"Skipping Cursor session {sid}: {exc}")
                 continue
+    finally:
+        if state_dirty and not dry_run:
+            save_sync_state(state_file, state)
 
-            if direction == "to-t3" and target_label == "cursor-cli":
-                report["up_to_date"] += 1
-                continue
-            if direction == "from-t3" and target_label == "cursor-acp":
-                report["up_to_date"] += 1
-                continue
-
-        src_info = cli_info if winner_label == "cursor-cli" else acp_info
-        assert src_info is not None and winner_label is not None and target_label is not None
-        cwd = src_info.get("cwd") or (acp_info.get("cwd") if acp_info else "") or (cli_info.get("cwd") if cli_info else "")
-
-        if target_label == "cursor-acp":
-            if not cwd:
-                report["warnings"].append(
-                    f"Skipping Cursor CLI session {sid} ({best_title}): could not map workspace MD5 "
-                    f"'{src_info.get('cwd_md5', '')}' to an absolute path for ACP meta.json. "
-                    "Pass --workspace <path> or register the workspace in T3 Code."
-                )
-                continue
-            dst_dir = acp_root / sid
-            dst_db = dst_dir / "store.db"
-            if not dry_run:
-                _sqlite_backup_copy(src_info["db_path"], dst_db)
-                _write_cursor_acp_meta(dst_dir, cwd=cwd, title=best_title)
-        else:
-            if not cwd:
-                report["warnings"].append(
-                    f"Skipping Cursor ACP session {sid} ({best_title}): ACP meta.json is missing cwd."
-                )
-                continue
-            dst_dir = chats_root / _cursor_cwd_md5(cwd) / sid
-            dst_db = dst_dir / "store.db"
-            if not dry_run:
-                _sqlite_backup_copy(src_info["db_path"], dst_db)
-
-        if not dry_run:
-            sig = _cursor_sig_dict(src_info)
-            cursor_wm[sid] = {"cursor-cli": sig, "cursor-acp": sig}
-            state_dirty = True
-
-        report["synced"].append(
-            {
-                "conversation_id": sid,
-                "title": best_title,
-                "step_count": src_info["step_count"],
-                "turn_count": src_info["turn_count"],
-                "cwd": cwd,
-                "from": winner_label,
-                "to": [target_label],
-            }
-        )
-
-    if state_dirty and not dry_run:
-        save_sync_state(state_file, state)
     report["status"] = "dry-run" if dry_run else "ok"
     return report
 
@@ -3226,12 +4022,17 @@ def sync_t3_cursor_acp_sessions(
     state_file: Path,
     *,
     updated_acp_sids: set[str] | None = None,
+    refresh_acp_threads: bool = False,
     create_projects: bool,
     workspace_filter: str | None,
     dry_run: bool,
     limit: int = 0,
 ) -> dict[str, Any]:
-    """Import new and refresh progressed Cursor Agent CLI (ACP) sessions in T3 Code's sidebar via official RPCs."""
+    """Import new Cursor Agent CLI (ACP) sessions into T3 Code's sidebar via official RPCs.
+
+    Existing T3 ACP threads that have progressed locally are reported under `out_of_date_threads`
+    and only replaced (delete + re-import) when `refresh_acp_threads=True`.
+    """
     report: dict[str, Any] = {
         "status": "skipped",
         "instances": [],
@@ -3240,8 +4041,10 @@ def sync_t3_cursor_acp_sessions(
         "candidates": [],
         "imported_threads": [],
         "refreshed_threads": [],
+        "out_of_date_threads": [],
         "imported": 0,
         "refreshed": 0,
+        "out_of_date": 0,
         "already_imported": 0,
         "failed": 0,
         "warnings": [],
@@ -3289,7 +4092,9 @@ def sync_t3_cursor_acp_sessions(
         if added_any:
             projects = _read_t3_projects(base_dir)
 
-    matching_projects = [p for p in projects if matches_filter(p["workspace_root"])]
+    matching_projects = [
+        p for p in projects if matches_filter(p["workspace_root"]) and Path(p["workspace_root"]).is_dir()
+    ]
     report["projects"] = [p["workspace_root"] for p in matching_projects]
     if not matching_projects:
         report["warnings"].append(
@@ -3493,6 +4298,20 @@ def sync_t3_cursor_acp_sessions(
                     if not title and local_info and local_info["title"] != "(untitled)":
                         title = local_info["title"]
                     updated_at = str(sess.get("updatedAt") or "").strip()
+
+                    if needs_refresh and not refresh_acp_threads:
+                        report["out_of_date"] += 1
+                        report["out_of_date_threads"].append(
+                            {
+                                "sessionId": sid,
+                                "threadId": existing_tid,
+                                "title": title or "(untitled)",
+                                "projectPath": proj["workspace_root"],
+                                "instanceId": inst_id,
+                            }
+                        )
+                        continue
+
                     cand_entry: dict[str, Any] = {
                         "instanceId": inst_id,
                         "projectId": proj["id"],
@@ -3511,7 +4330,12 @@ def sync_t3_cursor_acp_sessions(
                     if limit > 0 and imported_so_far >= limit:
                         continue
 
-                    if needs_refresh and existing_tid:
+                    if needs_refresh and existing_tid and refresh_acp_threads:
+                        if _is_t3_thread_currently_running(base_dir, existing_tid):
+                            report["warnings"].append(
+                                f"Refusing to refresh Cursor thread {existing_tid} ({title or 'untitled'}): thread currently has an active run in T3 Code."
+                            )
+                            continue
                         try:
                             rpc.call(
                                 "orchestration.dispatchCommand",
@@ -3572,6 +4396,12 @@ def sync_t3_cursor_acp_sessions(
                             f"Failed importing Cursor ACP session {sid} ({title or 'untitled'}) into T3 Code: {exc}"
                         )
 
+    if report["out_of_date"] > 0:
+        report["warnings"].append(
+            f"{report['out_of_date']} existing Cursor ACP thread(s) in T3 Code have newer local turns. "
+            "Refreshing ACP threads requires deleting and re-importing them (which resets T3-only metadata like custom titles or pins), "
+            "so they were left untouched. Re-run with --refresh-acp-threads to replace them."
+        )
     if state_dirty and not dry_run:
         save_sync_state(state_file, state)
     report["status"] = "dry-run" if dry_run else "ok"
@@ -4308,9 +5138,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sync.add_argument("--include-empty", action="store_true", help="Include 0-step/0-turn untitled stub conversations")
     p_sync.add_argument(
-        "--prefer",
-        default=None,
-        help="Resolve diverged Antigravity or Cursor store conflicts in favor of this store label (e.g. antigravity-ide, antigravity-cli, cursor-cli, cursor-acp)",
+        "--refresh-acp-threads",
+        action="store_true",
+        help=(
+            "Opt in to deleting and re-importing existing idle Antigravity / Cursor ACP sidebar threads in T3 Code "
+            "that have newer local turns (never touches running threads; resets T3-only metadata like custom titles or pins)"
+        ),
     )
     p_sync.add_argument(
         "--acp-import-limit",
@@ -4476,6 +5309,16 @@ def _build_direction_summary(
                 moved_cur.setdefault((src_label, str(dst_label)), []).append(
                     f"{title} [{sid_short}, {turns_n} turns]"
                 )
+        for item in cur_sync.get("forked", []):
+            src_label = str(item.get("from") or "")
+            title = str(item.get("title") or "(untitled)")
+            sid_short = str(item.get("new_conversation_id") or "")[:8]
+            turns_n = int(item.get("turn_count") or 0)
+            for dst_label in item.get("to", []):
+                if dst_label != src_label:
+                    moved_cur.setdefault((src_label, str(dst_label)), []).append(
+                        f"{title} [{sid_short}, {turns_n} turns, kept both diverged copies]"
+                    )
         expected_cur: list[tuple[str, str]] = []
         if direction in ("two-way", "to-t3"):
             expected_cur.append(("cursor-cli", "cursor-acp"))
@@ -4538,6 +5381,16 @@ def _build_direction_summary(
                 moved_by_pair.setdefault((src_label, str(dst_label)), []).append(
                     f"{title} [{cid_short}, {steps} steps]"
                 )
+        for item in ag_sync.get("forked", []):
+            src_label = str(item.get("from") or "")
+            title = str(item.get("title") or "(untitled)")
+            cid_short = str(item.get("new_conversation_id") or "")[:8]
+            steps = int(item.get("step_count") or 0)
+            for dst_label in item.get("to", []):
+                if dst_label != src_label:
+                    moved_by_pair.setdefault((src_label, str(dst_label)), []).append(
+                        f"{title} [{cid_short}, {steps} steps, kept both diverged copies]"
+                    )
 
         # Ensure expected Antigravity store directions appear even when 0 chats moved.
         store_labels = [s["label"] for s in ag_sync.get("stores", [])]
@@ -4636,101 +5489,117 @@ def main(argv: list[str] | None = None) -> int:
         run_ag = "all" in wanted or "antigravity" in wanted
 
         summary: dict[str, Any] = {"direction": direction}
-        if t3_native_sources:
-            if direction == "from-t3":
-                summary["t3_native_import"] = {
-                    "status": "native-only",
-                    "providers": sorted(t3_native_sources),
-                    "t3_to_provider_note": "T3 -> Claude Code / Codex is already native (T3 runs against ~/.claude and ~/.codex); no extra import step needed for --direction from-t3.",
-                    "candidates": [],
-                    "imported_threads": [],
-                    "refreshed_threads": [],
-                    "imported": 0,
-                    "refreshed": 0,
-                    "skipped": 0,
-                    "projects_added": [],
-                    "warnings": [],
-                }
-            else:
-                summary["t3_native_import"] = sync_t3_native_providers(
-                    base_dir,
-                    claude_dir=claude_dir,
-                    codex_dir=codex_dir,
-                    enabled_sources=t3_native_sources,
-                    allow_mixed_project_import=args.allow_mixed_t3_import,
-                    create_projects=args.create_projects,
-                    workspace_filter=args.workspace,
-                    dry_run=args.dry_run,
-                )
-        if run_cursor:
-            summary["cursor_sync"] = sync_cursor_stores(
-                cursor_dir,
-                base_dir,
-                state_file,
-                direction=direction,
-                workspace_filter=args.workspace,
-                include_empty=args.include_empty,
-                prefer_label=args.prefer,
-                dry_run=args.dry_run,
-            )
-            if direction in ("two-way", "to-t3"):
-                updated_acp_sids = {
-                    str(item.get("conversation_id") or "")
-                    for item in summary["cursor_sync"].get("synced", [])
-                    if "cursor-acp" in item.get("to", [])
-                }
-                updated_acp_sids.discard("")
-                summary["cursor_t3_import"] = sync_t3_cursor_acp_sessions(
-                    base_dir,
+        lock_path = state_file.parent / ".t3-chat-sync.lock"
+        with _sync_file_lock(lock_path, shared=args.dry_run):
+            if t3_native_sources:
+                if direction == "from-t3":
+                    summary["t3_native_import"] = {
+                        "status": "native-only",
+                        "providers": sorted(t3_native_sources),
+                        "t3_to_provider_note": "T3 -> Claude Code / Codex is already native (T3 runs against ~/.claude and ~/.codex); no extra import step needed for --direction from-t3.",
+                        "candidates": [],
+                        "imported_threads": [],
+                        "refreshed_threads": [],
+                        "out_of_date_threads": [],
+                        "imported": 0,
+                        "refreshed": 0,
+                        "out_of_date": 0,
+                        "skipped": 0,
+                        "projects_added": [],
+                        "warnings": [],
+                    }
+                else:
+                    summary["t3_native_import"] = sync_t3_native_providers(
+                        base_dir,
+                        claude_dir=claude_dir,
+                        codex_dir=codex_dir,
+                        enabled_sources=t3_native_sources,
+                        allow_mixed_project_import=args.allow_mixed_t3_import,
+                        create_projects=args.create_projects,
+                        workspace_filter=args.workspace,
+                        dry_run=args.dry_run,
+                    )
+            if run_cursor:
+                summary["cursor_sync"] = sync_cursor_stores(
                     cursor_dir,
-                    state_file,
-                    updated_acp_sids=updated_acp_sids,
-                    create_projects=args.create_projects,
-                    workspace_filter=args.workspace,
-                    dry_run=args.dry_run,
-                    limit=args.acp_import_limit,
-                )
-        if run_ag:
-            summary["antigravity_sync"] = sync_antigravity_stores(
-                ag_stores,
-                state_file,
-                direction=direction,
-                workspace_filter=args.workspace,
-                include_empty=args.include_empty,
-                prefer_label=args.prefer,
-                dry_run=args.dry_run,
-            )
-            if not args.antigravity_store and direction in ("two-way", "to-t3"):
-                non_ide_labels = {s.label for s in ag_stores if not _is_antigravity_ide_store(s)}
-                updated_cli_cids = {
-                    str(item.get("conversation_id") or "")
-                    for item in summary["antigravity_sync"].get("synced", [])
-                    if any(dst in non_ide_labels for dst in item.get("to", []))
-                }
-                updated_cli_cids.discard("")
-                summary["antigravity_t3_import"] = sync_t3_antigravity_acp_sessions(
                     base_dir,
+                    state_file,
+                    direction=direction,
+                    workspace_filter=args.workspace,
+                    include_empty=args.include_empty,
+                    dry_run=args.dry_run,
+                )
+                if direction in ("two-way", "to-t3"):
+                    updated_acp_sids = {
+                        str(item.get("conversation_id") or "")
+                        for item in summary["cursor_sync"].get("synced", [])
+                        if "cursor-acp" in item.get("to", [])
+                    } | {
+                        str(item.get("new_conversation_id") or "")
+                        for item in summary["cursor_sync"].get("forked", [])
+                        if "cursor-acp" in item.get("to", [])
+                    }
+                    updated_acp_sids.discard("")
+                    summary["cursor_t3_import"] = sync_t3_cursor_acp_sessions(
+                        base_dir,
+                        cursor_dir,
+                        state_file,
+                        updated_acp_sids=updated_acp_sids,
+                        refresh_acp_threads=args.refresh_acp_threads,
+                        create_projects=args.create_projects,
+                        workspace_filter=args.workspace,
+                        dry_run=args.dry_run,
+                        limit=args.acp_import_limit,
+                    )
+            if run_ag:
+                summary["antigravity_sync"] = sync_antigravity_stores(
                     ag_stores,
                     state_file,
-                    updated_cli_cids=updated_cli_cids,
-                    create_projects=args.create_projects,
+                    base_dir=base_dir,
+                    direction=direction,
                     workspace_filter=args.workspace,
+                    include_empty=args.include_empty,
                     dry_run=args.dry_run,
-                    limit=args.acp_import_limit,
                 )
-                if not args.dry_run:
-                    touched_cids = {
+                if not args.antigravity_store and direction in ("two-way", "to-t3"):
+                    non_ide_labels = {s.label for s in ag_stores if not _is_antigravity_ide_store(s)}
+                    updated_cli_cids = {
                         str(item.get("conversation_id") or "")
                         for item in summary["antigravity_sync"].get("synced", [])
+                        if any(dst in non_ide_labels for dst in item.get("to", []))
                     } | {
-                        str(item.get("sessionId") or "")
-                        for item in summary["antigravity_t3_import"].get("imported_threads", [])
-                    } | {
-                        str(item.get("sessionId") or "")
-                        for item in summary["antigravity_t3_import"].get("refreshed_threads", [])
+                        str(item.get("cli_conversation_id") or "")
+                        for item in summary["antigravity_sync"].get("forked", [])
+                        if any(dst in non_ide_labels for dst in item.get("to", []))
                     }
-                    touched_cids.discard("")
-                    _refresh_antigravity_watermarks_after_acp(ag_stores, state_file, touched_cids)
+                    updated_cli_cids.discard("")
+                    summary["antigravity_t3_import"] = sync_t3_antigravity_acp_sessions(
+                        base_dir,
+                        ag_stores,
+                        state_file,
+                        updated_cli_cids=updated_cli_cids,
+                        refresh_acp_threads=args.refresh_acp_threads,
+                        create_projects=args.create_projects,
+                        workspace_filter=args.workspace,
+                        dry_run=args.dry_run,
+                        limit=args.acp_import_limit,
+                    )
+                    if not args.dry_run:
+                        touched_cids = {
+                            str(item.get("conversation_id") or "")
+                            for item in summary["antigravity_sync"].get("synced", [])
+                        } | {
+                            str(item.get("cli_conversation_id") or "")
+                            for item in summary["antigravity_sync"].get("forked", [])
+                        } | {
+                            str(item.get("sessionId") or "")
+                            for item in summary["antigravity_t3_import"].get("imported_threads", [])
+                        } | {
+                            str(item.get("sessionId") or "")
+                            for item in summary["antigravity_t3_import"].get("refreshed_threads", [])
+                        }
+                        touched_cids.discard("")
+                        _refresh_antigravity_watermarks_after_acp(ag_stores, state_file, touched_cids)
 
         summary["directions"] = _build_direction_summary(
             summary,
@@ -4755,27 +5624,30 @@ def main(argv: list[str] | None = None) -> int:
             parts = [f"direction={direction}"]
             if t3_imp:
                 parts.append(
-                    f"t3-import(imported={t3_imp['imported']}, updated={t3_imp.get('refreshed', 0)}, skipped={t3_imp['skipped']})"
+                    f"t3-import(imported={t3_imp['imported']}, updated={t3_imp.get('refreshed', 0)}, "
+                    f"out_of_date={t3_imp.get('out_of_date', 0)}, skipped={t3_imp['skipped']})"
                 )
             if cur_sync:
                 parts.append(
-                    f"cursor(synced={len(cur_sync['synced'])}, up_to_date={cur_sync['up_to_date']}, conflicts={len(cur_sync['conflicts'])})"
+                    f"cursor(synced={len(cur_sync['synced'])}, forked={len(cur_sync.get('forked', []))}, "
+                    f"up_to_date={cur_sync['up_to_date']}, skipped_active={cur_sync.get('skipped_active', 0)})"
                 )
             if cur_t3:
                 parts.append(
                     f"cursor-t3(imported={cur_t3['imported']}, updated={cur_t3.get('refreshed', 0)}, "
-                    f"already_in_t3={cur_t3['already_imported']}, failed={cur_t3['failed']})"
+                    f"out_of_date={cur_t3.get('out_of_date', 0)}, already_in_t3={cur_t3['already_imported']}, failed={cur_t3['failed']})"
                 )
             if ag_sync:
                 parts.append(
-                    f"antigravity(synced={len(ag_sync['synced'])}, migrated={ag_sync.get('migrated_collisions', 0)}, "
+                    f"antigravity(synced={len(ag_sync['synced'])}, forked={len(ag_sync.get('forked', []))}, "
+                    f"migrated={ag_sync.get('migrated_collisions', 0)}, "
                     f"normalized={ag_sync.get('metadata_normalized', 0)}, "
-                    f"up_to_date={ag_sync['up_to_date']}, conflicts={len(ag_sync['conflicts'])})"
+                    f"up_to_date={ag_sync['up_to_date']}, skipped_active={ag_sync.get('skipped_active', 0)})"
                 )
             if ag_t3:
                 parts.append(
                     f"antigravity-t3(imported={ag_t3['imported']}, updated={ag_t3.get('refreshed', 0)}, "
-                    f"already_in_t3={ag_t3['already_imported']}, failed={ag_t3['failed']})"
+                    f"out_of_date={ag_t3.get('out_of_date', 0)}, already_in_t3={ag_t3['already_imported']}, failed={ag_t3['failed']})"
                 )
             print("t3-chat-sync: " + ", ".join(parts))
             return 0
@@ -4785,7 +5657,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {t3_imp['t3_to_provider_note']}")
             print(
                 f"  Candidates: {len(t3_imp['candidates'])} | Imported: {t3_imp['imported']} | "
-                f"Updated: {t3_imp.get('refreshed', 0)} | Skipped: {t3_imp['skipped']}"
+                f"Updated: {t3_imp.get('refreshed', 0)} | Out of date: {t3_imp.get('out_of_date', 0)} | Skipped: {t3_imp['skipped']}"
             )
             for c in t3_imp["candidates"]:
                 print(
@@ -4795,6 +5667,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"    + [{th['provider']}] {th['title']} ({th['projectPath']}) -> {th['threadId']}")
             for th in t3_imp.get("refreshed_threads", []):
                 print(f"    ~ [{th['provider']}] {th['title']} ({th['projectPath']}) -> {th['threadId']} [updated]")
+            for th in t3_imp.get("out_of_date_threads", []):
+                reason = f" — {th['reason']}" if th.get("reason") else ""
+                print(f"    ! [{th['provider']}] {th['title']} ({th['projectPath']}) -> {th['threadId']} [out of date]{reason}")
             for w in t3_imp["warnings"]:
                 print(f"  Note: {w}")
 
@@ -4803,29 +5678,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[Cursor store sync] status={cur_sync['status']} direction={direction}")
             print(f"  Stores: {store_labels}")
             print(
-                f"  Synced: {len(cur_sync['synced'])} | Up to date: {cur_sync['up_to_date']} | "
-                f"Conflicts: {len(cur_sync['conflicts'])} | Skipped empty: {cur_sync['skipped_empty']}"
+                f"  Synced: {len(cur_sync['synced'])} | Forked (kept both): {len(cur_sync.get('forked', []))} | "
+                f"Up to date: {cur_sync['up_to_date']} | Skipped active: {cur_sync.get('skipped_active', 0)} | "
+                f"Skipped empty: {cur_sync['skipped_empty']}"
             )
             for item in cur_sync["synced"]:
                 print(
                     f"    - {item['conversation_id']} ({item['turn_count']} turns): "
                     f"{item['from']} -> {', '.join(item['to'])} | {item['title']}"
                 )
-            for conf in cur_sync["conflicts"]:
-                desc = ", ".join(f"{s['label']}={s['step_count']} steps" for s in conf["stores"])
-                print(f"    ! CONFLICT {conf['conversation_id']} ({conf['title']}): {desc} — {conf['resolution']}")
-                for s in conf["stores"]:
-                    print(f"      * {s['label']} ({s['step_count']} steps):")
-                    print(f"          last user prompt: {s.get('last_user_prompt') or '(unavailable)'}")
-                    last_steps = s.get("last_steps") or []
-                    if last_steps:
-                        print("          last steps:")
-                        for st in last_steps:
-                            idx = st.get("step_index")
-                            idx_prefix = f"#{idx} " if idx is not None else ""
-                            print(f"            - [{idx_prefix}{st.get('type')}] {st.get('summary')}")
-                    else:
-                        print("          last steps: (transcript unavailable)")
+            for item in cur_sync.get("forked", []):
+                print(
+                    f"    + FORKED {item['original_conversation_id']} -> {item['new_conversation_id']} "
+                    f"({item['turn_count']} turns, kept both): {item['from']} -> {', '.join(item['to'])} | {item['title']}"
+                )
             for w in cur_sync["warnings"]:
                 print(f"  Note: {w}")
 
@@ -4837,7 +5703,8 @@ def main(argv: list[str] | None = None) -> int:
                 ready_new = sum(1 for c in cur_t3["candidates"] if c.get("action") != "refresh")
                 ready_upd = sum(1 for c in cur_t3["candidates"] if c.get("action") == "refresh")
                 print(
-                    f"  Ready to import: {ready_new} | Ready to update: {ready_upd} | Already up to date in T3: {cur_t3['already_imported']}"
+                    f"  Ready to import: {ready_new} | Ready to update: {ready_upd} | "
+                    f"Out of date (kept): {cur_t3.get('out_of_date', 0)} | Already up to date in T3: {cur_t3['already_imported']}"
                 )
                 for cand in cur_t3["candidates"]:
                     tag = " [update]" if cand.get("action") == "refresh" else ""
@@ -4845,12 +5712,15 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(
                     f"  Imported: {cur_t3['imported']} | Updated: {cur_t3.get('refreshed', 0)} | "
+                    f"Out of date (kept): {cur_t3.get('out_of_date', 0)} | "
                     f"Already up to date in T3: {cur_t3['already_imported']} | Failed: {cur_t3['failed']}"
                 )
                 for item in cur_t3["imported_threads"]:
                     print(f"    + {item['title']} -> {item['threadId']} (session={item['sessionId']})")
                 for item in cur_t3.get("refreshed_threads", []):
                     print(f"    ~ {item['title']} -> {item['threadId']} (session={item['sessionId']}) [updated]")
+            for item in cur_t3.get("out_of_date_threads", []):
+                print(f"    ! {item['title']} -> {item['threadId']} (session={item['sessionId']}) [out of date; pass --refresh-acp-threads to replace]")
             for w in cur_t3["warnings"]:
                 print(f"  Note: {w}")
 
@@ -4859,27 +5729,22 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[Antigravity store sync] status={ag_sync['status']} direction={direction}")
             print(f"  Stores: {store_labels}")
             print(
-                f"  Synced: {len(ag_sync['synced'])} | Migrated ID collisions: {ag_sync.get('migrated_collisions', 0)} | "
+                f"  Synced: {len(ag_sync['synced'])} | Forked (kept both): {len(ag_sync.get('forked', []))} | "
+                f"Migrated ID collisions: {ag_sync.get('migrated_collisions', 0)} | "
                 f"Metadata normalized: {ag_sync.get('metadata_normalized', 0)} | "
-                f"Up to date: {ag_sync['up_to_date']} | Conflicts: {len(ag_sync['conflicts'])} | Skipped empty: {ag_sync['skipped_empty']}"
+                f"Up to date: {ag_sync['up_to_date']} | Skipped active: {ag_sync.get('skipped_active', 0)} | "
+                f"Skipped empty: {ag_sync['skipped_empty']}"
             )
             for item in ag_sync["synced"]:
-                print(f"    - {item['conversation_id']} ({item['step_count']} steps): {item['from']} -> {', '.join(item['to'])} | {item['title']}")
-            for conf in ag_sync["conflicts"]:
-                desc = ", ".join(f"{s['label']}={s['step_count']} steps" for s in conf["stores"])
-                print(f"    ! CONFLICT {conf['conversation_id']} ({conf['title']}): {desc} — {conf['resolution']}")
-                for s in conf["stores"]:
-                    print(f"      * {s['label']} ({s['step_count']} steps):")
-                    print(f"          last user prompt: {s.get('last_user_prompt') or '(unavailable)'}")
-                    last_steps = s.get("last_steps") or []
-                    if last_steps:
-                        print("          last steps:")
-                        for st in last_steps:
-                            idx = st.get("step_index")
-                            idx_prefix = f"#{idx} " if idx is not None else ""
-                            print(f"            - [{idx_prefix}{st.get('type')}] {st.get('summary')}")
-                    else:
-                        print("          last steps: (transcript unavailable)")
+                print(
+                    f"    - {item['conversation_id']} ({item['step_count']} steps): "
+                    f"{item['from']} -> {', '.join(item['to'])} | {item['title']}"
+                )
+            for item in ag_sync.get("forked", []):
+                print(
+                    f"    + FORKED {item['original_conversation_id']} -> {item['new_conversation_id']} "
+                    f"({item['step_count']} steps, kept both): {item['from']} -> {', '.join(item['to'])} | {item['title']}"
+                )
             for w in ag_sync["warnings"]:
                 print(f"  Note: {w}")
 
@@ -4891,7 +5756,8 @@ def main(argv: list[str] | None = None) -> int:
                 ready_new = sum(1 for c in ag_t3["candidates"] if c.get("action") != "refresh")
                 ready_upd = sum(1 for c in ag_t3["candidates"] if c.get("action") == "refresh")
                 print(
-                    f"  Ready to import: {ready_new} | Ready to update: {ready_upd} | Already up to date in T3: {ag_t3['already_imported']}"
+                    f"  Ready to import: {ready_new} | Ready to update: {ready_upd} | "
+                    f"Out of date (kept): {ag_t3.get('out_of_date', 0)} | Already up to date in T3: {ag_t3['already_imported']}"
                 )
                 for cand in ag_t3["candidates"]:
                     tag = " [update]" if cand.get("action") == "refresh" else ""
@@ -4899,12 +5765,15 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(
                     f"  Imported: {ag_t3['imported']} | Updated: {ag_t3.get('refreshed', 0)} | "
+                    f"Out of date (kept): {ag_t3.get('out_of_date', 0)} | "
                     f"Already up to date in T3: {ag_t3['already_imported']} | Failed: {ag_t3['failed']}"
                 )
                 for item in ag_t3["imported_threads"]:
                     print(f"    + {item['title']} -> {item['threadId']} (session={item['sessionId']})")
                 for item in ag_t3.get("refreshed_threads", []):
                     print(f"    ~ {item['title']} -> {item['threadId']} (session={item['sessionId']}) [updated]")
+            for item in ag_t3.get("out_of_date_threads", []):
+                print(f"    ! {item['title']} -> {item['threadId']} (session={item['sessionId']}) [out of date; pass --refresh-acp-threads to replace]")
             for w in ag_t3["warnings"]:
                 print(f"  Note: {w}")
 
@@ -4933,7 +5802,7 @@ def main(argv: list[str] | None = None) -> int:
         if ag_sync and (
             any(
                 any(dst in ("antigravity-ide", "antigravity-ide-alt") for dst in item["to"])
-                for item in ag_sync["synced"]
+                for item in ag_sync["synced"] + ag_sync.get("forked", [])
             )
             or ag_sync.get("migrated_collisions", 0) > 0
             or ag_sync.get("metadata_normalized", 0) > 0

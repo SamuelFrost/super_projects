@@ -48,24 +48,20 @@ run_startup_chat_sync_inner() {
     echo "t3-chat-sync startup sync skipped: all provider toggles are false."
     return 0
   fi
-  t3-chat-sync sync --providers "$providers" --create-projects --quiet || true
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 45s t3-chat-sync sync --providers "$providers" --create-projects --quiet || true
+  else
+    t3-chat-sync sync --providers "$providers" --create-projects --quiet || true
+  fi
 }
 
 run_startup_chat_sync() {
   if [ "$t3_auto_sync_chats" != "true" ]; then
     return 0
   fi
-  if command -v flock >/dev/null 2>&1; then
-    (
-      umask 077
-      exec 8>/tmp/t3-chat-sync.lock
-      if flock -w 30 8; then
-        run_startup_chat_sync_inner
-      fi
-    ) || true
-  else
-    run_startup_chat_sync_inner
-  fi
+  # t3-chat-sync acquires its own per-base-dir advisory file lock so manual
+  # and automatic runs serialize without deadlocking against a wrapper lock.
+  run_startup_chat_sync_inner
 }
 
 apply_environment_name() {
@@ -116,6 +112,10 @@ run_t3_connect_logic() {
     req_json=$(t3 connect request status --json 2>/dev/null || true)
     if printf '%s' "$req_json" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"(pending|approved)"'; then
       t3 connect request status || true
+      return 0
+    fi
+    if printf '%s' "$req_json" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"(rejected|cancelled|canceled|denied)"'; then
+      echo "T3 Connect: previous enrollment request was rejected/cancelled; skipping automatic retry (run 't3 connect --for <email>' manually to request again)."
       return 0
     fi
 
@@ -185,12 +185,16 @@ if command -v curl >/dev/null 2>&1 && curl -fsS -o /dev/null "http://127.0.0.1:$
   exit 0
 fi
 
+# Create the log file privately (0600) without applying umask 077 to `t3 serve`
+# or the terminals and processes it spawns.
 (
   umask 077
-  nohup bash -c "$t3_start_command" >/tmp/t3-code.log 2>&1 </dev/null &
-  echo $! >/tmp/t3-code.pid
+  : >/tmp/t3-code.log
+  : >/tmp/t3-code.pid
 )
-t3_pid=$(cat /tmp/t3-code.pid)
+nohup bash -c "$t3_start_command" >/tmp/t3-code.log 2>&1 </dev/null &
+t3_pid=$!
+printf '%s\n' "$t3_pid" >/tmp/t3-code.pid
 rm -f /tmp/t3-code.pid
 
 ready=false

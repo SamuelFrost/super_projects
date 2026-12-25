@@ -4,6 +4,7 @@ inherits:
     - pstack
   skills:
     - build_customized_agent_profile_from_attributes
+    - sync_agent_chats
     - modern_web_guidance
     - chrome_extensions_guidance
   mcps:

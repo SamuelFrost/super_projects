@@ -1,0 +1,141 @@
+---
+name: sync-agent-chats
+description: Synchronize local agent chat history across T3 Code, Antigravity IDE/CLI, Claude Code, and Codex, or search and hand off conversation context between tools. Trigger when the user asks to sync chats, import chat history into T3 Code, bring T3 Code chats back into Antigravity IDE/CLI, search conversations across tools, or continue a conversation from another agent tool.
+---
+
+# Sync Agent Chats (`t3-chat-sync`)
+
+Use `/usr/local/bin/t3-chat-sync` to synchronize chat histories between T3 Code and local agent providers without hacking T3 Code's internal SQLite event tables or touching auth credentials.
+
+## Required interactive workflow
+
+### 1. Ask sync scope and direction before running a live sync
+
+Unless the user already specified the exact scope and direction in their request, ask them which mode they want before modifying any stores:
+
+1. **All-direction full sync (recommended):** Sync all local coding agents (Claude Code, Codex, Pi, Antigravity IDE/CLI) into T3 Code, and sync T3 Code / Antigravity CLI back to all local coding agents so every tool is up to date (`t3-chat-sync sync --direction two-way --create-projects`).
+2. **Specific two-way sync(s):** Choose specific provider(s) for two-way sync (for example `--providers antigravity` or `--providers claude,codex`, optionally scoped with `--workspace /workspaces`).
+3. **One-way import:**
+   - **Coding agents → T3 Code (`--direction to-t3`):** Imports Claude Code, Codex, Pi, and Antigravity IDE/CLI chats into T3 Code without modifying Antigravity IDE stores.
+   - **T3 Code → local coding agents (`--direction from-t3`):** Copies Antigravity CLI / T3 ACP chats back into Antigravity IDE without importing into T3 Code (T3 Code → Claude Code / Codex is already native because T3 Code writes directly to `~/.claude` and `~/.codex`).
+4. **Read-only inspect or cross-provider handoff:** Search/read chats (`list`, `search`, `show`) or seed a new thread in a different provider (`handoff`).
+
+### 2. Explain limits and how to expand them upfront
+
+Whenever asking for sync scope (or when the user asks about limits), briefly tell them what limits apply and how to expand them:
+
+- **Claude Code / Codex / Pi → T3 Code (`agentSessions.import`):**
+  - **Chat length:** T3 Code imports up to **200 messages per thread** (the first user message plus the latest 199 messages; T3 inserts a `system_notice` if earlier messages were omitted). Native `~/.claude`, `~/.codex`, and `~/.pi` transcripts stay completely untruncated; read or hand off full history with `t3-chat-sync show <ref> --max-turns 0 --max-chars 100000`.
+  - **Chat count:** T3 Code scans up to **5,000** metadata transcripts (up to 20,000 files) per scan.
+  - **Mixed projects:** T3 Code `0.1.17`'s `agentSessions.import` imports all providers in a project together; when syncing a subset of providers on a mixed project, pass `--allow-mixed-t3-import` if you want all providers in that project imported.
+- **Antigravity store sync (`antigravity-ide` ↔ `antigravity-cli` ↔ T3 ACP):**
+  - **Chat length and count:** **No length or chat-count limit** (full native SQLite conversation databases are backed up intact).
+  - **Empty stubs:** 0-step untitled conversations are skipped by default; include them with `--include-empty`.
+- **Antigravity → T3 Code sidebar (`server.importAcpRegistrySession`):**
+  - **Chat length and count:** Full native history, **unlimited by default** (`--acp-import-limit 0`, up to 20 pages × 256 sessions = 5,120 sessions per project). Pass `--acp-import-limit <N>` to cap how many sessions import/refresh per run.
+  - **Progressed chats brought up to date by default:** When an already-imported Antigravity, Claude Code, or Codex thread has progressed outside T3 Code (and is not currently running or archived), `t3-chat-sync` automatically refreshes its T3 Code sidebar thread via official T3 Code RPCs (`thread.delete` + re-import) so all synced chats stay up to date.
+- **Cross-provider inspection and handoff (`list`, `search`, `show`, `handoff`):**
+  - `list` defaults to 25 chats (`--limit 0` for all).
+  - `search` defaults to 20 matches (`--limit 0` for all).
+  - `show` and `handoff` default to 12 recent turns and 12,000 characters (`--max-turns 0` for all turns, plus a higher `--max-chars <N>`).
+
+### 3. Preview and handle sandbox / conflicts safely
+
+- **Sandbox check (Antigravity IDE):** Inside Antigravity IDE's sandboxed terminal, `t3-chat-sync` may be blocked from reaching `127.0.0.1:3773` (T3 Code) or reading `~/.gemini/antigravity-cli`, causing `status=skipped` or missing stores. If you see skipped stores or connection errors inside a sandboxed shell, re-run `t3-chat-sync` outside the sandbox with local access so it can reach both `~/.gemini/*` stores and `t3 serve`.
+- Run `--dry-run` before resolving any diverged Antigravity conversation with `--prefer <store-label>`, and ask the user before overwriting a diverged conversation. When asking the user which copy to keep, always include the conversation **title** (and ID), and for **each conflicting store** show its step count, **last user prompt**, and **last couple of steps** (printed directly under each `! CONFLICT` in `t3-chat-sync sync --dry-run` and in `--json` under `antigravity_sync.conflicts[].stores[]`). (Note: running `/sync-agent-chats` from inside an active Antigravity IDE chat and then continuing that same chat in T3 Code can produce a 1-turn divergence on that conversation because the IDE writes its closing reply after sync finishes; resolve it with `--prefer antigravity-cli` or `--prefer antigravity-ide`.)
+- Before calling `t3-chat-sync handoff` (without `--dry-run`), confirm with the user because seeding a thread via `t3 thread start` or `ConversationService/CreateConversation` submits an initial prompt to a model.
+- Never copy or expose credentials, pairing tokens, or `secrets/` files when troubleshooting sync.
+
+### 4. Required post-sync report
+
+After running a live sync, **always** report all three sections clearly (using `t3-chat-sync sync`'s `[Summary by direction]` / `--json` `directions` and `scopes` output):
+
+1. **Every synchronized direction and its moved chat titles:**
+   - List each direction that ran (for example `Claude Code -> T3 Code`, `Codex -> T3 Code`, `Pi -> T3 Code`, `T3 Code -> Claude Code / Codex`, `antigravity-ide -> antigravity-cli`, `antigravity-cli -> antigravity-ide`, `Antigravity -> T3 Code sidebar`).
+   - Under each direction, list the **titles of all moved or imported chats** (or explicitly state `0 moved (already up to date)` or `native — already shared`).
+2. **Whether to reload or reopen the IDE / interface:**
+   - **Antigravity IDE (host Remote-Containers or container desktop):** Whenever chats synced into `antigravity-ide` or had project metadata normalized, tell the user to run **`Developer: Reload Window`** (or close and reopen the IDE window) so `agy --hub` reloads its sidebar cache. (Note: host Antigravity IDE shares the container's `~/.gemini/antigravity` when attached to the devcontainer via Remote-Containers; an unattached local host window reads the host machine's own `~/.gemini/antigravity`.)
+   - **T3 Code (Web UI or Desktop App):** If threads were imported into T3 Code, tell the user to refresh/reload the UI if newly imported threads do not appear immediately.
+   - **CLIs (`agy`, `claude`, `codex`):** No window reload needed — start a new session or resume (`agy`, `claude --resume`, `codex resume`) to see synced chats.
+3. **Which workspace or project to open to see scoped chat histories:**
+   - **T3 Code (**Projects**):** List the exact registered project paths (for example `/workspaces`). Note that imported Claude Code, Codex, and Pi threads appear under that project's **Settled** section if collapsed, while imported Antigravity ACP threads appear in that project's sidebar.
+   - **Antigravity IDE (**Projects / Workspaces**):** List the exact projects from `~/.gemini/config/projects/*.json` (for example opening folder `/workspaces` shows chats belonging to the `workspaces` project; CLI/T3 chats whose workspace path does not match a registered IDE folder appear under **`CLI Project`**).
+   - **Claude Code & Codex (**Working Directory**):** Chats are scoped to the working directory where they were created (for example run `claude --resume` or `codex resume` from `/workspaces`).
+
+## What syncs automatically (same-provider)
+
+- **Claude Code (`~/.claude`), Codex (`~/.codex`), and Pi (`~/.pi`) ↔ T3 Code:**
+  - **T3 → Claude / Codex** is already native because T3 Code runs against `CLAUDE_CONFIG_DIR` (`~/.claude`) and `CODEX_HOME` (`~/.codex`).
+  - **Claude / Codex / Pi → T3** uses T3 Code's official `t3 auth session issue` (revoked immediately after) and WebSocket RPC (`agentSessions.scan` + `agentSessions.import`) against the live local `t3 serve` instance.
+- **Antigravity (all local variants combined: `~/.gemini/antigravity`, `~/.gemini/antigravity-ide`, `~/.gemini/antigravity-cli`, and `~/.t3/userdata/providers/antigravity/*/antigravity-acp`) ↔ T3 Code sidebar:**
+  - Copies native `conversations/<id>.db` via SQLite's online backup API (`sqlite3.Connection.backup()`), copies `brain/<id>/` and `annotations/<id>.pbtxt`, upserts `conversation_summaries.db`, pairs IDE and CLI/T3 copies under distinct deterministic UUIDs (tracked in `antigravity_links` in `~/.t3/userdata/super-projects-chat-sync-state.json`) so `agy --hub`'s cross-store summary reconciler never overwrites IDE chats with `source=CORTEX_TRAJECTORY_SOURCE_CLI` (which Antigravity IDE's sidebar filters out as external), resolves `"default-cli-project"` to the workspace's Antigravity IDE project UUID from `~/.gemini/config/projects/*.json` (updating `project_id`, `trajectory_meta`, `trajectory_metadata_blob`, and `agyhub_summaries_proto.pb`), and tracks per-store watermarks using the actual `steps`-table row count and SHA-256 hash.
+  - Imports synced Antigravity CLI and Antigravity IDE conversations directly into T3 Code's sidebar via T3 Code's official ACP registry RPCs (`server.listAcpRegistrySessions` + `server.importAcpRegistrySession`) for every enabled Antigravity ACP provider (such as `acpRegistry_antigravity_cli_acp` running `agy acp`), producing native resumable T3 threads.
+  - Standalone Gemini CLI (`~/.gemini/tmp/...`) is separate from Antigravity CLI (`~/.gemini/antigravity-cli`).
+
+## Command reference
+
+### 1. Synchronize chats
+
+```sh
+# Preview full all-direction sync
+t3-chat-sync sync --dry-run
+
+# All-direction full two-way sync (auto-registers missing T3 projects)
+t3-chat-sync sync --direction two-way --create-projects
+
+# One-way import into T3 Code only (does not write into Antigravity IDE)
+t3-chat-sync sync --direction to-t3 --create-projects
+
+# One-way sync from T3 Code / Antigravity CLI back to Antigravity IDE only
+t3-chat-sync sync --direction from-t3
+
+# Specific provider(s) and/or workspace
+t3-chat-sync sync --providers antigravity --workspace /workspaces
+t3-chat-sync sync --providers claude,codex --create-projects
+t3-chat-sync sync --providers claude --allow-mixed-t3-import --create-projects
+
+# Expand or cap optional flags
+t3-chat-sync sync --include-empty --acp-import-limit 0 --create-projects
+t3-chat-sync sync --json --create-projects
+```
+
+### 2. List, search, and inspect chats across all local tools (cross-provider, read-only)
+
+```sh
+# List chats across T3 Code, Antigravity IDE/CLI/T3, Claude Code, and Codex (--limit 0 for all)
+t3-chat-sync list --limit 25
+
+# Search titles, workspaces, and transcripts across all providers (--limit 0 for all)
+t3-chat-sync search "caddy"
+
+# Read a formatted Markdown transcript from any provider (--max-turns 0 for all turns)
+t3-chat-sync show antigravity-ide:<conversation-id> --max-turns 12 --max-chars 12000
+t3-chat-sync show t3:<thread-id> --max-turns 0 --max-chars 100000
+```
+
+### 3. Hand off a chat across different providers
+
+```sh
+# Preview the handoff first (does not call any model or create a thread)
+t3-chat-sync handoff --from antigravity-ide:<id> --to t3 --project /workspaces --dry-run
+
+# Create a new T3 Code thread seeded with the transcript (uses official `t3 thread start`)
+t3-chat-sync handoff --from antigravity-ide:<id> --to t3 --project /workspaces \
+  --max-turns 0 --max-chars 50000 \
+  --prompt "Continue implementing the remaining tasks from this conversation."
+
+# Seed a new Antigravity IDE conversation from a T3/Claude/Codex chat (uses ConversationService when inside Antigravity)
+t3-chat-sync handoff --from t3:<thread-id> --to antigravity
+```
+
+## Optional automatic sync on startup and IDE attach
+
+To synchronize agent chat histories automatically both when the devcontainer starts (`super-projects-startup` → `start-t3-code`) and when an IDE (such as host Antigravity IDE) attaches/reopens the devcontainer (`devcontainer.json` `postAttachCommand` → `start-t3-code --sync-chats`), enable the master flag in `.devcontainer/config/t3-code/t3-code.config.override.yaml` and optionally limit which providers sync:
+
+```yaml
+t3_auto_sync_agent_chat_histories_on_startup: true
+t3_auto_sync_claude_code_chat_history_on_startup: true
+t3_auto_sync_codex_chat_history_on_startup: true
+t3_auto_sync_pi_chat_history_on_startup: true
+t3_auto_sync_antigravity_chat_histories_on_startup: true
+```

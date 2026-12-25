@@ -51,6 +51,11 @@ remote_connect_hint="false"
 auto_request_remote_connect="false"
 remote_connect_email="git"
 extra_ca_certs=""
+t3_auto_sync_agent_chat_histories_on_startup="false"
+t3_auto_sync_claude_code_chat_history_on_startup="true"
+t3_auto_sync_codex_chat_history_on_startup="true"
+t3_auto_sync_pi_chat_history_on_startup="true"
+t3_auto_sync_antigravity_chat_histories_on_startup="true"
 
 trim_ws() {
   _tw=$1
@@ -121,6 +126,11 @@ load_config_file() {
       auto_request_remote_connect) auto_request_remote_connect=$_val ;;
       remote_connect_email) remote_connect_email=$_val ;;
       extra_ca_certs) extra_ca_certs=$_val ;;
+      t3_auto_sync_agent_chat_histories_on_startup) t3_auto_sync_agent_chat_histories_on_startup=$_val ;;
+      t3_auto_sync_claude_code_chat_history_on_startup) t3_auto_sync_claude_code_chat_history_on_startup=$_val ;;
+      t3_auto_sync_codex_chat_history_on_startup) t3_auto_sync_codex_chat_history_on_startup=$_val ;;
+      t3_auto_sync_pi_chat_history_on_startup) t3_auto_sync_pi_chat_history_on_startup=$_val ;;
+      t3_auto_sync_antigravity_chat_histories_on_startup) t3_auto_sync_antigravity_chat_histories_on_startup=$_val ;;
       *)
         printf 't3-code: unknown key "%s" in %s:%s\n' "$_key" "$_cfg" "$_lineno" >&2
         exit 1
@@ -154,6 +164,23 @@ case "$auto_request_remote_connect" in
     exit 1
     ;;
 esac
+
+for _sync_pair in \
+  "t3_auto_sync_agent_chat_histories_on_startup:${t3_auto_sync_agent_chat_histories_on_startup}" \
+  "t3_auto_sync_claude_code_chat_history_on_startup:${t3_auto_sync_claude_code_chat_history_on_startup}" \
+  "t3_auto_sync_codex_chat_history_on_startup:${t3_auto_sync_codex_chat_history_on_startup}" \
+  "t3_auto_sync_pi_chat_history_on_startup:${t3_auto_sync_pi_chat_history_on_startup}" \
+  "t3_auto_sync_antigravity_chat_histories_on_startup:${t3_auto_sync_antigravity_chat_histories_on_startup}"; do
+  _sync_name=${_sync_pair%%:*}
+  _sync_val=${_sync_pair#*:}
+  case "$_sync_val" in
+    true | false) ;;
+    *)
+      printf 't3-code: %s must be true or false (got "%s")\n' "$_sync_name" "$_sync_val" >&2
+      exit 1
+      ;;
+  esac
+done
 
 remote_connect_email=$(trim_ws "$remote_connect_email")
 case "$remote_connect_email" in
@@ -265,6 +292,11 @@ else
     printf '      T3CODE_START_COMMAND: "%s"\n' "$(yaml_escape_double_quoted "$expanded_start_command")"
     printf '      T3CODE_REMOTE_CONNECT_HINT: "%s"\n' "$remote_connect_hint"
     printf '      T3CODE_AUTO_REQUEST_REMOTE_CONNECT: "%s"\n' "$auto_request_remote_connect"
+    printf '      T3_AUTO_SYNC_AGENT_CHAT_HISTORIES_ON_STARTUP: "%s"\n' "$t3_auto_sync_agent_chat_histories_on_startup"
+    printf '      T3_AUTO_SYNC_CLAUDE_CODE_CHAT_HISTORY_ON_STARTUP: "%s"\n' "$t3_auto_sync_claude_code_chat_history_on_startup"
+    printf '      T3_AUTO_SYNC_CODEX_CHAT_HISTORY_ON_STARTUP: "%s"\n' "$t3_auto_sync_codex_chat_history_on_startup"
+    printf '      T3_AUTO_SYNC_PI_CHAT_HISTORY_ON_STARTUP: "%s"\n' "$t3_auto_sync_pi_chat_history_on_startup"
+    printf '      T3_AUTO_SYNC_ANTIGRAVITY_CHAT_HISTORIES_ON_STARTUP: "%s"\n' "$t3_auto_sync_antigravity_chat_histories_on_startup"
     if [ -n "$environment_name" ]; then
       printf '      T3CODE_ENVIRONMENT_NAME: "%s"\n' "$(yaml_escape_double_quoted "$environment_name")"
     fi

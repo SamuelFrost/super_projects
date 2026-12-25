@@ -198,11 +198,23 @@ grep -Fq "\"chrome-devtools-web\"" /workspaces/.cursor/mcp.json
     ;;
 esac
 
+case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
+  *" skills/sync_agent_chats "*)
+    # shellcheck disable=SC2016
+    devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+test -f /workspaces/.agents/skills/sync-agent-chats/SKILL.md
+test -f /workspaces/.claude/skills/sync-agent-chats/SKILL.md
+'
+    ;;
+esac
+
 if [ "${FEATURE_T3_CODE:-false}" = true ] && [ "${FEATURE_AUTO_START_T3_CODE:-false}" = true ]; then
   # shellcheck disable=SC2016
   devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
 t3 --version >/dev/null
+t3-chat-sync --help >/dev/null
 ready=0
 attempt=0
 while [ "$attempt" -lt 12 ]; do

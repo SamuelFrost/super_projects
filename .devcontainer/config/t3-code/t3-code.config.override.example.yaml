@@ -56,3 +56,11 @@
 #
 # Company / internal network certificate:
 # extra_ca_certs: "/usr/local/share/ca-certificates/company-root-ca.crt"
+
+# Automatically synchronize local agent chat histories with T3 Code on container startup
+# and on IDE attach/reopen (`postAttachCommand`) (set the master toggle true and optionally disable specific providers):
+# t3_auto_sync_agent_chat_histories_on_startup: true
+# t3_auto_sync_claude_code_chat_history_on_startup: true
+# t3_auto_sync_codex_chat_history_on_startup: true
+# t3_auto_sync_pi_chat_history_on_startup: true
+# t3_auto_sync_antigravity_chat_histories_on_startup: true   # covers IDE, CLI, and T3 ACP stores

@@ -1015,13 +1015,14 @@ COPY --chmod=0755 \
   .devcontainer/scripts/dockerfile/print-cursor-worker-hint \
   .devcontainer/scripts/dockerfile/start-vnc \
   .devcontainer/scripts/dockerfile/start-t3-code \
+  .devcontainer/scripts/dockerfile/t3-chat-sync \
   .devcontainer/scripts/dockerfile/report-desktop-launcher-errors \
   .devcontainer/scripts/dockerfile/start-desktop-browser \
   /usr/local/bin/
 
 RUN if [ "$INSTALL_CHROME" != "true" ]; then rm -f /usr/local/bin/chrome /usr/local/bin/start-desktop-browser; fi \
   && if [ "$INSTALL_LOCAL_LLM" != "true" ]; then rm -f /usr/local/bin/lllm; fi \
-  && if [ "$INSTALL_T3_CODE" != "true" ]; then rm -f /usr/local/bin/start-t3-code; fi \
+  && if [ "$INSTALL_T3_CODE" != "true" ]; then rm -f /usr/local/bin/start-t3-code /usr/local/bin/t3-chat-sync; fi \
   && if [ "$INSTALL_CURSOR_CLI" != "true" ]; then rm -f /usr/local/bin/print-cursor-worker-hint; fi \
   && if [ "$INSTALL_DESKTOP_GUI" != "true" ]; then rm -f /usr/local/bin/start-vnc /usr/local/bin/report-desktop-launcher-errors; fi
 

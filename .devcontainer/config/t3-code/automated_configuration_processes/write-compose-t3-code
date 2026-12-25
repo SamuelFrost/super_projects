@@ -3,8 +3,8 @@
 # from resolved-features.env, t3-code.config.yaml, and optional t3-code.config.override.yaml.
 set -eu
 
-automation_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
-t3_dir=$(CDPATH= cd -- "${automation_dir}/.." && pwd)
+automation_dir=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
+t3_dir=$(CDPATH='' cd -- "${automation_dir}/.." && pwd)
 resolved_features="${t3_dir}/../feature_config/automated_configuration_processes/resolved-features.env"
 base_config="${t3_dir}/t3-code.config.yaml"
 override_config="${t3_dir}/t3-code.config.override.yaml"
@@ -54,7 +54,7 @@ extra_ca_certs=""
 t3_auto_sync_agent_chat_histories_on_startup="false"
 t3_auto_sync_claude_code_chat_history_on_startup="true"
 t3_auto_sync_codex_chat_history_on_startup="true"
-t3_auto_sync_pi_chat_history_on_startup="true"
+t3_auto_sync_cursor_chat_history_on_startup="true"
 t3_auto_sync_antigravity_chat_histories_on_startup="true"
 
 trim_ws() {
@@ -129,7 +129,7 @@ load_config_file() {
       t3_auto_sync_agent_chat_histories_on_startup) t3_auto_sync_agent_chat_histories_on_startup=$_val ;;
       t3_auto_sync_claude_code_chat_history_on_startup) t3_auto_sync_claude_code_chat_history_on_startup=$_val ;;
       t3_auto_sync_codex_chat_history_on_startup) t3_auto_sync_codex_chat_history_on_startup=$_val ;;
-      t3_auto_sync_pi_chat_history_on_startup) t3_auto_sync_pi_chat_history_on_startup=$_val ;;
+      t3_auto_sync_cursor_chat_history_on_startup) t3_auto_sync_cursor_chat_history_on_startup=$_val ;;
       t3_auto_sync_antigravity_chat_histories_on_startup) t3_auto_sync_antigravity_chat_histories_on_startup=$_val ;;
       *)
         printf 't3-code: unknown key "%s" in %s:%s\n' "$_key" "$_cfg" "$_lineno" >&2
@@ -169,7 +169,7 @@ for _sync_pair in \
   "t3_auto_sync_agent_chat_histories_on_startup:${t3_auto_sync_agent_chat_histories_on_startup}" \
   "t3_auto_sync_claude_code_chat_history_on_startup:${t3_auto_sync_claude_code_chat_history_on_startup}" \
   "t3_auto_sync_codex_chat_history_on_startup:${t3_auto_sync_codex_chat_history_on_startup}" \
-  "t3_auto_sync_pi_chat_history_on_startup:${t3_auto_sync_pi_chat_history_on_startup}" \
+  "t3_auto_sync_cursor_chat_history_on_startup:${t3_auto_sync_cursor_chat_history_on_startup}" \
   "t3_auto_sync_antigravity_chat_histories_on_startup:${t3_auto_sync_antigravity_chat_histories_on_startup}"; do
   _sync_name=${_sync_pair%%:*}
   _sync_val=${_sync_pair#*:}
@@ -295,7 +295,7 @@ else
     printf '      T3_AUTO_SYNC_AGENT_CHAT_HISTORIES_ON_STARTUP: "%s"\n' "$t3_auto_sync_agent_chat_histories_on_startup"
     printf '      T3_AUTO_SYNC_CLAUDE_CODE_CHAT_HISTORY_ON_STARTUP: "%s"\n' "$t3_auto_sync_claude_code_chat_history_on_startup"
     printf '      T3_AUTO_SYNC_CODEX_CHAT_HISTORY_ON_STARTUP: "%s"\n' "$t3_auto_sync_codex_chat_history_on_startup"
-    printf '      T3_AUTO_SYNC_PI_CHAT_HISTORY_ON_STARTUP: "%s"\n' "$t3_auto_sync_pi_chat_history_on_startup"
+    printf '      T3_AUTO_SYNC_CURSOR_CHAT_HISTORY_ON_STARTUP: "%s"\n' "$t3_auto_sync_cursor_chat_history_on_startup"
     printf '      T3_AUTO_SYNC_ANTIGRAVITY_CHAT_HISTORIES_ON_STARTUP: "%s"\n' "$t3_auto_sync_antigravity_chat_histories_on_startup"
     if [ -n "$environment_name" ]; then
       printf '      T3CODE_ENVIRONMENT_NAME: "%s"\n' "$(yaml_escape_double_quoted "$environment_name")"

@@ -62,5 +62,5 @@
 # t3_auto_sync_agent_chat_histories_on_startup: true
 # t3_auto_sync_claude_code_chat_history_on_startup: true
 # t3_auto_sync_codex_chat_history_on_startup: true
-# t3_auto_sync_pi_chat_history_on_startup: true
+# t3_auto_sync_cursor_chat_history_on_startup: true          # covers Cursor Agent CLI, Cursor ACP, and T3 sidebar
 # t3_auto_sync_antigravity_chat_histories_on_startup: true   # covers IDE, CLI, and T3 ACP stores

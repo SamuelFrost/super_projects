@@ -28,7 +28,7 @@ t3_remote_connect_email_fallback="${T3CODE_REMOTE_CONNECT_EMAIL_FALLBACK:-}"
 t3_auto_sync_chats="${T3_AUTO_SYNC_AGENT_CHAT_HISTORIES_ON_STARTUP:-false}"
 t3_auto_sync_claude="${T3_AUTO_SYNC_CLAUDE_CODE_CHAT_HISTORY_ON_STARTUP:-true}"
 t3_auto_sync_codex="${T3_AUTO_SYNC_CODEX_CHAT_HISTORY_ON_STARTUP:-true}"
-t3_auto_sync_pi="${T3_AUTO_SYNC_PI_CHAT_HISTORY_ON_STARTUP:-true}"
+t3_auto_sync_cursor="${T3_AUTO_SYNC_CURSOR_CHAT_HISTORY_ON_STARTUP:-true}"
 t3_auto_sync_antigravity="${T3_AUTO_SYNC_ANTIGRAVITY_CHAT_HISTORIES_ON_STARTUP:-true}"
 
 run_startup_chat_sync_inner() {
@@ -42,7 +42,7 @@ run_startup_chat_sync_inner() {
   local providers=""
   if [ "$t3_auto_sync_claude" = "true" ]; then providers="${providers:+${providers},}claude"; fi
   if [ "$t3_auto_sync_codex" = "true" ]; then providers="${providers:+${providers},}codex"; fi
-  if [ "$t3_auto_sync_pi" = "true" ]; then providers="${providers:+${providers},}pi"; fi
+  if [ "$t3_auto_sync_cursor" = "true" ]; then providers="${providers:+${providers},}cursor"; fi
   if [ "$t3_auto_sync_antigravity" = "true" ]; then providers="${providers:+${providers},}antigravity"; fi
   if [ -z "$providers" ]; then
     echo "t3-chat-sync startup sync skipped: all provider toggles are false."

@@ -1649,6 +1649,91 @@ def write_antigravity_plugins(
     return sorted(new_plugins)
 
 
+def _seed_t3_provider_instances(
+    existing: dict[str, Any],
+    prev_seeded: set[str],
+    features: dict[str, str],
+) -> set[str]:
+    """Seed default T3 Code provider instances once per provider, respecting user edits."""
+    provider_instances = existing.get("providerInstances")
+    if not isinstance(provider_instances, dict):
+        provider_instances = {}
+    new_seeded = set(prev_seeded)
+
+    def has_acp_for(commands: tuple[str, ...], agent_ids: tuple[str, ...]) -> bool:
+        for cfg in provider_instances.values():
+            if not isinstance(cfg, dict) or cfg.get("driver") != "acpRegistry":
+                continue
+            inner = cfg.get("config") if isinstance(cfg.get("config"), dict) else {}
+            cmd = str(inner.get("commandPath") or "").strip()
+            cmd_base = Path(cmd).name.lower() if cmd else ""
+            agent_id = str(inner.get("agentId") or "").strip().lower()
+            if cmd_base in commands or agent_id in agent_ids:
+                return True
+        return False
+
+    # Built-in Grok Build (`driver: "cursor"`, backed by bundled @cursor/sdk).
+    # Browser sign-in persists under ~/.cursor/sdk/auth.json in the cursor-data volume.
+    cursor_feature_enabled = (
+        features.get("FEATURE_CURSOR_CLI") == "true"
+        or features.get("FEATURE_CURSOR") == "true"
+        or features.get("FEATURE_CURSOR_REMOTE") == "true"
+    )
+    if cursor_feature_enabled and "cursor" not in new_seeded:
+        has_cursor_builtin = "cursor" in provider_instances or any(
+            isinstance(cfg, dict) and cfg.get("driver") == "cursor"
+            for cfg in provider_instances.values()
+        )
+        if not has_cursor_builtin:
+            provider_instances["cursor"] = {
+                "driver": "cursor",
+                "displayName": "Grok Build",
+                "enabled": True,
+                "config": {},
+            }
+        new_seeded.add("cursor")
+
+    # Local Cursor Agent CLI over ACP (`agent acp`, installed when cursor_cli: true).
+    if (
+        features.get("FEATURE_CURSOR_CLI") == "true"
+        and "acpRegistry_cursor_agent_acp" not in new_seeded
+    ):
+        if not has_acp_for(("agent", "cursor-agent"), ("cursor",)):
+            provider_instances["acpRegistry_cursor_agent_acp"] = {
+                "driver": "acpRegistry",
+                "displayName": "Cursor Agent CLI (ACP)",
+                "enabled": True,
+                "config": {
+                    "source": "local",
+                    "commandPath": "agent",
+                    "commandArgs": ["acp"],
+                },
+            }
+        new_seeded.add("acpRegistry_cursor_agent_acp")
+
+    # Local Antigravity CLI over ACP (`agy acp`, installed when antigravity_cli: true).
+    if (
+        features.get("FEATURE_ANTIGRAVITY_CLI") == "true"
+        and "acpRegistry_antigravity_cli_acp" not in new_seeded
+    ):
+        if not has_acp_for(("agy", "antigravity"), ("antigravity",)):
+            provider_instances["acpRegistry_antigravity_cli_acp"] = {
+                "driver": "acpRegistry",
+                "displayName": "Antigravity CLI (ACP)",
+                "enabled": True,
+                "config": {
+                    "source": "local",
+                    "commandPath": "agy",
+                    "commandArgs": ["acp"],
+                },
+            }
+        new_seeded.add("acpRegistry_antigravity_cli_acp")
+
+    if provider_instances:
+        existing["providerInstances"] = provider_instances
+    return new_seeded
+
+
 def write_t3_settings(servers: dict[str, dict[str, Any]], features: dict[str, str]) -> None:
     if features.get("FEATURE_T3_CODE") != "true":
         return
@@ -1671,6 +1756,7 @@ def write_t3_settings(servers: dict[str, dict[str, Any]], features: dict[str, st
 
     prev_state = load_json_if_present(T3_MANAGED_STATE_PATH)
     prev_managed = set(prev_state.get("servers", []))
+    prev_seeded = set(prev_state.get("seededProviders", []))
     new_managed: set[str] = set()
 
     for name, spec in sorted(servers.items()):
@@ -1699,8 +1785,15 @@ def write_t3_settings(servers: dict[str, dict[str, Any]], features: dict[str, st
         existing_servers.pop(stale, None)
 
     existing["mcpServers"] = existing_servers
+    new_seeded = _seed_t3_provider_instances(existing, prev_seeded, features)
     atomic_write_json(settings_path, existing)
-    atomic_write_json(T3_MANAGED_STATE_PATH, {"servers": sorted(new_managed)})
+    atomic_write_json(
+        T3_MANAGED_STATE_PATH,
+        {
+            "servers": sorted(new_managed),
+            "seededProviders": sorted(new_seeded),
+        },
+    )
 
 
 def write_workspace_agents_readme(

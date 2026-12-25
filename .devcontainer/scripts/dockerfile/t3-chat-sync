@@ -2,11 +2,21 @@
 """Synchronize and inspect local agent chats across T3 Code and agent providers.
 
 Same-provider two-way sync (without hacking internal T3 SQLite event tables):
-  - Claude Code (~/.claude), Codex (~/.codex), and Pi (~/.pi) <-> T3 Code:
+  - Claude Code (~/.claude) and Codex (~/.codex) <-> T3 Code:
       T3 -> Claude/Codex is already native (T3 runs against those homes).
-      Claude/Codex/Pi -> T3 uses T3 Code's official headless bearer session
+      Claude/Codex -> T3 uses T3 Code's official headless bearer session
       (`t3 auth session issue` / `revoke`) + WebSocket RPC `agentSessions.scan`
       and `agentSessions.import`.
+  - Cursor Agent CLI (~/.cursor/chats) <-> Cursor Agent ACP
+    (~/.cursor/acp-sessions, used by T3's `agent acp` registry driver)
+    <-> T3 Code sidebar:
+      Non-destructive two-way sync of binary-compatible `store.db` SQLite blob
+      stores (via SQLite's online backup API) and ACP `meta.json` sidecars with
+      per-store watermark conflict detection, followed by native import into T3
+      Code's sidebar via T3 Code's official ACP registry RPCs
+      (`server.listAcpRegistrySessions` and `server.importAcpRegistrySession`).
+      Built-in Grok Build (`driver: "cursor"`, `@cursor/sdk`) threads are native
+      in T3 Code and also readable via `list`, `search`, `show`, and `handoff`.
   - Antigravity IDE (~/.gemini/antigravity) <-> Antigravity CLI
     (~/.gemini/antigravity-cli, also used by T3's `agy acp` registry driver)
     <-> T3 Code's built-in Antigravity ACP profiles
@@ -18,8 +28,8 @@ Same-provider two-way sync (without hacking internal T3 SQLite event tables):
       (`server.listAcpRegistrySessions` and `server.importAcpRegistrySession`).
 
 Cross-provider discovery and handoff (read-only + official CLI/API handoff):
-  - `list`, `search`, and `show` across T3 Code, Antigravity stores, Claude
-    Code, and Codex.
+  - `list`, `search`, and `show` across T3 Code, Antigravity stores, Cursor
+    (CLI, ACP, Grok Build SDK, and agent transcripts), Claude Code, and Codex.
   - `handoff` to seed a new thread in T3 Code (`t3 thread start`) or
     Antigravity IDE (`ConversationService/CreateConversation`) from any
     provider's transcript.
@@ -55,6 +65,7 @@ HOME = Path.home()
 DEFAULT_T3_BASE_DIR = Path(os.environ.get("T3CODE_HOME") or (HOME / ".t3"))
 DEFAULT_CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (HOME / ".claude"))
 DEFAULT_CODEX_DIR = Path(os.environ.get("CODEX_HOME") or (HOME / ".codex"))
+DEFAULT_CURSOR_DIR = Path(os.environ.get("CURSOR_CONFIG_DIR") or (HOME / ".cursor"))
 DEFAULT_STATE_FILE = DEFAULT_T3_BASE_DIR / "userdata" / "super-projects-chat-sync-state.json"
 
 
@@ -193,7 +204,7 @@ class LocalWebSocketClient:
 
 
 # ---------------------------------------------------------------------------
-# T3 Code official CLI + scoped RPC integration (Claude / Codex / Pi -> T3)
+# T3 Code official CLI + scoped RPC integration (Claude / Codex -> T3)
 # ---------------------------------------------------------------------------
 
 
@@ -482,7 +493,7 @@ def sync_t3_native_providers(
     workspace_filter: str | None,
     dry_run: bool,
 ) -> dict[str, Any]:
-    """Run T3 Code's native `agentSessions.scan` and `agentSessions.import` RPCs (Claude, Codex, Pi)."""
+    """Run T3 Code's native `agentSessions.scan` and `agentSessions.import` RPCs (Claude, Codex)."""
     result: dict[str, Any] = {
         "status": "skipped",
         "providers": sorted(enabled_sources),
@@ -504,7 +515,7 @@ def sync_t3_native_providers(
 
     origin = resolve_t3_origin(base_dir)
     if not origin or not t3_server_reachable(origin):
-        result["warnings"].append("T3 Code server is not running locally; skipping Claude/Codex/Pi -> T3 RPC import.")
+        result["warnings"].append("T3 Code server is not running locally; skipping Claude/Codex -> T3 RPC import.")
         return result
 
     def matches_filter(path_str: str) -> bool:
@@ -2243,6 +2254,15 @@ def sync_t3_antigravity_acp_sessions(
         provider_instances = settings.get("providerInstances") if isinstance(settings, dict) else {}
         if not isinstance(provider_instances, dict):
             provider_instances = {}
+        try:
+            server_cfg = rpc.call("server.getConfig", {})
+        except Exception:
+            server_cfg = {}
+        provider_status_by_id = {
+            str(p.get("instanceId") or ""): p
+            for p in (server_cfg.get("providers") if isinstance(server_cfg, dict) else []) or []
+            if isinstance(p, dict) and p.get("instanceId")
+        }
 
         ag_instances = [
             inst_id
@@ -2259,6 +2279,19 @@ def sync_t3_antigravity_acp_sessions(
 
         imported_so_far = 0
         for inst_id in ag_instances:
+            p_status = provider_status_by_id.get(inst_id) or {}
+            auth_info = p_status.get("auth") if isinstance(p_status.get("auth"), dict) else {}
+            if auth_info.get("status") == "unauthenticated":
+                report["warnings"].append(
+                    f"Antigravity ACP provider {inst_id} is not signed in yet; "
+                    "sign in via `agy` or T3 Code Settings -> Providers to list and import Antigravity ACP sessions."
+                )
+                continue
+            if p_status.get("installed") is False:
+                report["warnings"].append(
+                    f"Antigravity ACP provider {inst_id} binary is not installed; skipping T3 sidebar import."
+                )
+                continue
             for proj in matching_projects:
                 cursor: str | None = None
                 seen_cursors: set[str] = set()
@@ -2457,6 +2490,1095 @@ def sync_t3_antigravity_acp_sessions(
 
 
 # ---------------------------------------------------------------------------
+# Cursor Agent CLI (~/.cursor/chats) <-> Cursor ACP (~/.cursor/acp-sessions)
+# <-> T3 Code sidebar & Grok Build (@cursor/sdk) read-only support
+# ---------------------------------------------------------------------------
+
+
+def _summarize_one_line(text: str, *, max_len: int = 160) -> str:
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= max_len:
+        return collapsed
+    return collapsed[: max(0, max_len - 3)].rstrip() + "..."
+
+
+def _clean_cursor_user_text(text: str) -> str:
+    """Strip Cursor timestamp/query and T3 ACP wrapper tags from user messages."""
+    cleaned = re.sub(r"<timestamp>.*?</timestamp>", "", text, flags=re.DOTALL)
+    m = re.search(r"<user_query>\s*(.*?)\s*</user_query>", cleaned, flags=re.DOTALL)
+    if m:
+        cleaned = m.group(1)
+    inner = re.search(r"<user_request>\s*(.*?)\s*</user_request>", cleaned, flags=re.DOTALL)
+    if inner:
+        return inner.group(1).strip()
+    cleaned = re.sub(
+        r"<(t3_code_[a-zA-Z0-9_]+|runtime_info|pull_request_linking)>.*?</\1>",
+        "",
+        cleaned,
+        flags=re.DOTALL,
+    )
+    return cleaned.strip()
+
+
+def _cursor_cwd_md5(path_str: str) -> str:
+    return hashlib.md5(os.path.abspath(path_str).encode("utf-8")).hexdigest()
+
+
+def _build_cursor_cwd_md5_map(
+    base_dir: Path, cursor_dir: Path, workspace_filter: str | None = None
+) -> dict[str, str]:
+    """Map Cursor CLI MD5 workspace hashes back to absolute directory paths."""
+    candidates: list[str] = []
+
+    def add_candidate(raw: str | None) -> None:
+        if not raw or not isinstance(raw, str):
+            return
+        raw = raw.strip()
+        if not raw or not os.path.isabs(raw):
+            return
+        candidates.append(raw)
+
+    if workspace_filter:
+        add_candidate(os.path.abspath(workspace_filter))
+    for proj in _read_t3_projects(base_dir):
+        add_candidate(proj.get("workspace_root"))
+    add_candidate("/workspaces")
+    ws_root = Path("/workspaces")
+    if ws_root.is_dir():
+        try:
+            for child in sorted(ws_root.iterdir()):
+                if child.is_dir() and not child.name.startswith("."):
+                    add_candidate(str(child))
+        except OSError:
+            pass
+    add_candidate(str(HOME))
+    try:
+        add_candidate(os.getcwd())
+    except OSError:
+        pass
+
+    acp_root = cursor_dir / "acp-sessions"
+    if acp_root.is_dir():
+        for meta_file in acp_root.glob("*/meta.json"):
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                if isinstance(meta, dict):
+                    add_candidate(meta.get("cwd"))
+            except (OSError, ValueError):
+                continue
+
+    cli_state_file = cursor_dir / "agent-cli-state.json"
+    if cli_state_file.is_file():
+        try:
+            cli_state = json.loads(cli_state_file.read_text(encoding="utf-8"))
+            workers = cli_state.get("workerIdsByDisplayName") if isinstance(cli_state, dict) else None
+            if isinstance(workers, dict):
+                for key in workers:
+                    if isinstance(key, str):
+                        ws_part = key.split(" @ ", 1)[0].strip()
+                        add_candidate(ws_part)
+        except (OSError, ValueError):
+            pass
+
+    projects_dir = HOME / ".gemini" / "config" / "projects"
+    if projects_dir.is_dir():
+        for p in projects_dir.glob("*.json"):
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    for uri in _extract_folder_uris(data.get("projectResources")):
+                        add_candidate(urllib.parse.unquote(uri[len("file://") :]))
+            except (OSError, ValueError):
+                continue
+
+    md5_map: dict[str, str] = {}
+    for p in candidates:
+        abs_p = os.path.abspath(p)
+        real_p = os.path.realpath(p)
+        preferred = real_p if os.path.isdir(real_p) else abs_p
+        for variant in (abs_p, real_p):
+            digest = hashlib.md5(variant.encode("utf-8")).hexdigest()
+            md5_map.setdefault(digest, preferred)
+    return md5_map
+
+
+def _cursor_sanitize_project_slug(path_str: str) -> str:
+    return re.sub(r"-+", "-", re.sub(r"[^a-zA-Z0-9]", "-", path_str)).strip("-")
+
+
+def _build_cursor_project_slug_map(
+    base_dir: Path, cursor_dir: Path, workspace_filter: str | None = None
+) -> dict[str, str]:
+    slug_map: dict[str, str] = {}
+    for path_str in set(_build_cursor_cwd_md5_map(base_dir, cursor_dir, workspace_filter).values()):
+        slug = _cursor_sanitize_project_slug(path_str)
+        if slug:
+            slug_map.setdefault(slug, path_str)
+    return slug_map
+
+
+def _decode_cursor_store_db(db_path: Path, *, include_turns: bool = False) -> dict[str, Any] | None:
+    """Decode metadata, signature, and optional turns from a Cursor `store.db` SQLite blob store."""
+    if not db_path.is_file():
+        return None
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+    except sqlite3.Error:
+        return None
+    try:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "meta" not in tables or "blobs" not in tables:
+            return None
+        row = con.execute("SELECT value FROM meta WHERE key = '0'").fetchone()
+        if not row or not row[0]:
+            return None
+        raw_meta = str(row[0]).strip()
+        try:
+            meta = json.loads(bytes.fromhex(raw_meta).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            try:
+                meta = json.loads(raw_meta)
+            except ValueError:
+                return None
+        if not isinstance(meta, dict):
+            return None
+
+        agent_id = str(meta.get("agentId") or db_path.parent.name).strip()
+        latest_root_hex = str(meta.get("latestRootBlobId") or "").strip().lower()
+        raw_name = str(meta.get("name") or "").strip()
+        created_ms = meta.get("createdAt")
+        is_subagent = bool(meta.get("subagentInfo"))
+
+        blobs: dict[str, bytes] = {}
+        sig_hasher = hashlib.sha256()
+        sig_hasher.update(latest_root_hex.encode("ascii", errors="ignore"))
+        sig_hasher.update(b"\n")
+        for blob_id, blob_data in con.execute("SELECT id, data FROM blobs ORDER BY id ASC"):
+            if not blob_id or blob_data is None:
+                continue
+            bid = str(blob_id).lower()
+            raw_bytes = bytes(blob_data)
+            blobs[bid] = raw_bytes
+            sig_hasher.update(bid.encode("ascii", errors="ignore"))
+            sig_hasher.update(b":")
+            sig_hasher.update(hashlib.sha256(raw_bytes).digest())
+            sig_hasher.update(b"\n")
+
+        turns: list[tuple[str, str]] = []
+        all_steps: list[dict[str, Any]] = []
+        last_user_prompt = ""
+        turn_count = 0
+        step_count = 0
+
+        root_bytes = blobs.get(latest_root_hex) if latest_root_hex else None
+        if root_bytes:
+            try:
+                root_fields = _pb_decode_fields(root_bytes)
+            except ValueError:
+                root_fields = []
+            turn_blob_ids = [raw.hex() for fn, wt, raw in root_fields if fn == 8 and wt == 2 and raw]
+            turn_count = len(turn_blob_ids)
+            for t_bid in turn_blob_ids:
+                t_bytes = blobs.get(t_bid)
+                if not t_bytes:
+                    continue
+                try:
+                    t_fields = _pb_decode_fields(t_bytes)
+                except ValueError:
+                    continue
+                agent_turn_raw = next((raw for fn, wt, raw in t_fields if fn == 1 and wt == 2), None)
+                shell_turn_raw = next((raw for fn, wt, raw in t_fields if fn == 2 and wt == 2), None)
+                if agent_turn_raw is not None:
+                    try:
+                        at_fields = _pb_decode_fields(agent_turn_raw)
+                    except ValueError:
+                        at_fields = []
+                    um_bid = next((raw.hex() for fn, wt, raw in at_fields if fn == 1 and wt == 2 and raw), None)
+                    step_bids = [raw.hex() for fn, wt, raw in at_fields if fn == 2 and wt == 2 and raw]
+
+                    if um_bid and um_bid in blobs:
+                        try:
+                            um_fields = _pb_decode_fields(blobs[um_bid])
+                        except ValueError:
+                            um_fields = []
+                        um_text = ""
+                        for fn, wt, raw in um_fields:
+                            if fn == 1 and wt == 2:
+                                um_text = raw.decode("utf-8", errors="replace")
+                                break
+                        if not um_text:
+                            text_bid = next((raw.hex() for fn, wt, raw in um_fields if fn == 18 and wt == 2 and raw), None)
+                            if text_bid and text_bid in blobs:
+                                um_text = blobs[text_bid].decode("utf-8", errors="replace")
+                        cleaned_um = _clean_cursor_user_text(um_text)
+                        if cleaned_um:
+                            step_count += 1
+                            last_user_prompt = cleaned_um
+                            if include_turns:
+                                turns.append(("user", cleaned_um))
+                                all_steps.append(
+                                    {
+                                        "step_index": step_count,
+                                        "type": "USER_MESSAGE",
+                                        "summary": _summarize_one_line(cleaned_um, max_len=140),
+                                    }
+                                )
+
+                    for s_bid in step_bids:
+                        s_bytes = blobs.get(s_bid)
+                        if not s_bytes:
+                            continue
+                        try:
+                            s_fields = _pb_decode_fields(s_bytes)
+                        except ValueError:
+                            continue
+                        asst_raw = next((raw for fn, wt, raw in s_fields if fn == 1 and wt == 2), None)
+                        tool_raw = next((raw for fn, wt, raw in s_fields if fn == 2 and wt == 2), None)
+                        think_raw = next((raw for fn, wt, raw in s_fields if fn == 3 and wt == 2), None)
+                        if asst_raw is not None:
+                            try:
+                                a_fields = _pb_decode_fields(asst_raw)
+                            except ValueError:
+                                a_fields = []
+                            a_text = next(
+                                (raw.decode("utf-8", errors="replace").strip() for fn, wt, raw in a_fields if fn == 1 and wt == 2),
+                                "",
+                            )
+                            if a_text:
+                                step_count += 1
+                                if include_turns:
+                                    turns.append(("assistant", a_text))
+                                    all_steps.append(
+                                        {
+                                            "step_index": step_count,
+                                            "type": "ASSISTANT_MESSAGE",
+                                            "summary": _summarize_one_line(a_text, max_len=140),
+                                        }
+                                    )
+                        elif tool_raw is not None:
+                            step_count += 1
+                            if include_turns:
+                                all_steps.append(
+                                    {
+                                        "step_index": step_count,
+                                        "type": "TOOL_CALL",
+                                        "summary": "(tool call)",
+                                    }
+                                )
+                        elif think_raw is not None:
+                            step_count += 1
+                            if include_turns:
+                                try:
+                                    th_fields = _pb_decode_fields(think_raw)
+                                except ValueError:
+                                    th_fields = []
+                                th_text = next(
+                                    (raw.decode("utf-8", errors="replace").strip() for fn, wt, raw in th_fields if fn == 1 and wt == 2),
+                                    "",
+                                )
+                                all_steps.append(
+                                    {
+                                        "step_index": step_count,
+                                        "type": "THINKING",
+                                        "summary": _summarize_one_line(th_text, max_len=140) if th_text else "(thinking)",
+                                    }
+                                )
+                elif shell_turn_raw is not None:
+                    step_count += 1
+                    if include_turns:
+                        all_steps.append(
+                            {
+                                "step_index": step_count,
+                                "type": "SHELL_TURN",
+                                "summary": "(shell command)",
+                            }
+                        )
+
+        title = raw_name if raw_name and raw_name != "New Agent" else ""
+        if not title and last_user_prompt:
+            # Prefer first user prompt when available.
+            first_user = next((txt for role, txt in turns if role == "user"), "") or last_user_prompt
+            title = first_user.splitlines()[0][:80]
+        if not title:
+            title = "(untitled)"
+
+        mtime = db_path.stat().st_mtime
+        created_iso = ""
+        if isinstance(created_ms, (int, float)) and created_ms > 0:
+            created_iso = _iso_from_mtime(float(created_ms) / 1000.0)
+
+        return {
+            "id": agent_id,
+            "db_path": db_path,
+            "title": title,
+            "raw_name": raw_name,
+            "is_subagent": is_subagent,
+            "turn_count": turn_count,
+            "step_count": step_count,
+            "blob_count": len(blobs),
+            "latest_root_blob_id": latest_root_hex,
+            "blobs_sha256": sig_hasher.hexdigest(),
+            "mtime": mtime,
+            "updated_at": _iso_from_mtime(mtime),
+            "created_at": created_iso,
+            "last_used_model": str(meta.get("lastUsedModel") or ""),
+            "turns": turns,
+            "last_user_prompt": _summarize_one_line(last_user_prompt, max_len=200) if last_user_prompt else "",
+            "last_steps": all_steps[-3:],
+        }
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+
+
+def _read_cursor_acp_meta(session_dir: Path) -> dict[str, Any]:
+    meta_path = session_dir / "meta.json"
+    if not meta_path.is_file():
+        return {}
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_cursor_acp_meta(session_dir: Path, *, cwd: str, title: str | None) -> None:
+    session_dir.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {
+        "schemaVersion": 1,
+        "cwd": os.path.abspath(cwd),
+    }
+    clean_title = (title or "").strip()
+    if clean_title and clean_title not in ("(untitled)", "New Agent"):
+        payload["title"] = clean_title
+    meta_path = session_dir / "meta.json"
+    tmp_path = session_dir / f".meta.json.tmp.{os.getpid()}"
+    try:
+        tmp_path.write_text(json.dumps(payload), encoding="utf-8")
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, meta_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def _read_cursor_jsonl_transcript(jsonl_path: Path) -> tuple[str, list[tuple[str, str]]]:
+    """Read a Cursor `agent-transcripts/<id>/<id>.jsonl` transcript file."""
+    turns: list[tuple[str, str]] = []
+    title = ""
+    with jsonl_path.open("r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            role = obj.get("role")
+            msg = obj.get("message")
+            if role not in ("user", "assistant") or not isinstance(msg, dict):
+                continue
+            content = msg.get("content")
+            text_parts: list[str] = []
+            if isinstance(content, str):
+                text_parts.append(content)
+            elif isinstance(content, list):
+                for block in content:
+                    if isinstance(block, str):
+                        text_parts.append(block)
+                    elif isinstance(block, dict) and block.get("type") == "text":
+                        txt = block.get("text")
+                        if isinstance(txt, str) and txt.strip():
+                            text_parts.append(txt.strip())
+            combined = "\n".join(text_parts).strip()
+            if role == "user":
+                combined = _clean_cursor_user_text(combined)
+            if combined:
+                if not title and role == "user":
+                    title = combined.splitlines()[0][:80]
+                turns.append((role, combined))
+    return title or "(untitled)", turns
+
+
+def _cursor_sig_dict(info: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "turn_count": int(info.get("turn_count") or 0),
+        "step_count": int(info.get("step_count") or 0),
+        "latest_root_blob_id": str(info.get("latest_root_blob_id") or ""),
+        "blobs_sha256": str(info.get("blobs_sha256") or ""),
+    }
+
+
+def _cursor_sig_matches(info: dict[str, Any], wm: dict[str, Any] | None) -> bool:
+    if not isinstance(wm, dict):
+        return False
+    return (
+        str(info.get("blobs_sha256") or "") == str(wm.get("blobs_sha256") or "")
+        and str(info.get("latest_root_blob_id") or "") == str(wm.get("latest_root_blob_id") or "")
+    )
+
+
+def sync_cursor_stores(
+    cursor_dir: Path,
+    base_dir: Path,
+    state_file: Path,
+    *,
+    direction: str = "two-way",
+    workspace_filter: str | None = None,
+    include_empty: bool = False,
+    prefer_label: str | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Conflict-safe two-way sync between Cursor Agent CLI (`~/.cursor/chats`) and Cursor ACP (`~/.cursor/acp-sessions`)."""
+    chats_root = cursor_dir / "chats"
+    acp_root = cursor_dir / "acp-sessions"
+    report: dict[str, Any] = {
+        "status": "ok",
+        "stores": [
+            {"label": "cursor-cli", "path": str(chats_root)},
+            {"label": "cursor-acp", "path": str(acp_root)},
+        ],
+        "synced": [],
+        "up_to_date": 0,
+        "conflicts": [],
+        "skipped_empty": 0,
+        "warnings": [],
+    }
+
+    if prefer_label and prefer_label not in ("cursor-cli", "cursor-acp"):
+        # `--prefer` might belong to an Antigravity store label when running `--providers all`.
+        prefer_cursor: str | None = None
+    else:
+        prefer_cursor = prefer_label
+
+    md5_map = _build_cursor_cwd_md5_map(base_dir, cursor_dir, workspace_filter)
+    target_ws = os.path.realpath(workspace_filter) if workspace_filter else None
+
+    cli_sessions: dict[str, dict[str, Any]] = {}
+    if chats_root.is_dir():
+        for ws_dir in sorted(chats_root.iterdir()):
+            if not ws_dir.is_dir():
+                continue
+            ws_hash = ws_dir.name.lower()
+            resolved_cwd = md5_map.get(ws_hash, "")
+            if target_ws and resolved_cwd and os.path.realpath(resolved_cwd) != target_ws:
+                continue
+            if target_ws and not resolved_cwd and ws_hash != _cursor_cwd_md5(target_ws):
+                continue
+            for sess_dir in sorted(ws_dir.iterdir()):
+                if not sess_dir.is_dir():
+                    continue
+                db_path = sess_dir / "store.db"
+                info = _decode_cursor_store_db(db_path)
+                if not info or info["is_subagent"]:
+                    continue
+                info["cwd"] = resolved_cwd
+                info["cwd_md5"] = ws_hash
+                sid = info["id"]
+                prev = cli_sessions.get(sid)
+                if prev is None or info["mtime"] > prev["mtime"]:
+                    cli_sessions[sid] = info
+
+    acp_sessions: dict[str, dict[str, Any]] = {}
+    if acp_root.is_dir():
+        for sess_dir in sorted(acp_root.iterdir()):
+            if not sess_dir.is_dir():
+                continue
+            db_path = sess_dir / "store.db"
+            info = _decode_cursor_store_db(db_path)
+            if not info or info["is_subagent"]:
+                continue
+            meta = _read_cursor_acp_meta(sess_dir)
+            cwd = str(meta.get("cwd") or "").strip()
+            if target_ws and cwd and os.path.realpath(cwd) != target_ws:
+                continue
+            if target_ws and not cwd:
+                continue
+            info["cwd"] = cwd
+            meta_title = str(meta.get("title") or "").strip()
+            if meta_title and info["title"] == "(untitled)":
+                info["title"] = meta_title
+            acp_sessions[info["id"]] = info
+
+    state = load_sync_state(state_file)
+    cursor_wm: dict[str, dict[str, Any]] = state.setdefault("cursor_stores", {})
+    state_dirty = False
+
+    all_sids = sorted(set(cli_sessions) | set(acp_sessions))
+    for sid in all_sids:
+        cli_info = cli_sessions.get(sid)
+        acp_info = acp_sessions.get(sid)
+        present = [x for x in (cli_info, acp_info) if x is not None]
+        if not present:
+            continue
+        max_turns = max(x["turn_count"] for x in present)
+        max_steps = max(x["step_count"] for x in present)
+        best_title = next((x["title"] for x in present if x["title"] != "(untitled)"), "(untitled)")
+        if not include_empty and max_turns == 0 and best_title == "(untitled)":
+            report["skipped_empty"] += 1
+            continue
+
+        wm_entry = cursor_wm.get(sid) if isinstance(cursor_wm.get(sid), dict) else {}
+        cli_wm = wm_entry.get("cursor-cli")
+        acp_wm = wm_entry.get("cursor-acp")
+
+        winner_label: str | None = None
+        target_label: str | None = None
+
+        if cli_info is not None and acp_info is None:
+            if direction in ("two-way", "to-t3"):
+                winner_label = "cursor-cli"
+                target_label = "cursor-acp"
+            else:
+                report["up_to_date"] += 1
+                continue
+        elif acp_info is not None and cli_info is None:
+            if direction in ("two-way", "from-t3"):
+                winner_label = "cursor-acp"
+                target_label = "cursor-cli"
+            else:
+                report["up_to_date"] += 1
+                continue
+        else:
+            assert cli_info is not None and acp_info is not None
+            if (
+                cli_info["blobs_sha256"] == acp_info["blobs_sha256"]
+                and cli_info["latest_root_blob_id"] == acp_info["latest_root_blob_id"]
+            ):
+                if not dry_run:
+                    new_wm = {
+                        "cursor-cli": _cursor_sig_dict(cli_info),
+                        "cursor-acp": _cursor_sig_dict(acp_info),
+                    }
+                    if wm_entry != new_wm:
+                        cursor_wm[sid] = new_wm
+                        state_dirty = True
+                report["up_to_date"] += 1
+                continue
+
+            cli_changed = not _cursor_sig_matches(cli_info, cli_wm)
+            acp_changed = not _cursor_sig_matches(acp_info, acp_wm)
+
+            if cli_changed and not acp_changed:
+                winner_label, target_label = "cursor-cli", "cursor-acp"
+            elif acp_changed and not cli_changed:
+                winner_label, target_label = "cursor-acp", "cursor-cli"
+            elif not cli_wm and not acp_wm:
+                cli_rank = (cli_info["turn_count"], cli_info["step_count"], cli_info["blob_count"])
+                acp_rank = (acp_info["turn_count"], acp_info["step_count"], acp_info["blob_count"])
+                if cli_rank > acp_rank:
+                    winner_label, target_label = "cursor-cli", "cursor-acp"
+                elif acp_rank > cli_rank:
+                    winner_label, target_label = "cursor-acp", "cursor-cli"
+                elif prefer_cursor:
+                    winner_label = prefer_cursor
+                    target_label = "cursor-acp" if prefer_cursor == "cursor-cli" else "cursor-cli"
+            elif prefer_cursor:
+                winner_label = prefer_cursor
+                target_label = "cursor-acp" if prefer_cursor == "cursor-cli" else "cursor-cli"
+
+            if winner_label is None:
+                cli_rich = _decode_cursor_store_db(cli_info["db_path"], include_turns=True) or cli_info
+                acp_rich = _decode_cursor_store_db(acp_info["db_path"], include_turns=True) or acp_info
+                report["conflicts"].append(
+                    {
+                        "conversation_id": sid,
+                        "title": best_title,
+                        "stores": [
+                            {
+                                "label": "cursor-cli",
+                                "step_count": cli_rich["step_count"],
+                                "turn_count": cli_rich["turn_count"],
+                                "last_user_prompt": cli_rich.get("last_user_prompt") or "",
+                                "last_steps": cli_rich.get("last_steps") or [],
+                            },
+                            {
+                                "label": "cursor-acp",
+                                "step_count": acp_rich["step_count"],
+                                "turn_count": acp_rich["turn_count"],
+                                "last_user_prompt": acp_rich.get("last_user_prompt") or "",
+                                "last_steps": acp_rich.get("last_steps") or [],
+                            },
+                        ],
+                        "resolution": "Re-run with --prefer cursor-cli or --prefer cursor-acp to choose a winner.",
+                    }
+                )
+                continue
+
+            if direction == "to-t3" and target_label == "cursor-cli":
+                report["up_to_date"] += 1
+                continue
+            if direction == "from-t3" and target_label == "cursor-acp":
+                report["up_to_date"] += 1
+                continue
+
+        src_info = cli_info if winner_label == "cursor-cli" else acp_info
+        assert src_info is not None and winner_label is not None and target_label is not None
+        cwd = src_info.get("cwd") or (acp_info.get("cwd") if acp_info else "") or (cli_info.get("cwd") if cli_info else "")
+
+        if target_label == "cursor-acp":
+            if not cwd:
+                report["warnings"].append(
+                    f"Skipping Cursor CLI session {sid} ({best_title}): could not map workspace MD5 "
+                    f"'{src_info.get('cwd_md5', '')}' to an absolute path for ACP meta.json. "
+                    "Pass --workspace <path> or register the workspace in T3 Code."
+                )
+                continue
+            dst_dir = acp_root / sid
+            dst_db = dst_dir / "store.db"
+            if not dry_run:
+                _sqlite_backup_copy(src_info["db_path"], dst_db)
+                _write_cursor_acp_meta(dst_dir, cwd=cwd, title=best_title)
+        else:
+            if not cwd:
+                report["warnings"].append(
+                    f"Skipping Cursor ACP session {sid} ({best_title}): ACP meta.json is missing cwd."
+                )
+                continue
+            dst_dir = chats_root / _cursor_cwd_md5(cwd) / sid
+            dst_db = dst_dir / "store.db"
+            if not dry_run:
+                _sqlite_backup_copy(src_info["db_path"], dst_db)
+
+        if not dry_run:
+            sig = _cursor_sig_dict(src_info)
+            cursor_wm[sid] = {"cursor-cli": sig, "cursor-acp": sig}
+            state_dirty = True
+
+        report["synced"].append(
+            {
+                "conversation_id": sid,
+                "title": best_title,
+                "step_count": src_info["step_count"],
+                "turn_count": src_info["turn_count"],
+                "cwd": cwd,
+                "from": winner_label,
+                "to": [target_label],
+            }
+        )
+
+    if state_dirty and not dry_run:
+        save_sync_state(state_file, state)
+    report["status"] = "dry-run" if dry_run else "ok"
+    return report
+
+
+def _is_cursor_acp_instance(instance_id: str, cfg: dict[str, Any]) -> bool:
+    if cfg.get("driver") != "acpRegistry" or not cfg.get("enabled"):
+        return False
+    inner = cfg.get("config") if isinstance(cfg.get("config"), dict) else {}
+    cmd_path = str(inner.get("commandPath") or "").strip()
+    cmd_base = Path(cmd_path).name.lower() if cmd_path else ""
+    agent_id = str(inner.get("agentId") or "").strip().lower()
+    display = str(cfg.get("displayName") or "").lower()
+    inst_lower = instance_id.lower()
+    return (
+        cmd_base in ("agent", "cursor-agent")
+        or agent_id in ("cursor", "grok-build")
+        or "cursor" in inst_lower
+        or "cursor" in display
+        or "grok-build" in inst_lower
+        or "grok build" in display
+    )
+
+
+def _collect_cursor_workspace_paths(cursor_dir: Path, base_dir: Path) -> list[str]:
+    excluded = {
+        os.path.realpath("/"),
+        os.path.realpath("/tmp"),
+        os.path.realpath("/var/tmp"),
+        os.path.realpath(str(HOME)),
+    }
+    paths: list[str] = []
+    seen: set[str] = set()
+
+    def add_path(p: str | None) -> None:
+        if not p or not os.path.isabs(p) or not Path(p).is_dir():
+            return
+        real = os.path.realpath(p)
+        if real in excluded or real in seen:
+            return
+        seen.add(real)
+        paths.append(p)
+
+    acp_root = cursor_dir / "acp-sessions"
+    if acp_root.is_dir():
+        for meta_file in sorted(acp_root.glob("*/meta.json")):
+            meta = _read_cursor_acp_meta(meta_file.parent)
+            add_path(meta.get("cwd"))
+
+    md5_map = _build_cursor_cwd_md5_map(base_dir, cursor_dir)
+    chats_root = cursor_dir / "chats"
+    if chats_root.is_dir():
+        for ws_dir in sorted(chats_root.iterdir()):
+            if ws_dir.is_dir():
+                add_path(md5_map.get(ws_dir.name.lower()))
+
+    return paths
+
+
+def sync_t3_cursor_acp_sessions(
+    base_dir: Path,
+    cursor_dir: Path,
+    state_file: Path,
+    *,
+    updated_acp_sids: set[str] | None = None,
+    create_projects: bool,
+    workspace_filter: str | None,
+    dry_run: bool,
+    limit: int = 0,
+) -> dict[str, Any]:
+    """Import new and refresh progressed Cursor Agent CLI (ACP) sessions in T3 Code's sidebar via official RPCs."""
+    report: dict[str, Any] = {
+        "status": "skipped",
+        "instances": [],
+        "projects": [],
+        "projects_added": [],
+        "candidates": [],
+        "imported_threads": [],
+        "refreshed_threads": [],
+        "imported": 0,
+        "refreshed": 0,
+        "already_imported": 0,
+        "failed": 0,
+        "warnings": [],
+    }
+    if not shutil.which("t3"):
+        report["warnings"].append("`t3` CLI is not installed on PATH.")
+        return report
+
+    origin = resolve_t3_origin(base_dir)
+    if not origin or not t3_server_reachable(origin):
+        report["warnings"].append("T3 Code server is not running locally; skipping Cursor ACP -> T3 sidebar import.")
+        return report
+
+    def matches_filter(path_str: str) -> bool:
+        if not workspace_filter:
+            return True
+        return os.path.realpath(path_str) == os.path.realpath(workspace_filter)
+
+    projects = _read_t3_projects(base_dir)
+    known_roots = {os.path.realpath(p["workspace_root"]) for p in projects}
+
+    if create_projects and not dry_run:
+        added_any = False
+        for ws_path in _collect_cursor_workspace_paths(cursor_dir, base_dir):
+            if not matches_filter(ws_path):
+                continue
+            real = os.path.realpath(ws_path)
+            if real in known_roots:
+                continue
+            proc = subprocess.run(
+                ["t3", "project", "add", "--base-dir", str(base_dir), ws_path],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            if proc.returncode == 0:
+                report["projects_added"].append(ws_path)
+                known_roots.add(real)
+                added_any = True
+            else:
+                report["warnings"].append(
+                    f"Could not register project {ws_path}: {proc.stderr.strip() or proc.stdout.strip()}"
+                )
+        if added_any:
+            projects = _read_t3_projects(base_dir)
+
+    matching_projects = [p for p in projects if matches_filter(p["workspace_root"])]
+    report["projects"] = [p["workspace_root"] for p in matching_projects]
+    if not matching_projects:
+        report["warnings"].append(
+            "No matching T3 Code project is registered yet (re-run with --create-projects or `t3 project add <path>`)."
+        )
+        return report
+
+    acp_info_by_sid: dict[str, dict[str, Any]] = {}
+    acp_root = cursor_dir / "acp-sessions"
+    if acp_root.is_dir():
+        for sess_dir in sorted(acp_root.iterdir()):
+            if not sess_dir.is_dir():
+                continue
+            info = _decode_cursor_store_db(sess_dir / "store.db")
+            if info and not info["is_subagent"]:
+                meta = _read_cursor_acp_meta(sess_dir)
+                meta_title = str(meta.get("title") or "").strip()
+                if meta_title and info["title"] == "(untitled)":
+                    info["title"] = meta_title
+                acp_info_by_sid[info["id"]] = info
+
+    t3_by_tid, _ = _read_t3_provider_thread_info(base_dir)
+    state = load_sync_state(state_file)
+    t3_cursor_state: dict[str, dict[str, Any]] = state.setdefault("t3_cursor_acp", {})
+    state_dirty = False
+    pushed_sids = updated_acp_sids or set()
+
+    with T3LocalRpcSession(base_dir, origin, timeout=90.0) as rpc:
+        settings = rpc.call("server.getSettings", {})
+        provider_instances = settings.get("providerInstances") if isinstance(settings, dict) else {}
+        if not isinstance(provider_instances, dict):
+            provider_instances = {}
+        try:
+            server_cfg = rpc.call("server.getConfig", {})
+        except Exception:
+            server_cfg = {}
+        provider_status_by_id = {
+            str(p.get("instanceId") or ""): p
+            for p in (server_cfg.get("providers") if isinstance(server_cfg, dict) else []) or []
+            if isinstance(p, dict) and p.get("instanceId")
+        }
+
+        cursor_instances = [
+            inst_id
+            for inst_id, cfg in sorted(provider_instances.items())
+            if isinstance(cfg, dict) and _is_cursor_acp_instance(inst_id, cfg)
+        ]
+        report["instances"] = cursor_instances
+        if not cursor_instances:
+            report["warnings"].append(
+                "No enabled Cursor Agent CLI (ACP) provider (for example `agent acp`) is configured in T3 Code settings; "
+                "enable `cursor_cli: true` and rebuild (or add `agent acp` in T3 Code Settings -> Providers) so Cursor CLI/ACP chats can be imported natively into T3 Code's sidebar."
+            )
+            return report
+
+        imported_so_far = 0
+        for inst_id in cursor_instances:
+            p_status = provider_status_by_id.get(inst_id) or {}
+            auth_info = p_status.get("auth") if isinstance(p_status.get("auth"), dict) else {}
+            if auth_info.get("status") == "unauthenticated":
+                report["warnings"].append(
+                    f"Cursor Agent CLI (ACP) provider {inst_id} is not signed in yet; "
+                    "run `agent login` inside the container (or sign in via T3 Code Settings -> Providers -> Cursor Agent CLI (ACP)) to list and import Cursor ACP sessions."
+                )
+                continue
+            if p_status.get("installed") is False:
+                report["warnings"].append(
+                    f"Cursor Agent CLI (ACP) provider {inst_id} binary is not installed; skipping T3 sidebar import."
+                )
+                continue
+            for proj in matching_projects:
+                cursor_tok: str | None = None
+                seen_cursors: set[str] = set()
+                sessions: list[dict[str, Any]] = []
+                can_load = False
+                list_failed = False
+
+                for _page in range(20):
+                    req_payload: dict[str, Any] = {"instanceId": inst_id, "projectId": proj["id"]}
+                    if cursor_tok:
+                        req_payload["cursor"] = cursor_tok
+                    page_data: dict[str, Any] | None = None
+                    # Only retry session_list_unsupported while T3 is still booting its initial probe.
+                    probe_already_settled = bool(p_status.get("checkedAt")) and not (
+                        isinstance(p_status.get("nativeSessions"), dict)
+                        and p_status["nativeSessions"].get("canList")
+                    )
+                    max_attempts = 1 if probe_already_settled else (4 if _page == 0 else 2)
+                    for attempt in range(max_attempts):
+                        try:
+                            page_data = rpc.call("server.listAcpRegistrySessions", req_payload)
+                            break
+                        except Exception as exc:
+                            exc_str = str(exc)
+                            lower_exc = exc_str.lower()
+                            if any(
+                                tok in lower_exc
+                                for tok in ("auth", "login", "unauthenticated", "credentials", "api key")
+                            ):
+                                report["warnings"].append(
+                                    f"Cursor Agent CLI (ACP) provider {inst_id} is not signed in yet; "
+                                    "run `agent login` inside the container (or sign in via T3 Code Settings -> Providers) to list and import Cursor ACP sessions."
+                                )
+                                list_failed = True
+                                break
+                            transient = any(
+                                tok in exc_str
+                                for tok in (
+                                    "session_list_unsupported",
+                                    "runner_unavailable",
+                                    "instance_not_found",
+                                    "Connection",
+                                )
+                            )
+                            if attempt + 1 < max_attempts and transient:
+                                time.sleep(2.5)
+                                continue
+                            report["warnings"].append(
+                                f"Could not list Cursor ACP sessions for {inst_id} in {proj['workspace_root']}: {exc}"
+                            )
+                            list_failed = True
+                            break
+                    if list_failed or not isinstance(page_data, dict):
+                        break
+                    if page_data.get("canLoad") or page_data.get("canResume"):
+                        can_load = True
+                    page_sessions = page_data.get("sessions")
+                    if isinstance(page_sessions, list):
+                        sessions.extend(s for s in page_sessions if isinstance(s, dict))
+                    next_cursor = page_data.get("longNextCursor") or page_data.get("nextCursor")
+                    if not next_cursor or str(next_cursor) in seen_cursors:
+                        break
+                    cursor_tok = str(next_cursor)
+                    seen_cursors.add(cursor_tok)
+
+                if list_failed:
+                    if probe_already_settled:
+                        break
+                    continue
+                if not can_load and sessions:
+                    report["warnings"].append(
+                        f"ACP provider {inst_id} does not advertise session load/resume; skipping T3 sidebar import."
+                    )
+                    continue
+
+                for sess in sessions:
+                    sid = str(sess.get("sessionId") or "").strip()
+                    if not sid:
+                        continue
+                    existing_tid = str(sess.get("importedThreadId") or "").strip() or None
+                    pending_history = bool(sess.get("nativeHistoryPending"))
+                    local_info = acp_info_by_sid.get(sid)
+                    t3_info = t3_by_tid.get(existing_tid) if existing_tid else None
+
+                    needs_refresh = False
+                    if existing_tid and not pending_history:
+                        if t3_info and t3_info["runningRuns"] == 0 and t3_info["archivedAt"] is None:
+                            wm = t3_cursor_state.get(sid)
+                            local_steps = local_info["step_count"] if local_info else None
+                            local_mtime = local_info["mtime"] if local_info else None
+                            t3_epoch = t3_info["updatedEpoch"]
+                            if sid in pushed_sids:
+                                needs_refresh = True
+                            elif (
+                                isinstance(wm, dict)
+                                and local_steps is not None
+                                and local_steps > int(wm.get("step_count") or 0)
+                                and (local_mtime is None or t3_epoch is None or local_mtime > t3_epoch + 2.0)
+                            ):
+                                needs_refresh = True
+                            elif (
+                                wm is None
+                                and local_mtime is not None
+                                and t3_epoch is not None
+                                and local_mtime > t3_epoch + 5.0
+                            ):
+                                needs_refresh = True
+
+                        if not needs_refresh:
+                            if not dry_run and local_info is not None:
+                                wm = t3_cursor_state.get(sid)
+                                if (
+                                    not isinstance(wm, dict)
+                                    or wm.get("step_count") != local_info["step_count"]
+                                    or wm.get("thread_id") != existing_tid
+                                ):
+                                    t3_cursor_state[sid] = {
+                                        "thread_id": existing_tid,
+                                        "step_count": local_info["step_count"],
+                                        "blobs_sha256": local_info["blobs_sha256"],
+                                    }
+                                    state_dirty = True
+                            report["already_imported"] += 1
+                            continue
+
+                    title = ""
+                    if needs_refresh and t3_info and t3_info["title"] != "(untitled)":
+                        title = t3_info["title"]
+                    if not title:
+                        title = str(sess.get("title") or "").strip()
+                    if not title and local_info and local_info["title"] != "(untitled)":
+                        title = local_info["title"]
+                    updated_at = str(sess.get("updatedAt") or "").strip()
+                    cand_entry: dict[str, Any] = {
+                        "instanceId": inst_id,
+                        "projectId": proj["id"],
+                        "projectPath": proj["workspace_root"],
+                        "sessionId": sid,
+                        "title": title or "(untitled)",
+                        "updatedAt": updated_at or None,
+                        "action": "refresh" if needs_refresh else "import",
+                    }
+                    if needs_refresh and existing_tid:
+                        cand_entry["previousThreadId"] = existing_tid
+                    report["candidates"].append(cand_entry)
+
+                    if dry_run:
+                        continue
+                    if limit > 0 and imported_so_far >= limit:
+                        continue
+
+                    if needs_refresh and existing_tid:
+                        try:
+                            rpc.call(
+                                "orchestration.dispatchCommand",
+                                {
+                                    "type": "thread.delete",
+                                    "commandId": str(uuid.uuid4()),
+                                    "threadId": existing_tid,
+                                },
+                            )
+                        except Exception as exc:
+                            report["failed"] += 1
+                            report["warnings"].append(
+                                f"Failed removing stale T3 thread {existing_tid} before refreshing Cursor session {sid} ({title or 'untitled'}): {exc}"
+                            )
+                            continue
+
+                    imp_payload: dict[str, Any] = {
+                        "instanceId": inst_id,
+                        "projectId": proj["id"],
+                        "sessionId": sid,
+                    }
+                    if title:
+                        imp_payload["title"] = title[:1024]
+                    if updated_at:
+                        imp_payload["updatedAt"] = updated_at[:128]
+
+                    try:
+                        imp_res = rpc.call("server.importAcpRegistrySession", imp_payload)
+                        tid = str(imp_res.get("threadId") or "") if isinstance(imp_res, dict) else ""
+                        if isinstance(imp_res, dict) and imp_res.get("imported"):
+                            imported_so_far += 1
+                            entry: dict[str, Any] = {
+                                "sessionId": sid,
+                                "threadId": tid,
+                                "title": title or "(untitled)",
+                                "projectPath": proj["workspace_root"],
+                                "instanceId": inst_id,
+                            }
+                            if needs_refresh:
+                                entry["previousThreadId"] = existing_tid
+                                report["refreshed"] += 1
+                                report["refreshed_threads"].append(entry)
+                            else:
+                                report["imported"] += 1
+                                report["imported_threads"].append(entry)
+                            if local_info is not None:
+                                t3_cursor_state[sid] = {
+                                    "thread_id": tid,
+                                    "step_count": local_info["step_count"],
+                                    "blobs_sha256": local_info["blobs_sha256"],
+                                }
+                                state_dirty = True
+                        else:
+                            report["already_imported"] += 1
+                    except Exception as exc:
+                        report["failed"] += 1
+                        report["warnings"].append(
+                            f"Failed importing Cursor ACP session {sid} ({title or 'untitled'}) into T3 Code: {exc}"
+                        )
+
+    if state_dirty and not dry_run:
+        save_sync_state(state_file, state)
+    report["status"] = "dry-run" if dry_run else "ok"
+    return report
+
+
+# ---------------------------------------------------------------------------
 # Cross-provider read-only listing, search, and transcript extraction
 # ---------------------------------------------------------------------------
 
@@ -2485,6 +3607,7 @@ def collect_all_chats(
     base_dir: Path,
     claude_dir: Path,
     codex_dir: Path,
+    cursor_dir: Path,
     ag_stores: list[AntigravityStore],
     *,
     source_filter: str = "all",
@@ -2497,6 +3620,8 @@ def collect_all_chats(
             return True
         if source_filter == "antigravity":
             return name.startswith("antigravity")
+        if source_filter in ("cursor", "grok", "grok-build", "grok_build"):
+            return name.startswith("cursor")
         return name == source_filter
 
     # 1. T3 Code threads (read-only statev2.sqlite)
@@ -2673,6 +3798,115 @@ def collect_all_chats(
             except OSError:
                 continue
 
+    # 5. Cursor stores (CLI ~/.cursor/chats, ACP ~/.cursor/acp-sessions, Grok Build SDK, agent-transcripts)
+    cursor_md5_map: dict[str, str] | None = None
+    cursor_slug_map: dict[str, str] | None = None
+
+    if want("cursor-cli") and (cursor_dir / "chats").is_dir():
+        cursor_md5_map = _build_cursor_cwd_md5_map(base_dir, cursor_dir)
+        for ws_dir in sorted((cursor_dir / "chats").iterdir()):
+            if not ws_dir.is_dir():
+                continue
+            ws_path = cursor_md5_map.get(ws_dir.name.lower(), "")
+            for sess_dir in sorted(ws_dir.iterdir()):
+                if not sess_dir.is_dir():
+                    continue
+                info = _decode_cursor_store_db(sess_dir / "store.db")
+                if not info or info["is_subagent"]:
+                    continue
+                if not include_empty and info["turn_count"] == 0 and info["title"] == "(untitled)":
+                    continue
+                items.append(
+                    {
+                        "source": "cursor-cli",
+                        "ref": f"cursor-cli:{info['id']}",
+                        "id": info["id"],
+                        "title": info["title"],
+                        "provider": "cursor",
+                        "workspace": ws_path,
+                        "updated_at": info["updated_at"],
+                        "count": info["step_count"],
+                        "file_path": str(info["db_path"]),
+                    }
+                )
+
+    if want("cursor-acp") and (cursor_dir / "acp-sessions").is_dir():
+        for sess_dir in sorted((cursor_dir / "acp-sessions").iterdir()):
+            if not sess_dir.is_dir():
+                continue
+            info = _decode_cursor_store_db(sess_dir / "store.db")
+            if not info or info["is_subagent"]:
+                continue
+            meta = _read_cursor_acp_meta(sess_dir)
+            meta_title = str(meta.get("title") or "").strip()
+            title = info["title"] if info["title"] != "(untitled)" else (meta_title or "(untitled)")
+            if not include_empty and info["turn_count"] == 0 and title == "(untitled)":
+                continue
+            items.append(
+                {
+                    "source": "cursor-acp",
+                    "ref": f"cursor-acp:{info['id']}",
+                    "id": info["id"],
+                    "title": title,
+                    "provider": "cursor",
+                    "workspace": str(meta.get("cwd") or ""),
+                    "updated_at": info["updated_at"],
+                    "count": info["step_count"],
+                    "file_path": str(info["db_path"]),
+                }
+            )
+
+    if want("cursor-sdk") and (cursor_dir / "projects").is_dir():
+        cursor_slug_map = _build_cursor_project_slug_map(base_dir, cursor_dir)
+        for db_str in sorted(glob.glob(str(cursor_dir / "projects" / "*" / "sdk-agent-store" / "*" / "agents" / "*" / "store.db"))):
+            db_path = Path(db_str)
+            info = _decode_cursor_store_db(db_path)
+            if not info or info["is_subagent"]:
+                continue
+            if not include_empty and info["turn_count"] == 0 and info["title"] == "(untitled)":
+                continue
+            slug = db_path.parents[4].name
+            items.append(
+                {
+                    "source": "cursor-sdk",
+                    "ref": f"cursor-sdk:{info['id']}",
+                    "id": info["id"],
+                    "title": info["title"],
+                    "provider": "cursor",
+                    "workspace": cursor_slug_map.get(slug, slug),
+                    "updated_at": info["updated_at"],
+                    "count": info["step_count"],
+                    "file_path": str(db_path),
+                }
+            )
+
+    if want("cursor-transcripts") and (cursor_dir / "projects").is_dir():
+        if cursor_slug_map is None:
+            cursor_slug_map = _build_cursor_project_slug_map(base_dir, cursor_dir)
+        for p_str in sorted(glob.glob(str(cursor_dir / "projects" / "*" / "agent-transcripts" / "*" / "*.jsonl"))):
+            p = Path(p_str)
+            sid = p.stem
+            try:
+                title, turns = _read_cursor_jsonl_transcript(p)
+                if not include_empty and not turns:
+                    continue
+                slug = p.parents[2].name
+                items.append(
+                    {
+                        "source": "cursor-transcripts",
+                        "ref": f"cursor-transcripts:{sid}",
+                        "id": sid,
+                        "title": title,
+                        "provider": "cursor",
+                        "workspace": cursor_slug_map.get(slug, slug),
+                        "updated_at": _iso_from_mtime(p.stat().st_mtime),
+                        "count": len(turns),
+                        "file_path": str(p),
+                    }
+                )
+            except OSError:
+                continue
+
     items.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
     return items
 
@@ -2695,7 +3929,15 @@ def _clean_antigravity_user_text(text: str) -> str:
 
 def parse_chat_ref(ref: str, ag_stores: list[AntigravityStore]) -> tuple[str, str]:
     """Parse `<source>:<id>` safely even when `<id>` itself contains colons (e.g. `t3:import:codex:...`)."""
-    known_sources = ["t3", "claude", "codex"] + [s.label for s in ag_stores]
+    known_sources = [
+        "t3",
+        "claude",
+        "codex",
+        "cursor-cli",
+        "cursor-acp",
+        "cursor-sdk",
+        "cursor-transcripts",
+    ] + [s.label for s in ag_stores]
     for source in sorted(set(known_sources), key=len, reverse=True):
         prefix = f"{source}:"
         if ref.startswith(prefix) and len(ref) > len(prefix):
@@ -2713,6 +3955,7 @@ def load_transcript_turns(
     base_dir: Path,
     claude_dir: Path,
     codex_dir: Path,
+    cursor_dir: Path,
     ag_stores: list[AntigravityStore],
 ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
     """Return (metadata, [(role, text), ...]) for `<source>:<id>`."""
@@ -2835,6 +4078,60 @@ def load_transcript_turns(
                             turns.append((payload["role"], txt))
         return {"source": "codex", "id": chat_id, "title": title or "(untitled)", "provider": "codex"}, turns
 
+    if source in ("cursor-cli", "cursor-acp", "cursor-sdk"):
+        matches: list[str] = []
+        if source == "cursor-cli":
+            matches = glob.glob(str(cursor_dir / "chats" / "*" / chat_id / "store.db"))
+        elif source == "cursor-acp":
+            candidate = cursor_dir / "acp-sessions" / chat_id / "store.db"
+            if candidate.is_file():
+                matches = [str(candidate)]
+        elif source == "cursor-sdk":
+            matches = glob.glob(
+                str(cursor_dir / "projects" / "*" / "sdk-agent-store" / "*" / "agents" / chat_id / "store.db")
+            )
+        if not matches:
+            raise LookupError(f"Cursor session not found in {source}: {chat_id}")
+        info = _decode_cursor_store_db(Path(matches[0]), include_turns=True)
+        if not info:
+            raise LookupError(f"Could not decode Cursor store.db for {source}:{chat_id}")
+        title = info["title"]
+        if source == "cursor-acp" and title == "(untitled)":
+            acp_meta = _read_cursor_acp_meta(Path(matches[0]).parent)
+            title = str(acp_meta.get("title") or "").strip() or title
+        turns = info["turns"]
+        if not turns:
+            t_matches = glob.glob(
+                str(cursor_dir / "projects" / "*" / "agent-transcripts" / chat_id / f"{chat_id}.jsonl")
+            )
+            if t_matches:
+                t_title, turns = _read_cursor_jsonl_transcript(Path(t_matches[0]))
+                if title == "(untitled)":
+                    title = t_title
+        return {
+            "source": source,
+            "id": chat_id,
+            "title": title,
+            "provider": "cursor",
+            "updated_at": info["updated_at"],
+        }, turns
+
+    if source == "cursor-transcripts":
+        matches = glob.glob(
+            str(cursor_dir / "projects" / "*" / "agent-transcripts" / "*" / f"{chat_id}.jsonl")
+        )
+        if not matches:
+            raise LookupError(f"Cursor transcript not found: {chat_id}")
+        p = Path(matches[0])
+        title, turns = _read_cursor_jsonl_transcript(p)
+        return {
+            "source": "cursor-transcripts",
+            "id": chat_id,
+            "title": title,
+            "provider": "cursor",
+            "updated_at": _iso_from_mtime(p.stat().st_mtime),
+        }, turns
+
     raise ValueError(f"Unsupported chat source: {source}")
 
 
@@ -2881,6 +4178,7 @@ def handoff_chat(
     base_dir: Path,
     claude_dir: Path,
     codex_dir: Path,
+    cursor_dir: Path,
     ag_stores: list[AntigravityStore],
     project: str,
     provider: str | None,
@@ -2891,7 +4189,7 @@ def handoff_chat(
     max_chars: int,
     dry_run: bool,
 ) -> dict[str, Any]:
-    meta, turns = load_transcript_turns(from_ref, base_dir, claude_dir, codex_dir, ag_stores)
+    meta, turns = load_transcript_turns(from_ref, base_dir, claude_dir, codex_dir, cursor_dir, ag_stores)
     transcript_md = format_transcript_markdown(meta, turns, max_turns=max_turns, max_chars=max_chars)
     title = title_override or f"Handoff: {meta.get('title') or meta.get('id')}"
     followup = prompt_suffix or (
@@ -2974,6 +4272,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-dir", type=Path, default=DEFAULT_T3_BASE_DIR, help="T3 Code base dir (default: ~/.t3)")
     parser.add_argument("--claude-dir", type=Path, default=DEFAULT_CLAUDE_DIR, help="Claude Code dir (default: ~/.claude)")
     parser.add_argument("--codex-dir", type=Path, default=DEFAULT_CODEX_DIR, help="Codex dir (default: ~/.codex)")
+    parser.add_argument("--cursor-dir", type=Path, default=DEFAULT_CURSOR_DIR, help="Cursor config/data dir (default: ~/.cursor)")
     parser.add_argument(
         "--antigravity-store",
         action="append",
@@ -2985,7 +4284,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_sync = sub.add_parser("sync", help="Run same-provider chat sync (two-way, to-t3, or from-t3)")
-    p_sync.add_argument("--providers", default="all", help="Comma-separated: all, t3-native, claude, codex, pi, antigravity")
+    p_sync.add_argument(
+        "--providers",
+        default="all",
+        help="Comma-separated: all, t3-native, claude, codex, cursor, antigravity",
+    )
     p_sync.add_argument(
         "--direction",
         choices=("two-way", "to-t3", "from-t3"),
@@ -2993,26 +4296,41 @@ def build_parser() -> argparse.ArgumentParser:
         help="Sync direction: two-way (default), to-t3 (one-way import into T3 Code), or from-t3 (one-way back to local stores)",
     )
     p_sync.add_argument("--workspace", default=None, help="Optional workspace path filter (for example /workspaces)")
-    p_sync.add_argument("--create-projects", action="store_true", help="Register scanned Claude/Codex/Pi projects in T3 via `t3 project add`")
+    p_sync.add_argument(
+        "--create-projects",
+        action="store_true",
+        help="Register scanned Claude/Codex/Cursor/Antigravity projects in T3 via `t3 project add`",
+    )
     p_sync.add_argument(
         "--allow-mixed-t3-import",
         action="store_true",
         help="Allow T3 agentSessions.import on projects that contain both enabled and disabled T3-native providers",
     )
-    p_sync.add_argument("--include-empty", action="store_true", help="Include 0-step untitled Antigravity stub conversations")
-    p_sync.add_argument("--prefer", default=None, help="Resolve diverged Antigravity conflicts in favor of this store label")
+    p_sync.add_argument("--include-empty", action="store_true", help="Include 0-step/0-turn untitled stub conversations")
+    p_sync.add_argument(
+        "--prefer",
+        default=None,
+        help="Resolve diverged Antigravity or Cursor store conflicts in favor of this store label (e.g. antigravity-ide, antigravity-cli, cursor-cli, cursor-acp)",
+    )
     p_sync.add_argument(
         "--acp-import-limit",
         type=int,
         default=0,
-        help="Optional cap on Antigravity ACP sessions imported into T3 Code per run (0 for all)",
+        help="Optional cap on ACP sessions imported into T3 Code per provider per run (0 for all)",
     )
     p_sync.add_argument("--dry-run", action="store_true", help="Preview sync actions without writing changes")
     p_sync.add_argument("--quiet", action="store_true", help="Print a concise one-line summary")
     p_sync.add_argument("--json", action="store_true", help="Emit JSON output")
 
-    p_list = sub.add_parser("list", help="List chats across T3 Code, Antigravity stores, Claude Code, and Codex")
-    p_list.add_argument("--source", default="all", help="Filter: all, t3, antigravity, antigravity-ide, antigravity-cli, claude, codex")
+    p_list = sub.add_parser(
+        "list",
+        help="List chats across T3 Code, Antigravity stores, Cursor, Claude Code, and Codex",
+    )
+    p_list.add_argument(
+        "--source",
+        default="all",
+        help="Filter: all, t3, antigravity, antigravity-ide, antigravity-cli, cursor, cursor-cli, cursor-acp, cursor-sdk, cursor-transcripts, claude, codex",
+    )
     p_list.add_argument("--limit", type=int, default=25, help="Max items to show (0 for all)")
     p_list.add_argument("--include-empty", action="store_true", help="Include 0-step untitled conversations")
     p_list.add_argument("--json", action="store_true", help="Emit JSON output")
@@ -3076,19 +4394,21 @@ def _build_direction_summary(
     *,
     direction: str,
     t3_native_sources: set[str],
+    run_cursor: bool,
     run_ag: bool,
     dry_run: bool,
 ) -> list[dict[str, Any]]:
     """Build per-direction moved/imported chat title lists for reporting."""
     directions: list[dict[str, Any]] = []
     t3_imp = summary.get("t3_native_import")
+    cur_sync = summary.get("cursor_sync")
+    cur_t3 = summary.get("cursor_t3_import")
     ag_sync = summary.get("antigravity_sync")
     ag_t3 = summary.get("antigravity_t3_import")
 
     provider_labels = {
         "claudeAgent": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi",
     }
 
     if t3_imp:
@@ -3132,7 +4452,7 @@ def _build_direction_summary(
                 )
         if direction in ("two-way", "from-t3"):
             native_labels = [
-                provider_labels[k] for k in ("claudeAgent", "codex", "pi") if k in t3_native_sources
+                provider_labels[k] for k in ("claudeAgent", "codex") if k in t3_native_sources
             ]
             if native_labels:
                 directions.append(
@@ -3144,6 +4464,68 @@ def _build_direction_summary(
                         "notes": [t3_imp.get("t3_to_provider_note", "Already native.")],
                     }
                 )
+
+    if run_cursor and cur_sync:
+        moved_cur: dict[tuple[str, str], list[str]] = {}
+        for item in cur_sync.get("synced", []):
+            src_label = str(item.get("from") or "")
+            title = str(item.get("title") or "(untitled)")
+            sid_short = str(item.get("conversation_id") or "")[:8]
+            turns_n = int(item.get("turn_count") or 0)
+            for dst_label in item.get("to", []):
+                moved_cur.setdefault((src_label, str(dst_label)), []).append(
+                    f"{title} [{sid_short}, {turns_n} turns]"
+                )
+        expected_cur: list[tuple[str, str]] = []
+        if direction in ("two-way", "to-t3"):
+            expected_cur.append(("cursor-cli", "cursor-acp"))
+        if direction in ("two-way", "from-t3"):
+            expected_cur.append(("cursor-acp", "cursor-cli"))
+        for src, dst in expected_cur:
+            titles = moved_cur.get((src, dst), [])
+            directions.append(
+                {
+                    "direction": f"{src} -> {dst}",
+                    "status": cur_sync.get("status", "ok"),
+                    "moved_count": len(titles),
+                    "titles": titles,
+                    "notes": [],
+                }
+            )
+
+    if run_cursor and cur_t3:
+        if dry_run:
+            cur_titles = []
+            for c in cur_t3.get("candidates", []):
+                base_t = (
+                    f"{c.get('title') or '(untitled)'} ({c.get('projectPath') or ''})"
+                    if c.get("projectPath")
+                    else str(c.get("title") or "(untitled)")
+                )
+                if c.get("action") == "refresh":
+                    base_t += " [update]"
+                cur_titles.append(base_t)
+        else:
+            cur_titles = [
+                f"{t.get('title') or '(untitled)'} ({t.get('projectPath') or ''})"
+                if t.get("projectPath")
+                else str(t.get("title") or "(untitled)")
+                for t in cur_t3.get("imported_threads", [])
+            ] + [
+                f"{t.get('title') or '(untitled)'} ({t.get('projectPath') or ''}) [updated]"
+                if t.get("projectPath")
+                else f"{t.get('title') or '(untitled)'} [updated]"
+                for t in cur_t3.get("refreshed_threads", [])
+            ]
+        directions.append(
+            {
+                "direction": "Cursor ACP -> T3 Code sidebar",
+                "status": cur_t3.get("status", "ok"),
+                "moved_count": len(cur_titles),
+                "titles": cur_titles,
+                "notes": [],
+            }
+        )
 
     if run_ag and ag_sync:
         moved_by_pair: dict[tuple[str, str], list[str]] = {}
@@ -3229,6 +4611,7 @@ def main(argv: list[str] | None = None) -> int:
     base_dir = args.base_dir.expanduser()
     claude_dir = args.claude_dir.expanduser()
     codex_dir = args.codex_dir.expanduser()
+    cursor_dir = args.cursor_dir.expanduser()
     state_file = (
         args.state_file.expanduser()
         if args.state_file is not None
@@ -3241,14 +4624,15 @@ def main(argv: list[str] | None = None) -> int:
         direction = args.direction
         t3_native_sources: set[str] = set()
         if "all" in wanted or "t3-native" in wanted:
-            t3_native_sources = {"claudeAgent", "codex", "pi"}
+            t3_native_sources = {"claudeAgent", "codex"}
         else:
             if "claude" in wanted or "claudeagent" in wanted or "claude_code" in wanted:
                 t3_native_sources.add("claudeAgent")
             if "codex" in wanted:
                 t3_native_sources.add("codex")
-            if "pi" in wanted:
-                t3_native_sources.add("pi")
+        run_cursor = bool(
+            wanted & {"all", "cursor", "cursor-agent", "cursor_cli", "grok", "grok-build", "grok_build", "grokbot"}
+        )
         run_ag = "all" in wanted or "antigravity" in wanted
 
         summary: dict[str, Any] = {"direction": direction}
@@ -3277,6 +4661,34 @@ def main(argv: list[str] | None = None) -> int:
                     create_projects=args.create_projects,
                     workspace_filter=args.workspace,
                     dry_run=args.dry_run,
+                )
+        if run_cursor:
+            summary["cursor_sync"] = sync_cursor_stores(
+                cursor_dir,
+                base_dir,
+                state_file,
+                direction=direction,
+                workspace_filter=args.workspace,
+                include_empty=args.include_empty,
+                prefer_label=args.prefer,
+                dry_run=args.dry_run,
+            )
+            if direction in ("two-way", "to-t3"):
+                updated_acp_sids = {
+                    str(item.get("conversation_id") or "")
+                    for item in summary["cursor_sync"].get("synced", [])
+                    if "cursor-acp" in item.get("to", [])
+                }
+                updated_acp_sids.discard("")
+                summary["cursor_t3_import"] = sync_t3_cursor_acp_sessions(
+                    base_dir,
+                    cursor_dir,
+                    state_file,
+                    updated_acp_sids=updated_acp_sids,
+                    create_projects=args.create_projects,
+                    workspace_filter=args.workspace,
+                    dry_run=args.dry_run,
+                    limit=args.acp_import_limit,
                 )
         if run_ag:
             summary["antigravity_sync"] = sync_antigravity_stores(
@@ -3324,6 +4736,7 @@ def main(argv: list[str] | None = None) -> int:
             summary,
             direction=direction,
             t3_native_sources=t3_native_sources,
+            run_cursor=run_cursor,
             run_ag=run_ag,
             dry_run=args.dry_run,
         )
@@ -3334,6 +4747,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         t3_imp = summary.get("t3_native_import")
+        cur_sync = summary.get("cursor_sync")
+        cur_t3 = summary.get("cursor_t3_import")
         ag_sync = summary.get("antigravity_sync")
         ag_t3 = summary.get("antigravity_t3_import")
         if args.quiet:
@@ -3341,6 +4756,15 @@ def main(argv: list[str] | None = None) -> int:
             if t3_imp:
                 parts.append(
                     f"t3-import(imported={t3_imp['imported']}, updated={t3_imp.get('refreshed', 0)}, skipped={t3_imp['skipped']})"
+                )
+            if cur_sync:
+                parts.append(
+                    f"cursor(synced={len(cur_sync['synced'])}, up_to_date={cur_sync['up_to_date']}, conflicts={len(cur_sync['conflicts'])})"
+                )
+            if cur_t3:
+                parts.append(
+                    f"cursor-t3(imported={cur_t3['imported']}, updated={cur_t3.get('refreshed', 0)}, "
+                    f"already_in_t3={cur_t3['already_imported']}, failed={cur_t3['failed']})"
                 )
             if ag_sync:
                 parts.append(
@@ -3357,7 +4781,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if t3_imp:
-            print(f"[T3 native import — Claude / Codex / Pi] status={t3_imp['status']} direction={direction}")
+            print(f"[T3 native import — Claude / Codex] status={t3_imp['status']} direction={direction}")
             print(f"  {t3_imp['t3_to_provider_note']}")
             print(
                 f"  Candidates: {len(t3_imp['candidates'])} | Imported: {t3_imp['imported']} | "
@@ -3372,6 +4796,62 @@ def main(argv: list[str] | None = None) -> int:
             for th in t3_imp.get("refreshed_threads", []):
                 print(f"    ~ [{th['provider']}] {th['title']} ({th['projectPath']}) -> {th['threadId']} [updated]")
             for w in t3_imp["warnings"]:
+                print(f"  Note: {w}")
+
+        if cur_sync:
+            store_labels = ", ".join(f"{s['label']} ({s['path']})" for s in cur_sync["stores"]) or "none"
+            print(f"[Cursor store sync] status={cur_sync['status']} direction={direction}")
+            print(f"  Stores: {store_labels}")
+            print(
+                f"  Synced: {len(cur_sync['synced'])} | Up to date: {cur_sync['up_to_date']} | "
+                f"Conflicts: {len(cur_sync['conflicts'])} | Skipped empty: {cur_sync['skipped_empty']}"
+            )
+            for item in cur_sync["synced"]:
+                print(
+                    f"    - {item['conversation_id']} ({item['turn_count']} turns): "
+                    f"{item['from']} -> {', '.join(item['to'])} | {item['title']}"
+                )
+            for conf in cur_sync["conflicts"]:
+                desc = ", ".join(f"{s['label']}={s['step_count']} steps" for s in conf["stores"])
+                print(f"    ! CONFLICT {conf['conversation_id']} ({conf['title']}): {desc} — {conf['resolution']}")
+                for s in conf["stores"]:
+                    print(f"      * {s['label']} ({s['step_count']} steps):")
+                    print(f"          last user prompt: {s.get('last_user_prompt') or '(unavailable)'}")
+                    last_steps = s.get("last_steps") or []
+                    if last_steps:
+                        print("          last steps:")
+                        for st in last_steps:
+                            idx = st.get("step_index")
+                            idx_prefix = f"#{idx} " if idx is not None else ""
+                            print(f"            - [{idx_prefix}{st.get('type')}] {st.get('summary')}")
+                    else:
+                        print("          last steps: (transcript unavailable)")
+            for w in cur_sync["warnings"]:
+                print(f"  Note: {w}")
+
+        if cur_t3:
+            inst_list = ", ".join(cur_t3["instances"]) or "none"
+            print(f"[T3 sidebar import — Cursor ACP] status={cur_t3['status']}")
+            print(f"  Instances: {inst_list}")
+            if cur_t3["status"] == "dry-run":
+                ready_new = sum(1 for c in cur_t3["candidates"] if c.get("action") != "refresh")
+                ready_upd = sum(1 for c in cur_t3["candidates"] if c.get("action") == "refresh")
+                print(
+                    f"  Ready to import: {ready_new} | Ready to update: {ready_upd} | Already up to date in T3: {cur_t3['already_imported']}"
+                )
+                for cand in cur_t3["candidates"]:
+                    tag = " [update]" if cand.get("action") == "refresh" else ""
+                    print(f"    - {cand['sessionId']} ({cand['projectPath']}): {cand['title']}{tag}")
+            else:
+                print(
+                    f"  Imported: {cur_t3['imported']} | Updated: {cur_t3.get('refreshed', 0)} | "
+                    f"Already up to date in T3: {cur_t3['already_imported']} | Failed: {cur_t3['failed']}"
+                )
+                for item in cur_t3["imported_threads"]:
+                    print(f"    + {item['title']} -> {item['threadId']} (session={item['sessionId']})")
+                for item in cur_t3.get("refreshed_threads", []):
+                    print(f"    ~ {item['title']} -> {item['threadId']} (session={item['sessionId']}) [updated]")
+            for w in cur_t3["warnings"]:
                 print(f"  Note: {w}")
 
         if ag_sync:
@@ -3441,13 +4921,15 @@ def main(argv: list[str] | None = None) -> int:
         scopes = summary["scopes"]
         if scopes["t3_projects"]:
             print("  T3 Code projects: " + ", ".join(scopes["t3_projects"]))
-            print("    (Imported Claude/Codex/Pi threads appear under the matching project's Settled section if collapsed; Antigravity ACP threads appear in the project sidebar.)")
+            print("    (Imported Claude/Codex threads appear under the matching project's Settled section if collapsed; Antigravity ACP, Cursor Agent CLI (ACP), and built-in Grok Build threads appear in the project sidebar.)")
         if scopes["antigravity_projects"]:
             ag_desc = ", ".join(
                 f"{p['name']} ({', '.join(p['folders']) if p['folders'] else 'unmatched CLI chats'})"
                 for p in scopes["antigravity_projects"]
             )
             print("  Antigravity IDE projects: " + ag_desc)
+        if cur_sync:
+            print("  Cursor Agent CLI: chats are scoped to the working directory where `agent` runs (run `agent ls` or `agent --resume` from that folder, for example `/workspaces`).")
         if ag_sync and (
             any(
                 any(dst in ("antigravity-ide", "antigravity-ide-alt") for dst in item["to"])
@@ -3459,6 +4941,7 @@ def main(argv: list[str] | None = None) -> int:
             print("  Reload needed: Antigravity IDE (run 'Developer: Reload Window' or reopen the window to refresh its sidebar).")
         if (
             (t3_imp and (t3_imp.get("imported", 0) > 0 or t3_imp.get("refreshed", 0) > 0))
+            or (cur_t3 and (cur_t3.get("imported", 0) > 0 or cur_t3.get("refreshed", 0) > 0))
             or (ag_t3 and (ag_t3.get("imported", 0) > 0 or ag_t3.get("refreshed", 0) > 0))
         ):
             print("  Reload hint: refresh the T3 Code web/desktop UI if newly imported or updated threads do not appear immediately.")
@@ -3469,6 +4952,7 @@ def main(argv: list[str] | None = None) -> int:
             base_dir,
             claude_dir,
             codex_dir,
+            cursor_dir,
             ag_stores,
             source_filter=args.source,
             include_empty=args.include_empty,
@@ -3489,14 +4973,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "search":
         needle = args.query.casefold()
-        chats = collect_all_chats(base_dir, claude_dir, codex_dir, ag_stores, source_filter=args.source)
+        chats = collect_all_chats(base_dir, claude_dir, codex_dir, cursor_dir, ag_stores, source_filter=args.source)
         matches: list[dict[str, Any]] = []
         for c in chats:
             haystack = f"{c['title']} {c['workspace']} {c['id']}".casefold()
             hit_in = "metadata" if needle in haystack else ""
             if not hit_in:
                 try:
-                    _, turns = load_transcript_turns(c["ref"], base_dir, claude_dir, codex_dir, ag_stores)
+                    _, turns = load_transcript_turns(c["ref"], base_dir, claude_dir, codex_dir, cursor_dir, ag_stores)
                     if any(needle in txt.casefold() for _, txt in turns):
                         hit_in = "transcript"
                 except Exception:
@@ -3516,7 +5000,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "show":
-        meta, turns = load_transcript_turns(args.ref, base_dir, claude_dir, codex_dir, ag_stores)
+        meta, turns = load_transcript_turns(args.ref, base_dir, claude_dir, codex_dir, cursor_dir, ag_stores)
         if args.json:
             print(json.dumps({"metadata": meta, "turns": [{"role": r, "text": t} for r, t in turns]}, indent=2))
             return 0
@@ -3530,6 +5014,7 @@ def main(argv: list[str] | None = None) -> int:
             base_dir=base_dir,
             claude_dir=claude_dir,
             codex_dir=codex_dir,
+            cursor_dir=cursor_dir,
             ag_stores=ag_stores,
             project=args.project,
             provider=args.provider,

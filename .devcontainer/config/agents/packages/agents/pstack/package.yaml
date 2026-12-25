@@ -1,0 +1,7 @@
+description: Engineering subagents from pstack (comment-sicko, poteto-agent)
+source: https://github.com/cursor/plugins
+revision: 559923e0c8236ab1ca43d0ccf56a634248053548
+path: pstack
+agents:
+  - comment-sicko
+  - poteto-agent

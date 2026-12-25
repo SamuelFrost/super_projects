@@ -2,21 +2,13 @@
 # not any of the projects that live inside this directory.
 *
 
-# Unignore the dev environment and IDE config directories/files
+# Unignore the dev environment and tracked IDE/root config files
 !.gitignore
 !.devcontainer/
 !.devcontainer/**
-!.cursor/
-!.cursor/**
-!.claude/
-!.claude/**
-!.codex/
-!.codex/**
-!.gemini/
-!.gemini/**
 !.vscode/
-!.vscode/**
-!.mcp.json
+!.vscode/extensions.json
+!.vscode/settings.json
 !README.md
 !CHANGELOG.md
 !VERSION
@@ -30,17 +22,11 @@
 !.github/workflows/**
 !.github/devcontainer-ci/
 !.github/devcontainer-ci/**
-!.agents/
-!.agents/**
 !.samples/
 !.samples/**
 
-# ignore Agent-generated plans by default
-.cursor/plans/**
-.claude/plans/**
-.codex/plans/**
-.gemini/plans/**
-.vscode/plans/**
+# Generated workspace agent configs (.agents/, .claude/, .codex/, .cursor/, .gemini/,
+# .mcp.json, .vscode/mcp.json, and copied agents.md) stay ignored above.
 
 # Always ignore local-only files, including under otherwise whitelisted dirs.
 **/.local_only/
@@ -59,9 +45,61 @@
 .devcontainer/config/automated_configuration_processes/ssh_known_hosts/compose.ssh-known-hosts.yaml
 .devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.yaml
 .devcontainer/config/lllm/compose.lllm.override.yaml
+.devcontainer/config/caddy/compose.caddy.override.yaml
+.devcontainer/config/caddy/Caddyfile.override
 .devcontainer/config/feature_config/feature_config.override.yaml
 .devcontainer/config/feature_config/automated_configuration_processes/compose.features.yaml
 .devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
+.devcontainer/config/t3-code/t3-code.config.override.yaml
+.devcontainer/config/t3-code/automated_configuration_processes/compose.t3-code.yaml
+.devcontainer/config/agents/target_package.config.override.yaml
+# Agent packages inside each category are ignored by default so personal/local
+# packages can live directly under .devcontainer/config/agents/packages/<category>/<package_name>/.
+# Add `!` exceptions below for any packages you want to track and share in Git.
+.devcontainer/config/agents/packages/agent_profiles/*
+!.devcontainer/config/agents/packages/agent_profiles/.directory_information.md
+!.devcontainer/config/agents/packages/agent_profiles/attributes/
+!.devcontainer/config/agents/packages/agent_profiles/attributes/**
+!.devcontainer/config/agents/packages/agent_profiles/default_super_projects_agent/
+!.devcontainer/config/agents/packages/agent_profiles/default_super_projects_agent/**
+!.devcontainer/config/agents/packages/agent_profiles/meta_development_super_projects_agent/
+!.devcontainer/config/agents/packages/agent_profiles/meta_development_super_projects_agent/**
+.devcontainer/config/agents/packages/mcps/*
+!.devcontainer/config/agents/packages/mcps/.directory_information.md
+!.devcontainer/config/agents/packages/mcps/chrome_devtools_web_mcp/
+!.devcontainer/config/agents/packages/mcps/chrome_devtools_web_mcp/**
+!.devcontainer/config/agents/packages/mcps/chrome_devtools_dev_mcp/
+!.devcontainer/config/agents/packages/mcps/chrome_devtools_dev_mcp/**
+!.devcontainer/config/agents/packages/mcps/chrome_devtools_pwa_mcp/
+!.devcontainer/config/agents/packages/mcps/chrome_devtools_pwa_mcp/**
+!.devcontainer/config/agents/packages/mcps/chrome_devtools_mcp/
+!.devcontainer/config/agents/packages/mcps/chrome_devtools_mcp/**
+!.devcontainer/config/agents/packages/mcps/figma_mcp/
+!.devcontainer/config/agents/packages/mcps/figma_mcp/**
+.devcontainer/config/agents/packages/skills/*
+!.devcontainer/config/agents/packages/skills/.directory_information.md
+!.devcontainer/config/agents/packages/skills/build_customized_agent_profile_from_attributes/
+!.devcontainer/config/agents/packages/skills/build_customized_agent_profile_from_attributes/**
+!.devcontainer/config/agents/packages/skills/sync_agent_chats/
+!.devcontainer/config/agents/packages/skills/sync_agent_chats/**
+!.devcontainer/config/agents/packages/skills/modern_web_guidance/
+!.devcontainer/config/agents/packages/skills/modern_web_guidance/**
+!.devcontainer/config/agents/packages/skills/chrome_extensions_guidance/
+!.devcontainer/config/agents/packages/skills/chrome_extensions_guidance/**
+!.devcontainer/config/agents/packages/skills/pstack/
+!.devcontainer/config/agents/packages/skills/pstack/**
+.devcontainer/config/agents/packages/agents/*
+!.devcontainer/config/agents/packages/agents/.directory_information.md
+!.devcontainer/config/agents/packages/agents/pstack/
+!.devcontainer/config/agents/packages/agents/pstack/**
+.devcontainer/config/agents/packages/custom_packages/*
+!.devcontainer/config/agents/packages/custom_packages/.directory_information.md
+!.devcontainer/config/agents/packages/custom_packages/pstack/
+!.devcontainer/config/agents/packages/custom_packages/pstack/**
+!.devcontainer/config/agents/packages/custom_packages/super_projects_default/
+!.devcontainer/config/agents/packages/custom_packages/super_projects_default/**
+!.devcontainer/config/agents/packages/custom_packages/super_projects_meta_development/
+!.devcontainer/config/agents/packages/custom_packages/super_projects_meta_development/**
 .devcontainer/lllm/.adk/
 .devcontainer/**/__pycache__/
 .devcontainer/**/*.pyc

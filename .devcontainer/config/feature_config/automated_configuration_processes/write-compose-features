@@ -1,11 +1,23 @@
 #!/bin/sh
 # Host initializeCommand hook.
-# Reads the feature catalog and flat single-level feature YAML files under feature_config/:
-#   1. automated_configuration_processes/supported_features.tsv (catalog of valid features and Dockerfile build arguments)
+# Reads the container feature catalog and flat single-level feature YAML files
+# under feature_config/:
+#   1. automated_configuration_processes/supported_features.tsv (container features and build args)
 #   2. feature_config.yaml (or SUPER_PROJECTS_CONFIG)
 #   3. feature_config.override.yaml (or SUPER_PROJECTS_CONFIG_OVERRIDE)
 #   4. Optional INSTALL_* environment variable overrides
 # Features omitted from every source stay false (no built-in default config).
+#
+# When `use_agents_package: true` or `copy_agent_profile_to_workspace: true`,
+# reads `agent_profile` and `target_package` from
+# .devcontainer/config/agents/target_package.config.yaml (and
+# .override.yaml / SUPER_PROJECTS_AGENT_PROFILE / SUPER_PROJECTS_TARGET_PACKAGE),
+# discovers packages under
+# .devcontainer/config/agents/packages/<category>/<package>/package.yaml,
+# transitively expands `inherits:` (rejecting cycles), auto-enables `requires:`
+# container features, and passes deduplicated pinned external/npm agent packages
+# to Docker builds.
+#
 # Writes:
 #   - feature_config/automated_configuration_processes/resolved-features.env
 #   - feature_config/automated_configuration_processes/compose.features.yaml
@@ -19,6 +31,10 @@ cd "$(dirname "$0")/../../../.."
 features_directory=".devcontainer/config/feature_config"
 automation_directory="${features_directory}/automated_configuration_processes"
 catalog_file="${automation_directory}/supported_features.tsv"
+agents_config_directory=".devcontainer/config/agents"
+agents_packages_directory="${agents_config_directory}/packages"
+target_package_file="${agents_config_directory}/target_package.config.yaml"
+target_package_override_file="${agents_config_directory}/target_package.config.override.yaml"
 compose_output="${automation_directory}/compose.features.yaml"
 env_output="${automation_directory}/resolved-features.env"
 compose_tmp=""
@@ -36,7 +52,12 @@ if [ -L "$features_directory" ] || [ -L "$automation_directory" ]; then
 fi
 
 ALL_FEATURES=""
+CATALOG_FEATURES=""
 BUILD_TIME_FEATURES=""
+VALID_AGENT_CATEGORIES="agent_profiles mcps skills agents custom_packages"
+AGENT_PACKAGES=""
+TARGET_AGENT_PACKAGES=""
+ACTIVE_AGENT_PACKAGES=""
 
 set_feature() {
   feature_name=$1
@@ -55,18 +76,84 @@ get_feature() {
   eval "printf '%s' \"\${feature_${1}:-false}\""
 }
 
+get_pkg_field() {
+  _gk=$(pkg_var_key "$2")
+  eval "printf '%s' \"\${pkg_${1}_${_gk}:-}\""
+}
+
+pkg_var_key() {
+  case "$1" in
+    */*) printf '%s__%s' "${1%%/*}" "${1#*/}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+is_valid_agent_category() {
+  is_in_list "$1" "$VALID_AGENT_CATEGORIES"
+}
+
+count_leading_spaces() {
+  _s=$1
+  _file=$2
+  _lno=$3
+  _n=0
+  while :; do
+    case "$_s" in
+      ' '*)
+        _n=$((_n + 1))
+        _s=${_s# }
+        ;;
+      '	'*)
+        printf 'feature_config: tab indentation not supported at %s:%s; use spaces\n' "$_file" "$_lno" >&2
+        exit 1
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
+  printf '%s' "$_n"
+}
+
 get_build_arg_name() {
   eval "printf '%s' \"\${build_arg_${1}:-}\""
 }
 
-is_known_feature() {
-  candidate=$1
-  for known_feature in $ALL_FEATURES; do
-    if [ "$candidate" = "$known_feature" ]; then
+is_in_list() {
+  needle=$1
+  haystack=$2
+  for item in $haystack; do
+    if [ "$needle" = "$item" ]; then
       return 0
     fi
   done
   return 1
+}
+
+is_known_feature() {
+  is_in_list "$1" "$ALL_FEATURES"
+}
+
+trim_ws() {
+  _val=$1
+  _val=${_val#"${_val%%[! 	]*}"}
+  _val=${_val%"${_val##*[! 	]}"}
+  printf '%s' "$_val"
+}
+
+strip_quotes() {
+  raw_value=$1
+  case "$raw_value" in
+    \"*\")
+      raw_value=${raw_value#\"}
+      raw_value=${raw_value%\"}
+      ;;
+    \'*\')
+      raw_value=${raw_value#\'}
+      raw_value=${raw_value%\'}
+      ;;
+  esac
+  printf '%s' "$raw_value"
 }
 
 load_feature_catalog() {
@@ -111,6 +198,7 @@ load_feature_catalog() {
         ;;
     esac
     ALL_FEATURES="${ALL_FEATURES} ${feature_key}"
+    CATALOG_FEATURES="${CATALOG_FEATURES} ${feature_key}"
     eval "feature_${feature_key}=false"
     if [ "$arg_name" != "-" ]; then
       BUILD_TIME_FEATURES="${BUILD_TIME_FEATURES} ${feature_key}"
@@ -119,19 +207,576 @@ load_feature_catalog() {
   done <"$catalog_file"
 }
 
-strip_quotes() {
-  raw_value=$1
-  case "$raw_value" in
-    \"*\")
-      raw_value=${raw_value#\"}
-      raw_value=${raw_value%\"}
-      ;;
-    \'*\')
-      raw_value=${raw_value#\'}
-      raw_value=${raw_value%\'}
+validate_source_url() {
+  case "$1" in
+    https://*) ;;
+    *)
+      printf 'feature_config: package source must start with https:// (got "%s" in %s)\n' "$1" "$2" >&2
+      exit 1
       ;;
   esac
-  printf '%s' "$raw_value"
+  case "$1" in
+    *[!A-Za-z0-9._~:/?#@!\&=+,-]* | *' '* | *'	'*)
+      printf 'feature_config: unsafe characters in source URL "%s" (%s)\n' "$1" "$2" >&2
+      exit 1
+      ;;
+  esac
+}
+
+validate_subpath() {
+  [ -n "$1" ] || return 0
+  case "$1" in
+    /* | *../* | */.. | .. | *[!A-Za-z0-9._/-]*)
+      printf 'feature_config: invalid package path "%s" (%s)\n' "$1" "$2" >&2
+      exit 1
+      ;;
+  esac
+}
+
+validate_npm_package() {
+  [ -n "$1" ] || return 0
+  case "$1" in
+    -* | *[!A-Za-z0-9@._/:+-]* | *' '* | *'	'*)
+      printf 'feature_config: invalid npm_package spec "%s" (%s)\n' "$1" "$2" >&2
+      exit 1
+      ;;
+  esac
+}
+
+load_agent_package_manifest() {
+  manifest_path=$1
+  category_name=$2
+  pkg_dir=${manifest_path%/package.yaml}
+  pkg_name=${pkg_dir##*/}
+  if [ -L "$manifest_path" ] || [ -L "$pkg_dir" ]; then
+    printf 'feature_config: refusing to read symlinked agent package %s\n' "$manifest_path" >&2
+    exit 1
+  fi
+  case "$pkg_name" in
+    '' | [!a-z]* | *[!a-z0-9_]*)
+      printf 'feature_config: invalid agent package name "%s" (%s)\n' "$pkg_name" "$manifest_path" >&2
+      exit 1
+      ;;
+  esac
+  pkg_id="${category_name}/${pkg_name}"
+  pkg_key=$(pkg_var_key "$pkg_id")
+  if is_in_list "$pkg_id" "$AGENT_PACKAGES"; then
+    prev_manifest=$(get_pkg_field manifest "$pkg_id")
+    printf 'feature_config: duplicate agent package "%s" (%s and %s)\n' "$pkg_id" "$prev_manifest" "$manifest_path" >&2
+    exit 1
+  fi
+
+  pkg_requires=""
+  pkg_inherits=""
+  pkg_source=""
+  pkg_revision=""
+  pkg_path=""
+  pkg_npm=""
+  current_list_key=""
+  in_inherits_block=false
+  ref_cat_indent=""
+  ref_current_cat=""
+  ref_seen_cats=""
+  ref_item_indent=""
+  ref_cat_has_item=false
+  ref_in_options=false
+
+  cr=$(printf '\r')
+  lno=0
+  while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+    lno=$((lno + 1))
+    clean_line=${raw_line%"$cr"}
+    clean_line=${clean_line%%#*}
+    trimmed_line=$(trim_ws "$clean_line")
+    [ -n "$trimmed_line" ] || continue
+
+    if [ "$in_inherits_block" = true ]; then
+      line_indent=$(count_leading_spaces "$clean_line" "$manifest_path" "$lno")
+      if [ "$line_indent" -gt 0 ]; then
+        if [ "$ref_in_options" = true ] && [ -n "$ref_item_indent" ] && [ "$line_indent" -gt "$ref_item_indent" ]; then
+          continue
+        fi
+        if [ -z "$ref_cat_indent" ]; then
+          ref_cat_indent=$line_indent
+        fi
+        if [ "$line_indent" -eq "$ref_cat_indent" ]; then
+          if [ -n "$ref_current_cat" ] && [ "$ref_cat_has_item" != true ]; then
+            printf 'feature_config: empty category "%s:" under inherits: at %s:%s\n' "$ref_current_cat" "$manifest_path" "$lno" >&2
+            exit 1
+          fi
+          case "$trimmed_line" in
+            '- '* | *:?* )
+              printf 'feature_config: expected category heading "<category>:" under inherits: at %s:%s: %s\n' "$manifest_path" "$lno" "$trimmed_line" >&2
+              exit 1
+              ;;
+            *:)
+              _cat=${trimmed_line%:}
+              _cat=$(trim_ws "$_cat")
+              if ! is_valid_agent_category "$_cat"; then
+                printf 'feature_config: unknown category "%s" under inherits: at %s:%s\n' "$_cat" "$manifest_path" "$lno" >&2
+                exit 1
+              fi
+              if is_in_list "$_cat" "$ref_seen_cats"; then
+                printf 'feature_config: duplicate category "%s" under inherits: at %s:%s\n' "$_cat" "$manifest_path" "$lno" >&2
+                exit 1
+              fi
+              ref_current_cat=$_cat
+              ref_seen_cats="${ref_seen_cats} ${_cat}"
+              ref_item_indent=""
+              ref_cat_has_item=false
+              ref_in_options=false
+              continue
+              ;;
+            *)
+              printf 'feature_config: expected category heading "<category>:" under inherits: at %s:%s: %s\n' "$manifest_path" "$lno" "$trimmed_line" >&2
+              exit 1
+              ;;
+          esac
+        elif [ "$line_indent" -gt "$ref_cat_indent" ]; then
+          if [ -z "$ref_current_cat" ]; then
+            printf 'feature_config: unexpected indentation under inherits: at %s:%s\n' "$manifest_path" "$lno" >&2
+            exit 1
+          fi
+          if [ -z "$ref_item_indent" ]; then
+            ref_item_indent=$line_indent
+          fi
+          if [ "$line_indent" -ne "$ref_item_indent" ]; then
+            printf 'feature_config: inconsistent package item indentation under inherits: at %s:%s\n' "$manifest_path" "$lno" >&2
+            exit 1
+          fi
+          case "$trimmed_line" in
+            '- '*)
+              _item=$(trim_ws "${trimmed_line#- }")
+              ref_in_options=false
+              case "$_item" in
+                *:)
+                  _item=$(trim_ws "${_item%:}")
+                  ref_in_options=true
+                  ;;
+                *:*)
+                  printf 'feature_config: put options on indented lines below "- <package>:" at %s:%s\n' "$manifest_path" "$lno" >&2
+                  exit 1
+                  ;;
+              esac
+              _item=$(strip_quotes "$_item")
+              case "$_item" in
+                '' | [!a-z]* | *[!a-z0-9_]*)
+                  printf 'feature_config: invalid package name "%s" under %s: at %s:%s\n' "$_item" "$ref_current_cat" "$manifest_path" "$lno" >&2
+                  exit 1
+                  ;;
+              esac
+              pkg_inherits="${pkg_inherits} ${ref_current_cat}/${_item}"
+              ref_cat_has_item=true
+              continue
+              ;;
+            *)
+              printf 'feature_config: expected "- <package_name>" under "%s:" at %s:%s\n' "$ref_current_cat" "$manifest_path" "$lno" >&2
+              exit 1
+              ;;
+          esac
+        else
+          printf 'feature_config: invalid indentation under inherits: at %s:%s\n' "$manifest_path" "$lno" >&2
+          exit 1
+        fi
+      else
+        if [ -n "$ref_current_cat" ] && [ "$ref_cat_has_item" != true ]; then
+          printf 'feature_config: empty category "%s:" under inherits: at %s:%s\n' "$ref_current_cat" "$manifest_path" "$lno" >&2
+          exit 1
+        fi
+        in_inherits_block=false
+      fi
+    fi
+
+    case "$clean_line" in
+      ' '* | '	'*)
+        case "$trimmed_line" in
+          '- '*)
+            list_item=$(strip_quotes "$(trim_ws "${trimmed_line#- }")")
+            if [ -n "$list_item" ]; then
+              case "$current_list_key" in
+                requires) pkg_requires="${pkg_requires} ${list_item}" ;;
+              esac
+            fi
+            ;;
+        esac
+        continue
+        ;;
+    esac
+    current_list_key=""
+    case "$clean_line" in
+      *:*)
+        entry_key=$(trim_ws "${clean_line%%:*}")
+        entry_value=$(strip_quotes "$(trim_ws "${clean_line#*:}")")
+        case "$entry_key" in
+          requires)
+            pkg_requires=$entry_value
+            [ -z "$entry_value" ] && current_list_key=requires
+            ;;
+          inherits)
+            if [ -n "$entry_value" ]; then
+              case "$entry_value" in
+                none | NONE) pkg_inherits="" ;;
+                *)
+                  printf 'feature_config: inherits: in %s:%s must be grouped by category or set to none\n' "$manifest_path" "$lno" >&2
+                  exit 1
+                  ;;
+              esac
+            else
+              pkg_inherits=""
+              in_inherits_block=true
+              ref_cat_indent=""
+              ref_current_cat=""
+              ref_seen_cats=""
+              ref_item_indent=""
+              ref_cat_has_item=false
+              ref_in_options=false
+            fi
+            ;;
+          autoload_mcp)
+            printf 'feature_config: "autoload_mcp" was renamed to "autoload" in %s:%s\n' "$manifest_path" "$lno" >&2
+            exit 1
+            ;;
+          source) pkg_source=$entry_value ;;
+          revision) pkg_revision=$entry_value ;;
+          path) pkg_path=$entry_value ;;
+          npm_package) pkg_npm=$entry_value ;;
+        esac
+        ;;
+    esac
+  done <"$manifest_path"
+  if [ "$in_inherits_block" = true ] && [ -n "$ref_current_cat" ] && [ "$ref_cat_has_item" != true ]; then
+    printf 'feature_config: empty category "%s:" under inherits: in %s\n' "$ref_current_cat" "$manifest_path" >&2
+    exit 1
+  fi
+  pkg_requires=$(trim_ws "$pkg_requires")
+  pkg_inherits=$(trim_ws "$pkg_inherits")
+
+  if [ -n "$pkg_source" ]; then
+    validate_source_url "$pkg_source" "$manifest_path"
+    if [ -z "$pkg_revision" ]; then
+      printf 'feature_config: external package "%s" (%s) must pin revision:\n' "$pkg_id" "$manifest_path" >&2
+      exit 1
+    fi
+    validate_subpath "$pkg_path" "$manifest_path"
+  fi
+  if [ -n "$pkg_npm" ]; then
+    validate_npm_package "$pkg_npm" "$manifest_path"
+  fi
+
+  AGENT_PACKAGES="${AGENT_PACKAGES} ${pkg_id}"
+  eval "pkg_manifest_${pkg_key}=\${manifest_path}"
+  # shellcheck disable=SC2034
+  eval "pkg_requires_${pkg_key}=\${pkg_requires}"
+  # shellcheck disable=SC2034
+  eval "pkg_inherits_${pkg_key}=\${pkg_inherits}"
+  eval "pkg_source_${pkg_key}=\${pkg_source}"
+  eval "pkg_revision_${pkg_key}=\${pkg_revision}"
+  eval "pkg_path_${pkg_key}=\${pkg_path}"
+  eval "pkg_npm_${pkg_key}=\${pkg_npm}"
+  : "$pkg_requires" "$pkg_inherits" "$pkg_source" "$pkg_revision" "$pkg_path" "$pkg_npm"
+}
+
+discover_agent_packages() {
+  if [ -L "$agents_config_directory" ] || [ -L "$agents_packages_directory" ]; then
+    printf 'feature_config: refusing to scan symlinked directory %s\n' "$agents_packages_directory" >&2
+    exit 1
+  fi
+  [ -d "$agents_packages_directory" ] || return 0
+  set +f
+  for category_name in $VALID_AGENT_CATEGORIES; do
+    category_dir="${agents_packages_directory}/${category_name}"
+    [ -d "$category_dir" ] || continue
+    if [ -L "$category_dir" ]; then
+      printf 'feature_config: refusing to scan symlinked category directory %s\n' "$category_dir" >&2
+      exit 1
+    fi
+    for manifest_candidate in "$category_dir"/*/package.yaml; do
+      if [ -f "$manifest_candidate" ] || [ -L "$manifest_candidate" ]; then
+        load_agent_package_manifest "$manifest_candidate" "$category_name"
+      fi
+    done
+  done
+  set -f
+}
+
+# Reads category-grouped `target_package` and `agent_profile` from target_package.config(.override).yaml.
+read_target_package_file() {
+  _cfg=$1
+  TARGET_PARSED_SET=false
+  TARGET_PARSED_VALUE=""
+  PROFILE_PARSED_SET=false
+  PROFILE_PARSED_VALUE=""
+  if [ -L "$_cfg" ]; then
+    printf 'feature_config: refusing to read symlinked config %s\n' "$_cfg" >&2
+    exit 1
+  fi
+  [ -f "$_cfg" ] || return 0
+  _cr=$(printf '\r')
+  _in_target_block=false
+  _cat_indent=""
+  _current_cat=""
+  _seen_cats=""
+  _item_indent=""
+  _cat_has_item=false
+  _in_options=false
+  _lno=0
+  while IFS= read -r _raw_line || [ -n "$_raw_line" ]; do
+    _lno=$((_lno + 1))
+    _clean=${_raw_line%"$_cr"}
+    _clean=${_clean%%#*}
+    _trimmed=$(trim_ws "$_clean")
+    [ -n "$_trimmed" ] || continue
+    if [ "$_in_target_block" = true ]; then
+      _line_indent=$(count_leading_spaces "$_clean" "$_cfg" "$_lno")
+      if [ "$_line_indent" -gt 0 ]; then
+        if [ "$_in_options" = true ] && [ -n "$_item_indent" ] && [ "$_line_indent" -gt "$_item_indent" ]; then
+          continue
+        fi
+        if [ -z "$_cat_indent" ]; then
+          _cat_indent=$_line_indent
+        fi
+        if [ "$_line_indent" -eq "$_cat_indent" ]; then
+          if [ -n "$_current_cat" ] && [ "$_cat_has_item" != true ]; then
+            printf 'feature_config: empty category "%s:" under target_package: at %s:%s\n' "$_current_cat" "$_cfg" "$_lno" >&2
+            exit 1
+          fi
+          case "$_trimmed" in
+            '- '* | *:?* )
+              printf 'feature_config: expected category heading "<category>:" under target_package: at %s:%s: %s\n' "$_cfg" "$_lno" "$_trimmed" >&2
+              exit 1
+              ;;
+            *:)
+              _cat=$(trim_ws "${_trimmed%:}")
+              if ! is_valid_agent_category "$_cat"; then
+                printf 'feature_config: unknown category "%s" under target_package: at %s:%s\n' "$_cat" "$_cfg" "$_lno" >&2
+                exit 1
+              fi
+              if is_in_list "$_cat" "$_seen_cats"; then
+                printf 'feature_config: duplicate category "%s" under target_package: at %s:%s\n' "$_cat" "$_cfg" "$_lno" >&2
+                exit 1
+              fi
+              _current_cat=$_cat
+              _seen_cats="${_seen_cats} ${_cat}"
+              _item_indent=""
+              _cat_has_item=false
+              _in_options=false
+              continue
+              ;;
+            *)
+              printf 'feature_config: expected category heading "<category>:" under target_package: at %s:%s: %s\n' "$_cfg" "$_lno" "$_trimmed" >&2
+              exit 1
+              ;;
+          esac
+        elif [ "$_line_indent" -gt "$_cat_indent" ]; then
+          if [ -z "$_current_cat" ]; then
+            printf 'feature_config: unexpected indentation under target_package: at %s:%s\n' "$_cfg" "$_lno" >&2
+            exit 1
+          fi
+          if [ -z "$_item_indent" ]; then
+            _item_indent=$_line_indent
+          fi
+          if [ "$_line_indent" -ne "$_item_indent" ]; then
+            printf 'feature_config: inconsistent package item indentation under target_package: at %s:%s\n' "$_cfg" "$_lno" >&2
+            exit 1
+          fi
+          case "$_trimmed" in
+            '- '*)
+              _item=$(trim_ws "${_trimmed#- }")
+              _in_options=false
+              case "$_item" in
+                *:)
+                  _item=$(trim_ws "${_item%:}")
+                  _in_options=true
+                  ;;
+                *:*)
+                  printf 'feature_config: put options on indented lines below "- <package>:" at %s:%s\n' "$_cfg" "$_lno" >&2
+                  exit 1
+                  ;;
+              esac
+              _item=$(strip_quotes "$_item")
+              case "$_item" in
+                '' | [!a-z]* | *[!a-z0-9_]*)
+                  printf 'feature_config: invalid package name "%s" under %s: at %s:%s\n' "$_item" "$_current_cat" "$_cfg" "$_lno" >&2
+                  exit 1
+                  ;;
+              esac
+              TARGET_PARSED_VALUE="${TARGET_PARSED_VALUE} ${_current_cat}/${_item}"
+              _cat_has_item=true
+              continue
+              ;;
+            *)
+              printf 'feature_config: expected "- <package_name>" under "%s:" at %s:%s\n' "$_current_cat" "$_cfg" "$_lno" >&2
+              exit 1
+              ;;
+          esac
+        else
+          printf 'feature_config: invalid indentation under target_package: at %s:%s\n' "$_cfg" "$_lno" >&2
+          exit 1
+        fi
+      else
+        if [ -n "$_current_cat" ] && [ "$_cat_has_item" != true ]; then
+          printf 'feature_config: empty category "%s:" under target_package: at %s:%s\n' "$_current_cat" "$_cfg" "$_lno" >&2
+          exit 1
+        fi
+        _in_target_block=false
+      fi
+    fi
+    case "$_clean" in
+      target_package:*)
+        TARGET_PARSED_SET=true
+        _val=$(strip_quotes "$(trim_ws "${_clean#target_package:}")")
+        if [ -n "$_val" ]; then
+          case "$_val" in
+            none | NONE) TARGET_PARSED_VALUE="" ;;
+            *)
+              printf 'feature_config: target_package: in %s:%s must be grouped by category or set to none\n' "$_cfg" "$_lno" >&2
+              exit 1
+              ;;
+          esac
+        else
+          TARGET_PARSED_VALUE=""
+          _in_target_block=true
+          _cat_indent=""
+          _current_cat=""
+          _seen_cats=""
+          _item_indent=""
+          _cat_has_item=false
+          _in_options=false
+        fi
+        ;;
+      agent_profile:*)
+        PROFILE_PARSED_SET=true
+        _val=$(strip_quotes "$(trim_ws "${_clean#agent_profile:}")")
+        PROFILE_PARSED_VALUE="$_val"
+        ;;
+      *:*)
+        printf 'feature_config: unexpected key in %s: %s (expected agent_profile: or target_package:)\n' "$_cfg" "$_trimmed" >&2
+        exit 1
+        ;;
+      *)
+        printf 'feature_config: expected key: value in %s: %s\n' "$_cfg" "$_trimmed" >&2
+        exit 1
+        ;;
+    esac
+  done <"$_cfg"
+  if [ "$_in_target_block" = true ] && [ -n "$_current_cat" ] && [ "$_cat_has_item" != true ]; then
+    printf 'feature_config: empty category "%s:" under target_package: in %s\n' "$_current_cat" "$_cfg" >&2
+    exit 1
+  fi
+  TARGET_PARSED_VALUE=$(trim_ws "$TARGET_PARSED_VALUE")
+  PROFILE_PARSED_VALUE=$(trim_ws "$PROFILE_PARSED_VALUE")
+}
+
+TARGET_AGENT_PROFILE=""
+load_target_packages() {
+  _resolved_targets=""
+  _resolved_profile=""
+  read_target_package_file "$target_package_file"
+  if [ "$TARGET_PARSED_SET" = true ]; then
+    _resolved_targets="$TARGET_PARSED_VALUE"
+  fi
+  if [ "$PROFILE_PARSED_SET" = true ]; then
+    _resolved_profile="$PROFILE_PARSED_VALUE"
+  fi
+  read_target_package_file "$target_package_override_file"
+  if [ "$TARGET_PARSED_SET" = true ]; then
+    _resolved_targets="$TARGET_PARSED_VALUE"
+  fi
+  if [ "$PROFILE_PARSED_SET" = true ]; then
+    _resolved_profile="$PROFILE_PARSED_VALUE"
+  fi
+  if [ -n "${SUPER_PROJECTS_TARGET_PACKAGE:-}" ]; then
+    _resolved_targets="$SUPER_PROJECTS_TARGET_PACKAGE"
+  fi
+  if [ -n "${SUPER_PROJECTS_AGENT_PROFILE:-}" ]; then
+    _resolved_profile="$SUPER_PROJECTS_AGENT_PROFILE"
+  fi
+  if [ "$(get_feature copy_agent_profile_to_workspace)" = true ]; then
+    TARGET_AGENT_PROFILE="$_resolved_profile"
+    if [ -n "$TARGET_AGENT_PROFILE" ]; then
+      case "$TARGET_AGENT_PROFILE" in
+        none | NONE) TARGET_AGENT_PROFILE="" ;;
+        *)
+          _profile_stem=${TARGET_AGENT_PROFILE%.md}
+          case "$_profile_stem" in
+            */*) _profile_id="$_profile_stem" ;;
+            *) _profile_id="agent_profiles/${_profile_stem}" ;;
+          esac
+          if ! is_in_list "$_profile_id" "$AGENT_PACKAGES"; then
+            printf 'feature_config: agent_profile "%s" (%s) not found under %s\n' "$TARGET_AGENT_PROFILE" "$_profile_id" "$agents_packages_directory" >&2
+            exit 1
+          fi
+          TARGET_AGENT_PROFILE="$_profile_id"
+          ;;
+      esac
+    fi
+  fi
+  TARGET_AGENT_PACKAGES=""
+  if [ "$(get_feature use_agents_package)" = true ]; then
+    for _pkg in $_resolved_targets; do
+      case "$_pkg" in
+        none | NONE) continue ;;
+      esac
+      case "$_pkg" in
+        */*) ;;
+        *)
+          printf 'feature_config: target package "%s" must use "<category>/<name>"\n' "$_pkg" >&2
+          exit 1
+          ;;
+      esac
+      if ! is_in_list "$_pkg" "$AGENT_PACKAGES"; then
+        printf 'feature_config: target package "%s" not found under %s\n' "$_pkg" "$agents_packages_directory" >&2
+        exit 1
+      fi
+      if ! is_in_list "$_pkg" "$TARGET_AGENT_PACKAGES"; then
+        TARGET_AGENT_PACKAGES="${TARGET_AGENT_PACKAGES} ${_pkg}"
+      fi
+    done
+    TARGET_AGENT_PACKAGES=$(trim_ws "$TARGET_AGENT_PACKAGES")
+  fi
+}
+
+# DFS post-order expansion of `inherits:` with cycle detection and depth-indexed locals.
+expand_active_packages() {
+  _visiting=""
+  _visited=""
+  _cur_vp=""
+  ACTIVE_AGENT_PACKAGES=""
+  _depth=0
+
+  visit_pkg() {
+    _depth=$((_depth + 1))
+    eval "_vp_${_depth}=\$1"
+    eval "_cur_vp=\$_vp_${_depth}"
+    if is_in_list "$_cur_vp" "$_visited"; then
+      _depth=$((_depth - 1))
+      return 0
+    fi
+    if is_in_list "$_cur_vp" "$_visiting"; then
+      printf 'feature_config: package inheritance cycle detected involving "%s"\n' "$_cur_vp" >&2
+      exit 1
+    fi
+    if ! is_in_list "$_cur_vp" "$AGENT_PACKAGES"; then
+      printf 'feature_config: unknown inherited package "%s"\n' "$_cur_vp" >&2
+      exit 1
+    fi
+    eval "_prev_vis_${_depth}=\$_visiting"
+    _visiting="${_visiting} ${_cur_vp}"
+    _parents=$(get_pkg_field inherits "$_cur_vp")
+    for _parent in $_parents; do
+      visit_pkg "$_parent"
+    done
+    eval "_visiting=\$_prev_vis_${_depth}"
+    eval "_cur_vp=\$_vp_${_depth}"
+    _visited="${_visited} ${_cur_vp}"
+    ACTIVE_AGENT_PACKAGES="${ACTIVE_AGENT_PACKAGES} ${_cur_vp}"
+    _depth=$((_depth - 1))
+  }
+
+  for _root in $TARGET_AGENT_PACKAGES; do
+    visit_pkg "$_root"
+  done
+  ACTIVE_AGENT_PACKAGES=$(trim_ws "$ACTIVE_AGENT_PACKAGES")
 }
 
 load_config_file() {
@@ -144,8 +789,7 @@ load_config_file() {
     line_number=$((line_number + 1))
     clean_line=${raw_line%"$cr"}
     clean_line=${clean_line%%#*}
-    trimmed_line=${clean_line#"${clean_line%%[! 	]*}"}
-    trimmed_line=${trimmed_line%"${trimmed_line##*[! 	]}"}
+    trimmed_line=$(trim_ws "$clean_line")
     [ -n "$trimmed_line" ] || continue
 
     case "$clean_line" in
@@ -154,13 +798,8 @@ load_config_file() {
         exit 1
         ;;
       *:*)
-        entry_key=${clean_line%%:*}
-        entry_key=${entry_key#"${entry_key%%[! 	]*}"}
-        entry_key=${entry_key%"${entry_key##*[! 	]}"}
-        entry_value=${clean_line#*:}
-        entry_value=${entry_value#"${entry_value%%[! 	]*}"}
-        entry_value=${entry_value%"${entry_value##*[! 	]}"}
-        entry_value=$(strip_quotes "$entry_value")
+        entry_key=$(trim_ws "${clean_line%%:*}")
+        entry_value=$(strip_quotes "$(trim_ws "${clean_line#*:}")")
         if ! is_known_feature "$entry_key"; then
           printf 'feature_config: unknown feature "%s" at %s:%s (see %s)\n' "$entry_key" "$config_file" "$line_number" "$catalog_file" >&2
           exit 1
@@ -190,10 +829,13 @@ enable_dependency() {
   if [ "$(get_feature "$required_feature")" != true ]; then
     set_feature "$required_feature" true
     printf 'feature_config: enabling %s (required by %s)\n' "$required_feature" "$requester_feature" >&2
+    dep_changed=true
   fi
 }
 
-# 1. Load catalog from supported_features.tsv (all false), then layer config, override, and env overrides.
+# 1. Load container feature catalog (all false), then layer config, override, and env overrides.
+# Note: `false` means non-opt-in (not an explicit opt-out); step 3 enables any dependencies
+# required by enabled features or active agent packages.
 load_feature_catalog
 load_config_file "${SUPER_PROJECTS_CONFIG:-${features_directory}/feature_config.yaml}"
 load_config_file "${SUPER_PROJECTS_CONFIG_OVERRIDE:-${features_directory}/feature_config.override.yaml}"
@@ -211,55 +853,143 @@ done
 apply_env_override INSTALL_GH github_cli
 apply_env_override INSTALL_CHATGPT_DESKTOP chatgpt_desktop
 
-# 2. Resolve direct prerequisites.
-if [ "$(get_feature docker_buildx)" = true ]; then
-  enable_dependency docker_cli docker_buildx
+# 2. When use_agents_package or copy_agent_profile_to_workspace is enabled, resolve packages.
+if [ "$(get_feature use_agents_package)" = true ] || [ "$(get_feature copy_agent_profile_to_workspace)" = true ]; then
+  discover_agent_packages
+  load_target_packages
+  if [ "$(get_feature use_agents_package)" = true ]; then
+    expand_active_packages
+  fi
 fi
-if [ "$(get_feature devcontainers_cli)" = true ]; then
-  enable_dependency nodejs devcontainers_cli
-fi
-if [ "$(get_feature gemini_cli)" = true ]; then
-  enable_dependency nodejs gemini_cli
-fi
-if [ "$(get_feature antigravity_cli)" = true ]; then
-  enable_dependency curl antigravity_cli
-fi
-if [ "$(get_feature codex_cli)" = true ]; then
-  enable_dependency nodejs codex_cli
-fi
-if [ "$(get_feature vscode)" = true ]; then
-  enable_dependency desktop_gui vscode
-  enable_dependency vscode_remote vscode
-fi
-if [ "$(get_feature cursor)" = true ]; then
-  enable_dependency desktop_gui cursor
-  enable_dependency cursor_remote cursor
-fi
-if [ "$(get_feature antigravity)" = true ]; then
-  enable_dependency desktop_gui antigravity
-  enable_dependency antigravity_remote antigravity
-fi
-if [ "$(get_feature chatgpt_desktop)" = true ]; then
-  enable_dependency desktop_gui chatgpt_desktop
-fi
-if [ "$(get_feature claude_desktop)" = true ]; then
-  enable_dependency desktop_gui claude_desktop
-fi
-if [ "$(get_feature auto_start_chrome)" = true ]; then
-  enable_dependency chrome auto_start_chrome
-  enable_dependency desktop_gui auto_start_chrome
-fi
-if [ "$(get_feature chrome)" = true ]; then
-  enable_dependency curl chrome
-  enable_dependency desktop_gui chrome
-fi
-if [ "$(get_feature local_llm)" = true ]; then
-  enable_dependency python local_llm
-fi
+
+# 3. Resolve direct and transitive prerequisites until fixed point.
+dep_changed=true
+while [ "$dep_changed" = true ]; do
+  dep_changed=false
+
+  if [ "$(get_feature docker_buildx)" = true ]; then
+    enable_dependency docker_cli docker_buildx
+  fi
+  if [ "$(get_feature devcontainers_cli)" = true ]; then
+    enable_dependency nodejs devcontainers_cli
+  fi
+  if [ "$(get_feature gemini_cli)" = true ]; then
+    enable_dependency nodejs gemini_cli
+  fi
+  if [ "$(get_feature antigravity_cli)" = true ]; then
+    enable_dependency curl antigravity_cli
+  fi
+  if [ "$(get_feature codex_cli)" = true ]; then
+    enable_dependency nodejs codex_cli
+  fi
+  if [ "$(get_feature vscode)" = true ]; then
+    enable_dependency desktop_gui vscode
+    enable_dependency vscode_remote vscode
+  fi
+  if [ "$(get_feature cursor)" = true ]; then
+    enable_dependency desktop_gui cursor
+    enable_dependency cursor_remote cursor
+  fi
+  if [ "$(get_feature antigravity)" = true ]; then
+    enable_dependency desktop_gui antigravity
+    enable_dependency antigravity_remote antigravity
+  fi
+  if [ "$(get_feature chatgpt_desktop)" = true ]; then
+    enable_dependency desktop_gui chatgpt_desktop
+  fi
+  if [ "$(get_feature claude_desktop)" = true ]; then
+    enable_dependency desktop_gui claude_desktop
+  fi
+  if [ "$(get_feature auto_start_chrome)" = true ]; then
+    enable_dependency chrome auto_start_chrome
+    enable_dependency desktop_gui auto_start_chrome
+  fi
+  if [ "$(get_feature chrome)" = true ]; then
+    enable_dependency curl chrome
+    enable_dependency desktop_gui chrome
+  fi
+  if [ "$(get_feature local_llm)" = true ]; then
+    enable_dependency python local_llm
+  fi
+  if [ "$(get_feature auto_start_t3_code)" = true ]; then
+    enable_dependency t3_code auto_start_t3_code
+  fi
+  if [ "$(get_feature t3_code_desktop)" = true ]; then
+    enable_dependency desktop_gui t3_code_desktop
+    enable_dependency t3_code t3_code_desktop
+  fi
+  if [ "$(get_feature t3_code)" = true ]; then
+    enable_dependency curl t3_code
+    enable_dependency cloudflared t3_code
+  fi
+  if [ "$(get_feature google_cloud_cli)" = true ]; then
+    enable_dependency curl google_cloud_cli
+  fi
+  if [ "$(get_feature harness2)" = true ]; then
+    enable_dependency python harness2
+    enable_dependency git harness2
+    enable_dependency curl harness2
+    enable_dependency nodejs harness2
+    enable_dependency poppler_utils harness2
+    enable_dependency docker_cli harness2
+    enable_dependency google_cloud_cli harness2
+  fi
+  if [ "$(get_feature cloudflared)" = true ]; then
+    enable_dependency curl cloudflared
+  fi
+
+  for pkg_name in $ACTIVE_AGENT_PACKAGES; do
+    pkg_req=$(get_pkg_field requires "$pkg_name")
+    for req_feature in $pkg_req; do
+      if ! is_in_list "$req_feature" "$CATALOG_FEATURES"; then
+        printf 'feature_config: package "%s" requires unknown container feature "%s"\n' "$pkg_name" "$req_feature" >&2
+        exit 1
+      fi
+      enable_dependency "$req_feature" "$pkg_name"
+    done
+  done
+done
 
 any_desktop_ide=false
 if [ "$(get_feature vscode)" = true ] || [ "$(get_feature cursor)" = true ] || [ "$(get_feature antigravity)" = true ]; then
   any_desktop_ide=true
+fi
+
+enabled_external_agent_packages=""
+enabled_npm_agent_packages=""
+seen_external_keys=""
+for pkg_name in $ACTIVE_AGENT_PACKAGES; do
+  pkg_src=$(get_pkg_field source "$pkg_name")
+  if [ -n "$pkg_src" ]; then
+    pkg_rev=$(get_pkg_field revision "$pkg_name")
+    pkg_sub=$(get_pkg_field path "$pkg_name")
+    content_key="${pkg_src}@${pkg_rev}#${pkg_sub}"
+    if ! is_in_list "$content_key" "$seen_external_keys"; then
+      seen_external_keys="${seen_external_keys} ${content_key}"
+      enabled_external_agent_packages="${enabled_external_agent_packages} ${pkg_name}"
+    fi
+  fi
+  pkg_npm=$(get_pkg_field npm "$pkg_name")
+  if [ -n "$pkg_npm" ] && ! is_in_list "$pkg_npm" "$enabled_npm_agent_packages"; then
+    enabled_npm_agent_packages="${enabled_npm_agent_packages} ${pkg_npm}"
+  fi
+done
+enabled_external_agent_packages=$(trim_ws "$enabled_external_agent_packages")
+enabled_npm_agent_packages=$(trim_ws "$enabled_npm_agent_packages")
+if [ -n "$enabled_external_agent_packages" ]; then
+  enabled_external_agent_packages=$(printf '%s\n' "$enabled_external_agent_packages" | tr ' ' '\n' | sort | tr '\n' ' ')
+  enabled_external_agent_packages=$(trim_ws "$enabled_external_agent_packages")
+fi
+if [ -n "$enabled_npm_agent_packages" ]; then
+  enabled_npm_agent_packages=$(printf '%s\n' "$enabled_npm_agent_packages" | tr ' ' '\n' | sort | tr '\n' ' ')
+  enabled_npm_agent_packages=$(trim_ws "$enabled_npm_agent_packages")
+fi
+
+any_devcontainer_init=false
+if [ "$(get_feature copy_agent_profile_to_workspace)" = true ] \
+  || [ "$(get_feature use_agents_package)" = true ] \
+  || [ -f ".agents/.super-projects-managed.json" ]; then
+  any_devcontainer_init=true
 fi
 
 build_target=minimal
@@ -269,8 +999,11 @@ for build_feature in $BUILD_TIME_FEATURES; do
     break
   fi
 done
+if [ -n "$enabled_npm_agent_packages" ]; then
+  build_target=devcontainer
+fi
 
-# 3. Write resolved-features.env for sibling initializeCommand hooks.
+# 4. Write resolved-features.env for sibling initializeCommand hooks and devcontainer-init.
 env_tmp=$(mktemp "${automation_directory}/.resolved-features.XXXXXX")
 {
   printf '%s\n' '# Written by write-compose-features. Do not edit.'
@@ -279,10 +1012,14 @@ env_tmp=$(mktemp "${automation_directory}/.resolved-features.XXXXXX")
     printf 'FEATURE_%s=%s\n' "$upper_name" "$(get_feature "$feature_name")"
   done
   printf 'FEATURE_ANY_DESKTOP_IDE=%s\n' "$any_desktop_ide"
+  printf 'FEATURE_ANY_DEVCONTAINER_INIT=%s\n' "$any_devcontainer_init"
+  printf 'FEATURE_TARGET_AGENT_PROFILE=%s\n' "$TARGET_AGENT_PROFILE"
+  printf 'FEATURE_TARGET_AGENT_PACKAGES=%s\n' "$TARGET_AGENT_PACKAGES"
+  printf 'FEATURE_ACTIVE_AGENT_PACKAGES=%s\n' "$ACTIVE_AGENT_PACKAGES"
   printf 'FEATURE_BUILD_TARGET=%s\n' "$build_target"
 } >"$env_tmp"
 
-# 4. Collect enabled named volumes.
+# 5. Collect enabled named volumes.
 declared_volumes=""
 devcontainer_volume_lines=""
 
@@ -305,6 +1042,13 @@ if [ "$(get_feature git)" = true ]; then
 fi
 if [ "$(get_feature github_cli)" = true ]; then
   add_dual_volume gh-data /home/developer/.config/gh gh
+fi
+if [ "$(get_feature google_cloud_cli)" = true ]; then
+  add_dual_volume gcloud-config /home/developer/.config/gcloud gcloud
+fi
+if [ "$(get_feature harness2)" = true ]; then
+  add_dual_volume harness2-dependencies /opt/harness2/src/dependencies harness2-dependencies
+  add_dual_volume harness2-runs /opt/harness2/src/runs harness2-runs
 fi
 if [ "$(get_feature mise)" = true ]; then
   add_dual_volume mise-data /home/developer/.local/share/mise mise
@@ -357,8 +1101,12 @@ fi
 if [ "$(get_feature antigravity_remote)" = true ]; then
   add_dual_volume antigravity-ide-server-state /home/developer/.antigravity-ide-server antigravity-ide-server
 fi
+if [ "$(get_feature caddy)" = true ]; then
+  devcontainer_volume_lines="${devcontainer_volume_lines}      - \"caddy-data:/workspaces/.devcontainer/persist/caddy:ro\"
+"
+fi
 
-# 5. Write compose.features.yaml.
+# 6. Write compose.features.yaml.
 compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
 {
   printf '%s\n' '# Written by write-compose-features. Do not edit.'
@@ -372,6 +1120,8 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
       arg_name=$(get_build_arg_name "$build_feature")
       printf '        %s: "%s"\n' "$arg_name" "$(get_feature "$build_feature")"
     done
+    printf '        ENABLED_AGENT_PACKAGES: "%s"\n' "$enabled_external_agent_packages"
+    printf '        ENABLED_NPM_AGENT_PACKAGES: "%s"\n' "$enabled_npm_agent_packages"
   fi
 
   printf '%s\n' '    environment:'
@@ -392,10 +1142,16 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
     printf '%s\n' '      OLLAMA_CONTEXT_LENGTH: "8192"'
   fi
 
-  if [ "$any_desktop_ide" = true ]; then
+  if [ "$any_desktop_ide" = true ] || [ "$any_devcontainer_init" = true ]; then
     printf '%s\n' '    depends_on:'
-    printf '%s\n' '      editor-profile-init:'
-    printf '%s\n' '        condition: service_completed_successfully'
+    if [ "$any_desktop_ide" = true ]; then
+      printf '%s\n' '      editor-profile-init:'
+      printf '%s\n' '        condition: service_completed_successfully'
+    fi
+    if [ "$any_devcontainer_init" = true ]; then
+      printf '%s\n' '      devcontainer-init:'
+      printf '%s\n' '        condition: service_completed_successfully'
+    fi
   fi
 
   if [ -n "$devcontainer_volume_lines" ]; then
@@ -418,8 +1174,23 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
     fi
   fi
 
+  if [ "$any_devcontainer_init" = true ]; then
+    printf '%s\n' '  devcontainer-init:'
+    printf '%s\n' '    profiles: !reset []'
+    if [ "$(get_feature use_agents_package)" = true ]; then
+      printf '%s\n' '    build:'
+      printf '%s\n' '      args:'
+      printf '        ENABLED_AGENT_PACKAGES: "%s"\n' "$enabled_external_agent_packages"
+    fi
+  fi
+
   if [ "$(get_feature localhost_forward_proxy)" = true ]; then
     printf '%s\n' '  localhost_forward_proxy:'
+    printf '%s\n' '    profiles: !reset []'
+  fi
+
+  if [ "$(get_feature caddy)" = true ]; then
+    printf '%s\n' '  caddy:'
     printf '%s\n' '    profiles: !reset []'
   fi
 

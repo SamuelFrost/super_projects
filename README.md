@@ -112,6 +112,7 @@ To stop: `./not_devcontainer down` or otherwise perform a docker compose down eq
 ### Accessing the container's GUI and CLI
 
 - **GUI:** Open `http://localhost:6080/vnc.html` in your browser and press **Connect**.
+- **T3 Code (auto-started by default):** Open `http://localhost:3773` on the host (bound to `127.0.0.1` only; run `t3 pair` inside the container to connect). Set both `t3_code: false` and `auto_start_t3_code: false` in `.devcontainer/config/feature_config/feature_config.override.yaml` to turn it off completely, or `auto_start_t3_code: false` alone to keep the `t3` CLI without auto-starting the server.
 - **Terminal:** Run `devcontainer exec bash` or `./not_devcontainer exec devcontainer bash` to open a shell in the container.
 - **IDE remote connection:** Open the project folder and choosing **Reopen in Container**. Alternatively run `./ide code`, `./ide cursor`, or `./ide antigravity-ide` on the host to open the container's workspace directly.
 
@@ -147,7 +148,7 @@ The devcontainer is a modular **Ubuntu 24.04** image configured in one place und
 
 Every Dockerfile installation, sidecar service, and named volume is controlled by that flat single-level `feature: true|false` YAML file. Any key omitted from both files is `false`.
 
-- **Tracked [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml)** — keeps small installations, non-AI tools (`git`, `gh`, `openssh-client`, Docker CLI + Compose + Buildx, Node.js 24, Python 3, `mise` in lazy on-demand mode, XFCE + VNC + noVNC, Google Chrome, and Chrome DevTools MCP server configs), and 0 B remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`). Desktop IDEs, AI CLIs/apps, `azure_cli`, `localhost_forward_proxy`, and `local-llm` stay `false` until enabled.
+- **Tracked [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml)** — keeps core non-AI tools (`git`, `gh`, `openssh-client`, Docker CLI + Compose + Buildx, Node.js 24, Python 3, `mise` lazy mode, XFCE + VNC + noVNC, Google Chrome), 0 B remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`), T3 Code (`t3_code`, `auto_start_t3_code`, auto-enabling `cloudflared` for T3 Connect), and the two agent workspace flags (`copy_agent_profile_to_workspace`, `use_agents_package`, configured via `target_package.config.yaml`). Desktop IDEs, AI CLIs/apps, `azure_cli`, `google_cloud_cli`, standalone `cloudflared`, `harness2`, `localhost_forward_proxy`, and `local-llm` stay `false` until enabled.
 - **Minimal (all features `false`)** — targets an Ubuntu 24.04 minimal stage with zero `apt-get` runs, zero named volumes, and zero sidecars (~78 MB unpacked image on Linux `overlay2`; ~118 MB reported on Docker Desktop's containerd image store, which retains both the unpacked snapshot and compressed `ubuntu:24.04` OCI blob).
 
 With the tracked [`feature_config.yaml`](.devcontainer/config/feature_config/feature_config.yaml), the container includes:
@@ -159,7 +160,10 @@ With the tracked [`feature_config.yaml`](.devcontainer/config/feature_config/fea
 - Desktop GUI (XFCE + VNC + noVNC) available in your browser at `http://localhost:6080/vnc.html`
 - Google Chrome with remote debugging on `CHROME_REMOTE_DEBUGGING_PORT` (default 9223), started on container boot by tracked `auto_start_chrome: true` (set `auto_start_chrome: false` in `feature_config.override.yaml` to launch Chrome lazily on first desktop or [`chrome-devtools-mcp`](https://github.com/ChromeDevTools/chrome-devtools-mcp) use)
 - Optional [Localhost Forward Proxy](.devcontainer/scripts/localhost_forward_proxy/.directory_information.md) sidecar (`localhost_forward_proxy: true`) to mirror published workspace stack ports onto container `localhost`
-- Opt-in IDEs, AI CLIs, local LLM (Ollama + Gemma 4), and unobtrusive agent attributes under `.agents/`
+- Optional [Caddy](.devcontainer/config/caddy/.directory_information.md) HTTPS reverse-proxy sidecar (`caddy: true`) sharing the devcontainer's network namespace (defaults to HTTPS port `3774` → T3 Code `127.0.0.1:3773`, exports public root CA to `.devcontainer/persist/caddy/root.crt`)
+- T3 Code web/CLI control plane (started automatically on container boot at `http://localhost:3773`, published on `127.0.0.1` only; set both `t3_code: false` and `auto_start_t3_code: false` in `feature_config.override.yaml` to disable it, or `auto_start_t3_code: false` to skip auto-start; port publishing, startup command, `remote_connect_hint`, and `extra_ca_certs` live in [`.devcontainer/config/t3-code/`](.devcontainer/config/t3-code/.directory_information.md); `t3_code_desktop` is opt-in; T3 Connect depends on `cloudflared`, which `t3_code: true` automatically enables)
+- Categorized agent packages under [`.devcontainer/config/agents/packages/`](.devcontainer/config/agents/packages/.directory_information.md) (`agent_profiles/`, `mcps/`, `skills/`, `agents/`, `custom_packages/`; `super_projects_default` and `default_super_projects_agent` enabled by default)
+- Opt-in IDEs, AI CLIs, Harness² (`harness2: true`), and local LLM (Ollama + Gemma 4)
 
 ### Initialize command
 
@@ -425,7 +429,7 @@ You are encouraged to modify everything to your own company's needs. Some likely
 - **Tools & runtimes:** Edit `.mise.toml` or add project-level `.mise.toml` files.
 - **System packages:** Add or remove installations in `.devcontainer/Dockerfile`.
 - **Extensions:** Add extension IDs to `customizations.vscode.extensions` in `.devcontainer/devcontainer.json`.
-- **AI agents & MCP:** Configure templates and attributes for agents `.agents/` and your preferred AI providers in `.cursor/`, `.vscode/`, `.gemini/`, `.codex/` etc.
+- **AI agents, skills, plugins, & MCP:** Toggle `copy_agent_profile_to_workspace` and `use_agents_package` in `feature_config/feature_config.yaml` (or `feature_config.override.yaml`). Select the target profile (`agent_profile:`) and package(s) (`target_package:`) in [`.devcontainer/config/agents/target_package.config.yaml`](.devcontainer/config/agents/target_package.config.yaml) (or gitignored `target_package.config.override.yaml`). Packages live by category under [`.devcontainer/config/agents/packages/`](.devcontainer/config/agents/packages/.directory_information.md) (`agent_profiles/`, `mcps/`, `skills/`, `agents/`, `custom_packages/`) and new packages are gitignored by default unless added as `.gitignore` exceptions. The short-lived `devcontainer-init` service copies the winning `agents.md` if missing and projects enabled packages into `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.mcp.json`, `.vscode/mcp.json`, and `~/.t3/userdata/settings.json`.
 - **Sandboxing:** Remove host machine access methods for more tightly controlled environments. (recommended steps coming soonish / when I get around to it)
 
 ## Upgrading
@@ -436,10 +440,10 @@ Check [`VERSION`](VERSION) and [`CHANGELOG.md`](CHANGELOG.md) before rebuilding 
 
 | Path | Purpose |
 |------|---------|
-| `.devcontainer/` | Dockerfile, compose, and devcontainer configuration |
-| `.agents/` | Shared AI agent templates |
-| `.cursor/`, `.vscode/`, `.gemini/`, `.codex/` | IDE & AI tool configs |
+| `.devcontainer/` | Dockerfile, compose, devcontainer, feature, and agent configuration |
+| `.vscode/settings.json`, `.vscode/extensions.json` | Tracked VS Code workspace defaults (`.vscode/mcp.json` is generated and ignored) |
 | `.mise.toml` | Default lazy tool versions |
+| `AGENTS.md` | Tracked symlink to untracked root `agents.md` (`CLAUDE.md` and `GEMINI.md` symlinks are created on startup only when absent) |
 | `not_devcontainer` | Helper script to run Docker Compose matching devcontainer configuration |
 | `ide` | Open the devcontainer workspace directly in a host VS Code-compatible IDE |
 | `README.md` | This file |
@@ -447,7 +451,7 @@ Check [`VERSION`](VERSION) and [`CHANGELOG.md`](CHANGELOG.md) before rebuilding 
 | `VERSION` | Current `super_projects` semantic version |
 | `LICENSE` | Super Projects License |
 
-The root `agents.md` and cloned project subdirectories are untracked.
+The root `agents.md`, generated tool configs (`.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.mcp.json`, `.vscode/mcp.json`), and cloned project subdirectories are untracked.
 
 ## License
 

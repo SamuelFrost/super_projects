@@ -16,6 +16,8 @@ ARG INSTALL_GITHUB_CLI=false
 ARG INSTALL_DOCKER_CLI=false
 ARG INSTALL_DOCKER_BUILDX=false
 ARG INSTALL_AZURE_CLI=false
+ARG INSTALL_GOOGLE_CLOUD_CLI=false
+ARG INSTALL_CLOUDFLARED=false
 ARG INSTALL_MISE=false
 ARG INSTALL_NODEJS=false
 ARG INSTALL_DEVCONTAINERS_CLI=false
@@ -35,6 +37,21 @@ ARG INSTALL_CURSOR_CLI=false
 ARG INSTALL_CLAUDE_CLI=false
 ARG INSTALL_CHATGPT=false
 ARG INSTALL_CLAUDE_DESKTOP=false
+ARG INSTALL_T3_CODE=false
+ARG INSTALL_T3_CODE_DESKTOP=false
+ARG INSTALL_HARNESS2=false
+ARG ENABLED_AGENT_PACKAGES=""
+ARG ENABLED_NPM_AGENT_PACKAGES=""
+ARG T3_CODE_VERSION=0.1.17
+ARG T3_CODE_SHA256_AMD64=bf4f5fb427ccc44d980f67884252febc8f34f5902ac07734c1cac2b2b33f332e
+ARG T3_CODE_SHA256_ARM64=16e3f22dcad0a3263d8c8908961ab085a7ccdfcbc69abd9400f262a7def0f931
+ARG CLOUDFLARED_VERSION=2026.10.4
+ARG CLOUDFLARED_SHA256_AMD64=ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42
+ARG CLOUDFLARED_SHA256_ARM64=2b7203b4fb0ba28a0c1e12f8855ce2c25f76d266a8d5edafac5540b6812acff6
+ARG HARNESS2_REVISION=6868817518876de8fd170c6a8354daca273b6191
+ARG UV_VERSION=0.14.0
+ARG UV_SHA256_AMD64=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+ARG UV_SHA256_ARM64=8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef
 
 # ------------------------------------------------------------------------------
 # Minimal target (< 100 MB total on Ubuntu 24.04).
@@ -66,6 +83,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.cursor \
        /home/developer/.config/cursor \
        /home/developer/.config/antigravity \
+       /home/developer/.t3 \
   && touch /home/developer/.ssh/known_hosts \
   && chown -R developer:developer /home/developer
 
@@ -94,6 +112,9 @@ COPY --from=empty-stage /empty /stage
 FROM ubuntu:${UBUNTU_VERSION} AS installer-base
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive
+# Build-only curl retry defaults (inherited by all parallel download and native-installer stages;
+# never copied into the final runtime image) so transient HTTP/2 resets and timeouts self-heal.
+ENV CURL_HOME=/etc/curl-build
 RUN printf '%s\n' \
       'force-unsafe-io' \
       'path-exclude=/usr/share/doc/*' \
@@ -109,7 +130,13 @@ RUN printf '%s\n' \
   && apt-get update -qq \
   && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
   && rm -rf /var/lib/apt/lists/* \
-  && install -m 0755 -d /etc/apt/keyrings
+  && install -m 0755 -d /etc/apt/keyrings /etc/curl-build \
+  && printf '%s\n' \
+      'retry = 5' \
+      'retry-delay = 3' \
+      'retry-all-errors' \
+      > /etc/curl-build/.curlrc \
+  && chmod 0644 /etc/curl-build/.curlrc
 
 # Shared Python and C/C++ build toolchain for npm native addons and Google ADK.
 FROM installer-base AS builder-toolchain
@@ -202,6 +229,25 @@ RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources \
   && cp /etc/apt/sources.list.d/azure-cli.sources /stage/azure-cli.sources \
   && rm -rf /var/lib/apt/lists/*
 FROM azure-package-${INSTALL_AZURE_CLI} AS azure-package
+
+# Google Cloud CLI (gcloud) package
+FROM empty-dir AS gcloud-package-false
+FROM installer-base AS gcloud-package-true
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+WORKDIR /stage
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources \
+  && curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors https://packages.cloud.google.com/apt/doc/apt-key.gpg \
+      | gpg --dearmor -o /etc/apt/keyrings/cloud.google.gpg \
+  && chmod a+r /etc/apt/keyrings/cloud.google.gpg \
+  && printf 'deb [signed-by=/etc/apt/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main\n' \
+      > /etc/apt/sources.list.d/google-cloud-sdk.list \
+  && apt-get update -qq \
+  && apt-get download google-cloud-cli \
+  && mv google-cloud-cli_*.deb /stage/google-cloud-cli.deb \
+  && cp /etc/apt/keyrings/cloud.google.gpg /stage/cloud.google.gpg \
+  && cp /etc/apt/sources.list.d/google-cloud-sdk.list /stage/google-cloud-sdk.list \
+  && rm -rf /var/lib/apt/lists/*
+FROM gcloud-package-${INSTALL_GOOGLE_CLOUD_CLI} AS gcloud-package
 
 # Google Chrome package
 FROM empty-dir AS chrome-package-false
@@ -398,6 +444,163 @@ FROM ollama/ollama:0.40.8 AS ollama-raw
 FROM empty-dir AS ollama-bin-true
 COPY --from=ollama-raw /usr/bin/ollama /stage/usr/local/bin/ollama
 FROM ollama-bin-${INSTALL_LOCAL_LLM} AS ollama-bin
+
+# T3 Code CLI / server tarball (pinned SHA-256 verified).
+FROM empty-dir AS t3-code-download-false
+FROM installer-base AS t3-code-download-true
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG TARGETARCH
+ARG T3_CODE_VERSION
+ARG T3_CODE_SHA256_AMD64
+ARG T3_CODE_SHA256_ARM64
+WORKDIR /tmp/t3-download
+RUN case "$TARGETARCH" in \
+      amd64) t3_arch=x64; expected="${T3_CODE_SHA256_AMD64}" ;; \
+      arm64) t3_arch=arm64; expected="${T3_CODE_SHA256_ARM64}" ;; \
+      *) echo "Unsupported target architecture for T3 Code: $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+  && archive="t3-${T3_CODE_VERSION}-linux-${t3_arch}.tar.gz" \
+  && base_url="https://github.com/pingdotgg/t3code/releases/download/v${T3_CODE_VERSION}" \
+  && curl -fsSL --retry 3 --retry-delay 2 "${base_url}/${archive}" -o "${archive}" \
+  && test -n "$expected" \
+  && actual="$(sha256sum "${archive}" | cut -d' ' -f1)" \
+  && test "$actual" = "$expected" \
+  && target_dir="/stage/opt/t3-code/runtime/versions/${T3_CODE_VERSION}" \
+  && install -d -m 0755 "$target_dir" /stage/usr/local/bin \
+  && tar -xzf "${archive}" -C "$target_dir" --strip-components=1 \
+  && "${target_dir}/t3" --version >/dev/null \
+  && printf '%s\n' "${T3_CODE_VERSION}" > "${target_dir}/.install-complete" \
+  && printf '#!/bin/sh\nexec '\''/opt/t3-code/runtime/versions/%s/t3'\'' "$@"\n' "${T3_CODE_VERSION}" > /stage/usr/local/bin/t3 \
+  && chmod 0755 /stage/usr/local/bin/t3 \
+  && rm -rf /tmp/t3-download
+FROM t3-code-download-${INSTALL_T3_CODE} AS t3-code-download
+
+# T3 Code Linux desktop .deb package (SHA-512 verified against electron-builder metadata).
+FROM empty-dir AS t3-code-desktop-download-false
+FROM installer-base AS t3-code-desktop-download-true
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG TARGETARCH
+ARG T3_CODE_VERSION
+WORKDIR /tmp/t3-desktop-download
+RUN case "$TARGETARCH" in \
+      amd64) meta_file=latest-linux.yml ;; \
+      arm64) meta_file=latest-linux-arm64.yml ;; \
+      *) echo "Unsupported target architecture for T3 Code Desktop: $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+  && archive="T3-Code-${T3_CODE_VERSION}-${TARGETARCH}.deb" \
+  && base_url="https://github.com/pingdotgg/t3code/releases/download/v${T3_CODE_VERSION}" \
+  && curl -fsSL --retry 3 --retry-delay 2 "${base_url}/${meta_file}" -o "${meta_file}" \
+  && curl -fsSL --retry 3 --retry-delay 2 "${base_url}/${archive}" -o "${archive}" \
+  && expected="$(awk -v target="${archive}" '$1 == "-" && $2 == "url:" && $3 == target { found=1; next } found && $1 == "sha512:" { print $2; exit }' "${meta_file}")" \
+  && test -n "$expected" \
+  && actual="$(openssl dgst -sha512 -binary "${archive}" | base64 -w0)" \
+  && test "$actual" = "$expected" \
+  && install -d -m 0755 /stage \
+  && mv "${archive}" /stage/t3-code.deb \
+  && rm -rf /tmp/t3-desktop-download
+FROM t3-code-desktop-download-${INSTALL_T3_CODE_DESKTOP} AS t3-code-desktop-download
+
+# Cloudflare Tunnel client (cloudflared, SHA-256 verified; dependency for T3 Connect).
+FROM empty-dir AS cloudflared-download-false
+FROM installer-base AS cloudflared-download-true
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG TARGETARCH
+ARG CLOUDFLARED_VERSION
+ARG CLOUDFLARED_SHA256_AMD64
+ARG CLOUDFLARED_SHA256_ARM64
+WORKDIR /tmp/cloudflared-download
+RUN case "$TARGETARCH" in \
+      amd64) expected="${CLOUDFLARED_SHA256_AMD64}" ;; \
+      arm64) expected="${CLOUDFLARED_SHA256_ARM64}" ;; \
+      *) echo "Unsupported target architecture for cloudflared: $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+  && binary="cloudflared-linux-${TARGETARCH}" \
+  && curl -fsSL --retry 3 --retry-delay 2 \
+       "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/${binary}" \
+       -o "${binary}" \
+  && actual="$(sha256sum "${binary}" | cut -d' ' -f1)" \
+  && test "$actual" = "$expected" \
+  && install -d -m 0755 /stage/usr/local/bin \
+  && install -m 0755 "${binary}" /stage/usr/local/bin/cloudflared \
+  && /stage/usr/local/bin/cloudflared --version >/dev/null \
+  && rm -rf /tmp/cloudflared-download
+FROM cloudflared-download-${INSTALL_CLOUDFLARED} AS cloudflared-download
+
+# Harness² CLI (Python 3.12 + uv venv, pinned commit SHA and uv SHA-256).
+FROM scratch AS harness2-false
+COPY --from=empty-stage /empty /stage/opt
+COPY --from=empty-stage /empty /stage/usr
+FROM builder-toolchain AS harness2-true
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG TARGETARCH
+ARG HARNESS2_REVISION
+ARG UV_VERSION
+ARG UV_SHA256_AMD64
+ARG UV_SHA256_ARM64
+RUN case "$TARGETARCH" in \
+      amd64) uv_arch=x86_64-unknown-linux-gnu; uv_expected="${UV_SHA256_AMD64}" ;; \
+      arm64) uv_arch=aarch64-unknown-linux-gnu; uv_expected="${UV_SHA256_ARM64}" ;; \
+      *) echo "Unsupported target architecture for uv: $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+  && curl -fsSL --retry 3 --retry-delay 2 \
+       "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${uv_arch}.tar.gz" \
+       -o /tmp/uv.tar.gz \
+  && test "$(sha256sum /tmp/uv.tar.gz | cut -d' ' -f1)" = "$uv_expected" \
+  && mkdir -p /tmp/uv-extract \
+  && tar -xzf /tmp/uv.tar.gz -C /tmp/uv-extract --strip-components=1 \
+  && install -m 0755 /tmp/uv-extract/uv /usr/local/bin/uv \
+  && install -m 0755 /tmp/uv-extract/uvx /usr/local/bin/uvx \
+  && rm -rf /tmp/uv.tar.gz /tmp/uv-extract \
+  && mkdir -p /opt/harness2/src \
+  && curl -fsSL --retry 3 --retry-delay 2 \
+       "https://github.com/google-research/harness2/archive/${HARNESS2_REVISION}.tar.gz" \
+       -o /tmp/harness2.tar.gz \
+  && tar -xzf /tmp/harness2.tar.gz -C /opt/harness2/src --strip-components=1 \
+  && rm -f /tmp/harness2.tar.gz \
+  && uv venv --python python3 /opt/harness2/venv \
+  && uv pip install --no-cache --python /opt/harness2/venv/bin/python -e "/opt/harness2/src[render,bridge]" \
+  && install -d -m 0755 /opt/harness2/src/runs \
+  && install -d -m 0755 /stage/opt /stage/usr/local/bin \
+  && mv /opt/harness2 /stage/opt/harness2 \
+  && cp -a /usr/local/bin/uv /usr/local/bin/uvx /stage/usr/local/bin/ \
+  && for bin in harness2 harness2-judge harness2-report harness2-setup harness2-check harness2-demo harness2-bridge; do \
+       ln -sf "/opt/harness2/venv/bin/${bin}" "/stage/usr/local/bin/${bin}"; \
+     done
+FROM harness2-${INSTALL_HARNESS2} AS harness2
+
+# Pinned external agent packages (fetched generically from package.yaml manifests).
+FROM installer-base AS agent-packages
+ARG ENABLED_AGENT_PACKAGES=""
+COPY .devcontainer/config/agents/packages/ /src/packages/
+COPY --chmod=0755 .devcontainer/config/agents/automated_configuration_processes/fetch-agent-packages /usr/local/bin/fetch-agent-packages
+RUN --mount=type=cache,id=super-projects-agent-packages-cache,target=/tmp/agent-pkg-cache,sharing=locked \
+    ENABLED_AGENT_PACKAGES="${ENABLED_AGENT_PACKAGES}" \
+    PACKAGES_DIR=/src/packages \
+    STAGE_DIR=/stage \
+    CACHE_DIR=/tmp/agent-pkg-cache \
+    /usr/local/bin/fetch-agent-packages
+
+# Short-lived environment initialization container running feature-gated setup tasks.
+# Uses Alpine's built-in /etc/passwd entry instead of BusyBox `adduser` (which caps UIDs
+# at 256000) so Active Directory / LDAP host UIDs work without extra packages.
+FROM alpine:3.21 AS devcontainer-init
+ARG DEVELOPER_UID=501
+RUN apk add --no-cache python3 \
+  && addgroup -S developer \
+  && dev_gid="$(getent group developer | cut -d: -f3)" \
+  && awk -F: -v uid="${DEVELOPER_UID}" '$3 != uid' /etc/passwd > /etc/passwd.tmp \
+  && printf 'developer:x:%s:%s::/home/developer:/bin/sh\n' "${DEVELOPER_UID}" "${dev_gid}" >> /etc/passwd.tmp \
+  && mv /etc/passwd.tmp /etc/passwd \
+  && mkdir -p /home/developer/.t3 \
+  && chown -R developer:developer /home/developer
+COPY --from=agent-packages /stage/ /
+COPY --chmod=0755 \
+  .devcontainer/scripts/dockerfile/super-projects-init \
+  .devcontainer/config/agents/automated_configuration_processes/sync-agent-tooling.py \
+  /usr/local/bin/
+USER developer:developer
+WORKDIR /workspaces
+CMD ["super-projects-init"]
 
 # ------------------------------------------------------------------------------
 # Modular Ubuntu 24.04 runtime image.
@@ -666,11 +869,53 @@ RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},targ
       && cp /tmp/node-package/nodesource.list /etc/apt/sources.list.d/nodesource.list; \
     fi
 
+# T3 Code desktop application (optional Linux GUI app).
+ARG INSTALL_T3_CODE_DESKTOP=false
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
+    --mount=from=t3-code-desktop-download,source=/stage,target=/tmp/t3-code-desktop \
+    if [ "$INSTALL_T3_CODE_DESKTOP" = "true" ]; then \
+      { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
+      && apt-get install -y --no-install-recommends /tmp/t3-code-desktop/t3-code.deb; \
+    fi
+
 # Dev Containers CLI (pure JS; installed directly on the runtime Node.js without a duplicate builder stage).
 ARG INSTALL_DEVCONTAINERS_CLI=false
 RUN if [ "$INSTALL_DEVCONTAINERS_CLI" = "true" ]; then \
       npm install --global --prefix /usr @devcontainers/cli \
       && npm cache clean --force; \
+    fi
+
+# Pinned npm CLIs declared by enabled agent packages (for example modern-web-guidance@1.0.5).
+ARG ENABLED_NPM_AGENT_PACKAGES=""
+RUN if [ -n "$ENABLED_NPM_AGENT_PACKAGES" ]; then \
+      for pkg_spec in $ENABLED_NPM_AGENT_PACKAGES; do \
+        case "$pkg_spec" in \
+          -* | *[!A-Za-z0-9@._/:+-]*) echo "Invalid npm package spec: $pkg_spec" >&2; exit 1 ;; \
+        esac; \
+      done \
+      && npm install --global --prefix /usr $ENABLED_NPM_AGENT_PACKAGES \
+      && npm cache clean --force; \
+    fi
+
+# Google Cloud CLI (gcloud), placed late so toggling it keeps desktop and Node layers cached.
+# Skip postinst's multi-process .pyc recompilation (Google's postinst supports
+# CLOUDSDK_SKIP_PY_COMPILATION=1 to avoid BrokenProcessPool OOM crashes on constrained VMs).
+ARG INSTALL_GOOGLE_CLOUD_CLI=false
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
+    --mount=from=gcloud-package,source=/stage,target=/tmp/gcloud-package \
+    if [ "$INSTALL_GOOGLE_CLOUD_CLI" = "true" ]; then \
+      { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
+      && CLOUDSDK_SKIP_PY_COMPILATION=1 apt-get install -y --no-install-recommends /tmp/gcloud-package/google-cloud-cli.deb \
+      && cp /tmp/gcloud-package/cloud.google.gpg /etc/apt/keyrings/cloud.google.gpg \
+      && cp /tmp/gcloud-package/google-cloud-sdk.list /etc/apt/sources.list.d/google-cloud-sdk.list; \
+    fi
+
+# Harness² benchmark system tools (official docs/SETUP.md: unzip and pandoc for LAB).
+ARG INSTALL_HARNESS2=false
+RUN --mount=type=cache,id=super-projects-apt-lists-ubuntu-${UBUNTU_VERSION},target=/var/lib/apt/lists,sharing=locked \
+    if [ "$INSTALL_HARNESS2" = "true" ]; then \
+      { [ -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -mmin -60 -print -quit 2>/dev/null)" ] || apt-get update -qq; } \
+      && apt-get install -y --no-install-recommends unzip pandoc; \
     fi
 
 # ------------------------------------------------------------------------------
@@ -699,6 +944,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.local/state/mise \
        /home/developer/.config/gh \
        /home/developer/.config/git \
+       /home/developer/.config/gcloud \
        /home/developer/.gemini \
        /home/developer/.codex \
        /home/developer/.config/Codex \
@@ -707,6 +953,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.cursor \
        /home/developer/.config/cursor \
        /home/developer/.config/antigravity \
+       /home/developer/.t3 \
        /home/developer/.config/Cursor \
        /home/developer/.config/Cursor/User \
        /home/developer/.cursor-server \
@@ -719,6 +966,8 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.config/antigravity \
        "/home/developer/.config/Antigravity IDE" \
        "/home/developer/.config/Antigravity IDE/User" \
+       /home/developer/.t3 \
+       /home/developer/.config/t3code-v2 \
   && touch /home/developer/.config/git/config /home/developer/.ssh/known_hosts \
   && chown -R developer:developer /home/developer
 
@@ -730,12 +979,19 @@ COPY --from=claude-cli --chown=developer:developer /stage/ /home/developer/.loca
 COPY --from=antigravity-cli --chown=developer:developer /stage/ /home/developer/.local/
 COPY --link --from=google-adk /stage/ /
 COPY --link --from=ollama-bin /stage/ /
+COPY --link --from=t3-code-download /stage/ /
+COPY --link --from=cloudflared-download /stage/ /
+COPY --from=harness2 --chown=developer:developer /stage/opt/ /opt/
+COPY --link --from=harness2 /stage/usr/ /usr/
+COPY --link --from=agent-packages /stage/ /
 
 ARG INSTALL_NODEJS=false
 ARG INSTALL_MISE=false
 ARG INSTALL_CHROME=false
 ARG INSTALL_DESKTOP_GUI=false
 ARG INSTALL_LOCAL_LLM=false
+ARG INSTALL_T3_CODE=false
+ARG INSTALL_HARNESS2=false
 ARG INSTALL_GEMINI_CLI=false
 ARG INSTALL_ANTIGRAVITY_CLI=false
 ARG INSTALL_CODEX_CLI=false
@@ -747,6 +1003,8 @@ ENV PATH="/home/developer/.npm-global/bin:/home/developer/.local/bin:${PATH}" \
     DONT_PROMPT_WSL_INSTALL=1 \
     MISE_TRUSTED_CONFIG_PATHS=/workspaces/.mise.toml \
     DO_NOT_TRACK=1 \
+    CLOUDSDK_CORE_DISABLE_USAGE_REPORTING=true \
+    T3CODE_TELEMETRY_ENABLED=false \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1 \
     GEMINI_TELEMETRY_ENABLED=false \
@@ -767,6 +1025,7 @@ RUN if [ "$INSTALL_NODEJS" = "true" ]; then \
 COPY --chmod=0755 \
   .devcontainer/scripts/dockerfile/ensure-auth \
   .devcontainer/scripts/dockerfile/super-projects-startup \
+  .devcontainer/scripts/dockerfile/super-projects-init \
   /usr/local/bin/
 
 # Optional helper scripts copied only when their feature is enabled.
@@ -775,12 +1034,15 @@ COPY --chmod=0755 \
   .devcontainer/scripts/dockerfile/lllm \
   .devcontainer/scripts/dockerfile/print-cursor-worker-hint \
   .devcontainer/scripts/dockerfile/start-vnc \
+  .devcontainer/scripts/dockerfile/start-t3-code \
+  .devcontainer/scripts/dockerfile/t3-chat-sync \
   .devcontainer/scripts/dockerfile/report-desktop-launcher-errors \
   .devcontainer/scripts/dockerfile/start-desktop-browser \
   /usr/local/bin/
 
 RUN if [ "$INSTALL_CHROME" != "true" ]; then rm -f /usr/local/bin/chrome /usr/local/bin/start-desktop-browser; fi \
   && if [ "$INSTALL_LOCAL_LLM" != "true" ]; then rm -f /usr/local/bin/lllm; fi \
+  && if [ "$INSTALL_T3_CODE" != "true" ]; then rm -f /usr/local/bin/start-t3-code /usr/local/bin/t3-chat-sync; fi \
   && if [ "$INSTALL_CURSOR_CLI" != "true" ]; then rm -f /usr/local/bin/print-cursor-worker-hint; fi \
   && if [ "$INSTALL_DESKTOP_GUI" != "true" ]; then rm -f /usr/local/bin/start-vnc /usr/local/bin/report-desktop-launcher-errors; fi
 
@@ -839,18 +1101,26 @@ RUN if [ "$INSTALL_CHROME" = "true" ] && [ -f /usr/share/applications/google-chr
          rm -f /usr/local/share/applications/super-projects-lllm*.desktop \
                /home/developer/Desktop/super-projects-lllm*.desktop; \
        fi; \
-       for desktop_entry in /usr/share/applications/cursor.desktop /usr/share/applications/chatgpt.desktop /usr/share/applications/com.anthropic.Claude.desktop /usr/share/applications/antigravity-ide.desktop; do \
+       if [ "$INSTALL_T3_CODE" != "true" ] || [ "$INSTALL_CHROME" != "true" ]; then \
+         rm -f /usr/local/share/applications/super-projects-t3-code-web.desktop \
+               /home/developer/Desktop/super-projects-t3-code-web.desktop; \
+       fi; \
+       for desktop_entry in /usr/share/applications/cursor.desktop /usr/share/applications/chatgpt.desktop /usr/share/applications/com.anthropic.Claude.desktop /usr/share/applications/antigravity-ide.desktop /usr/share/applications/t3code.desktop; do \
          [ -f "$desktop_entry" ] || continue; \
          sed -i -E 's#^Exec=(/usr/share/cursor/cursor|chatgpt|claude-desktop) #Exec=\1 --disable-gpu #' "$desktop_entry"; \
+         if [ "$desktop_entry" = /usr/share/applications/t3code.desktop ]; then \
+           sed -i 's#^Exec="/opt/T3 Code (Beta)/t3code" #Exec=env -u T3CODE_PORT -u T3CODE_HOST T3CODE_HOME=/home/developer/.config/t3code-v2/t3-home "/opt/T3 Code (Beta)/t3code" --disable-gpu --ozone-platform=x11 #' "$desktop_entry"; \
+         fi; \
          if [ "$desktop_entry" = /usr/share/applications/cursor.desktop ]; then \
-           sed -i 's#^Exec=/usr/share/cursor/cursor --disable-gpu %F#Exec=/usr/share/cursor/cursor --disable-gpu --ozone-platform=x11 --new-window /workspaces %F#' "$desktop_entry"; \
+           sed -i 's#^Exec=/usr/share/cursor/cursor --disable-gpu %F#Exec=/usr/share/cursor/cursor --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 --extensions-dir /home/developer/.cursor-server/extensions --new-window /workspaces %F#' "$desktop_entry"; \
          fi; \
          install -o developer -g developer -m 0755 "$desktop_entry" /home/developer/Desktop/; \
        done; \
        if dpkg -s cursor >/dev/null 2>&1; then \
-         for desktop_entry in $(dpkg-query -L cursor | sed -n '\#^/usr/share/applications/.*\.desktop$#p') /home/developer/Desktop/cursor.desktop; do \
+         for desktop_entry in $(dpkg-query -L cursor | sed -n '\#^/usr/share/applications/.*\.desktop$#p'); do \
            [ -f "$desktop_entry" ] || continue; \
-           sed -i 's#^Exec=/usr/share/cursor/cursor\( --disable-gpu\)\? #Exec=/usr/share/cursor/cursor --disable-gpu --disable-telemetry --disable-crash-reporter --extensions-dir /home/developer/.cursor-server/extensions #' "$desktop_entry"; \
+           [ "$desktop_entry" != /usr/share/applications/cursor.desktop ] || continue; \
+           sed -i 's#^Exec=/usr/share/cursor/cursor\( --disable-gpu\)\? #Exec=/usr/share/cursor/cursor --disable-gpu --disable-telemetry --disable-crash-reporter --ozone-platform=x11 --extensions-dir /home/developer/.cursor-server/extensions #' "$desktop_entry"; \
          done; \
        fi; \
        if dpkg -s code >/dev/null 2>&1; then \

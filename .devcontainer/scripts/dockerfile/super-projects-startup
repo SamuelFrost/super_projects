@@ -24,4 +24,8 @@ if [ "${SUPER_PROJECTS_AUTO_START_CHROME:-false}" = "true" ] && command -v start
   start-desktop-browser
 fi
 
+if [ "${SUPER_PROJECTS_AUTO_START_T3_CODE:-false}" = "true" ] && command -v start-t3-code >/dev/null 2>&1; then
+  start-t3-code
+fi
+
 exec tail -f /dev/null

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "chrome-devtools-pwa": {
+      "displayName": "Chrome DevTools MCP (PWA)",
+      "description": "Launch a separate pipe-controlled Chrome via Chrome DevTools MCP for installing and running Progressive Web Apps.",
+      "antigravityServerKey": "mcp",
+      "type": "stdio",
+      "command": ".devcontainer/scripts/shell/chrome-devtools-mcp",
+      "args": ["pwa"],
+      "startupTimeoutSec": 60,
+      "toolTimeoutSec": 120
+    }
+  }
+}

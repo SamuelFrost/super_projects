@@ -15,6 +15,8 @@ below before sending project data to cloud tools.
 | Cursor IDE / Agent CLI | Desktop launchers disable telemetry and crash reporting; devcontainer IDE telemetry defaults to off | Enable **Privacy Mode** in Cursor Settings → General; verify it for the signed-in account used by Agent CLI. Team admins can enforce it in the dashboard. |
 | Antigravity IDE | Desktop launchers disable telemetry and crash reporting | Signed-in Antigravity account privacy settings still apply to cloud features. |
 | Antigravity CLI (`agy`) | `DO_NOT_TRACK=1` and `OTEL_SDK_DISABLED=true` in image environment | **Enable Telemetry** is saved on the signed-in Google account (not in `settings.json`): turn it off in `/config` for personal accounts (always off for business accounts). Optionally set `showFeedbackSurvey` to `false` in `/config` or `~/.gemini/antigravity-cli/settings.json`. |
+| T3 Code | `T3CODE_TELEMETRY_ENABLED=false`, `DO_NOT_TRACK=1`, and `OTEL_SDK_DISABLED=true` in image environment | Mobile app crash/connection traces and **Settings → Sharing & access → Publish agent activity** have independent toggles. |
+| Google Cloud CLI (`gcloud`) | `CLOUDSDK_CORE_DISABLE_USAGE_REPORTING=true` in image environment | Vertex AI / Google Cloud project data governance and logging terms follow the signed-in Google Cloud account and organization policy. |
 | VS Code / GitHub Copilot | `/etc/vscode/policy.json` sets `TelemetryLevel=off` and `EnableFeedback=false`; desktop launchers also disable telemetry and crash reporting | In [GitHub Copilot settings](https://github.com/settings/copilot), set **Allow GitHub to use my data for AI model training → Disabled** for individual plans. Organization-managed plans use their policies. Third-party extensions can have separate reporting and training controls; Codex uses the OpenAI controls above. |
 | lllm CLI / browser agent / web | Local Ollama inference; the supplied Ollama service has `OLLAMA_NO_CLOUD=1`. OpenTelemetry SDK disabled in the devcontainer | No provider account is needed for local inference. Browser/MCP tools still contact the sites/services you ask them to use. Custom remote models/exporters have their own policies. |
 
@@ -44,6 +46,7 @@ reporting defaults; they do not isolate network access.
   and [privacy hub](https://support.google.com/gemini/answer/13594961).
 - [Antigravity CLI settings and telemetry](https://antigravity.google/docs/settings)
   and [Antigravity plans & terms](https://antigravity.google/docs/plans).
+- [T3 Code telemetry controls](https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md).
 - [Cursor Privacy Mode](https://cursor.com/help/security-and-privacy/privacy).
 - [Ollama local-only mode](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features).
 - [VS Code Linux packages](https://code.visualstudio.com/docs/setup/linux), [telemetry](https://code.visualstudio.com/docs/configure/telemetry), and [Linux policy configuration](https://code.visualstudio.com/docs/enterprise/policies#linux-json-policies).

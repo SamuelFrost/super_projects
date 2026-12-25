@@ -1,0 +1,27 @@
+#!/bin/sh
+# Create an empty local t3-code.config override file if missing so users can edit it directly.
+set -eu
+
+cd "$(dirname "$0")/.."
+
+if [ -L "./t3-code.config.override.yaml" ]; then
+  printf 't3-code: refusing to write through symlink ./t3-code.config.override.yaml\n' >&2
+  exit 1
+fi
+if [ ! -e "./t3-code.config.override.yaml" ]; then
+  cat <<'EOF' >"./t3-code.config.override.yaml"
+# Local override for t3-code.config.yaml (gitignored).
+# Uncomment lines below to override the tracked defaults.
+# See t3-code.config.override.example.yaml for examples.
+#
+# publish_port: "0.0.0.0:3773:3773"
+# host: "0.0.0.0"
+# port: "3773"
+# start_command: "t3 serve --host {host} --port {port}"
+# environment_name: ""
+# remote_connect_hint: false
+# auto_request_remote_connect: false
+# remote_connect_email: "git"
+# extra_ca_certs: ""
+EOF
+fi

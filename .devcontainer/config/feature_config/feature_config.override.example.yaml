@@ -5,20 +5,34 @@
 # Do not commit feature_config.override.yaml (it is gitignored).
 # Flat single-level key: true|false YAML; each uncommented line overrides the
 # matching key in feature_config.yaml. See feature_information.md for sizes, references, and effects.
+#
+# Note: `false` means non-opt-in (not an explicit opt-out). If another enabled
+# feature (or active agent package in target_package.config.yaml) depends on a
+# flag, it will still be enabled automatically. For example, turning off T3 Code
+# requires setting both `t3_code: false` and `auto_start_t3_code: false`, and
+# turning off Chrome/GUI also requires `auto_start_chrome: false` plus removing
+# packages that require Chrome (or setting `use_agents_package: false`).
 
 # --- Example: enable specific desktop IDEs, sidecars, or AI tools ---
-# vscode: true
-# cursor: true
-# antigravity: true
+# vscode: true # auto-enables: desktop_gui, vscode_remote
+# cursor: true # auto-enables: desktop_gui, cursor_remote
+# antigravity: true # auto-enables: desktop_gui, antigravity_remote
 # localhost_forward_proxy: true
-# local_llm: true
-# antigravity_cli: true
+# caddy: true
+# cloudflared: true # auto-enables: curl
+# google_cloud_cli: true # auto-enables: curl
+# local_llm: true # auto-enables: python
+# antigravity_cli: true # auto-enables: curl
 # claude_cli: true
-# codex_cli: true
+# codex_cli: true # auto-enables: nodejs
 # cursor_cli: true
-# gemini_cli: true
-# chatgpt_desktop: true
-# claude_desktop: true
+# gemini_cli: true # auto-enables: nodejs
+# chatgpt_desktop: true # auto-enables: desktop_gui
+# claude_desktop: true # auto-enables: desktop_gui
+# t3_code_desktop: true # auto-enables: desktop_gui, t3_code, cloudflared, curl
+# harness2: true # auto-enables: python, git, curl, nodejs, poppler_utils, docker_cli, google_cloud_cli
+# (To add opt-in MCP servers such as chrome_devtools_dev_mcp, chrome_devtools_pwa_mcp, or figma_mcp,
+#  configure target_package in .devcontainer/config/agents/target_package.config.override.yaml.)
 
 # --- Example: minimal Ubuntu 24.04 container (< 100 MB total) ---
 # Uncomment every line below to disable all optional features:
@@ -33,6 +47,8 @@
 # devcontainers_cli: false
 # github_cli: false
 # azure_cli: false
+# google_cloud_cli: false
+# cloudflared: false
 # nodejs: false
 # python: false
 # mise: false
@@ -42,6 +58,7 @@
 # fonts_noto_cjk: false
 # auto_start_chrome: false
 # localhost_forward_proxy: false
+# caddy: false
 # local_llm: false
 # vim: false
 # vscode: false
@@ -57,3 +74,9 @@
 # claude_cli: false
 # chatgpt_desktop: false
 # claude_desktop: false
+# copy_agent_profile_to_workspace: false
+# use_agents_package: false
+# t3_code: false
+# auto_start_t3_code: false
+# t3_code_desktop: false
+# harness2: false

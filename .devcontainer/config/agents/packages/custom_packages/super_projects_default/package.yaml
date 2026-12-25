@@ -1,0 +1,12 @@
+description: Default super_projects agent package (curated skills, subagents, and safe Chrome DevTools MCP)
+inherits:
+  custom_packages:
+    - pstack
+  skills:
+    - build_customized_agent_profile_from_attributes
+    - sync_agent_chats
+    - modern_web_guidance
+    - chrome_extensions_guidance
+  mcps:
+    - chrome_devtools_web_mcp:
+        autoload: true

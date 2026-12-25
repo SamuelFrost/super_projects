@@ -1,0 +1,25 @@
+#!/bin/sh
+# Create gitignored local Caddy override files if missing so Compose and Caddyfile import succeed.
+set -eu
+
+cd "$(dirname "$0")/.."
+
+if [ -L "./compose.caddy.override.yaml" ]; then
+  printf 'caddy: refusing to write through symlink ./compose.caddy.override.yaml\n' >&2
+  exit 1
+fi
+if [ ! -e "./compose.caddy.override.yaml" ]; then
+  cat <<'EOF' >"./compose.caddy.override.yaml"
+# Local Compose overrides for Caddy (gitignored).
+# Do not set `profiles:` here; it overrides compose.features.yaml.
+# See compose.caddy.override.example.yaml for examples.
+EOF
+fi
+
+if [ -L "./Caddyfile.override" ]; then
+  printf 'caddy: refusing to write through symlink ./Caddyfile.override\n' >&2
+  exit 1
+fi
+if [ ! -e "./Caddyfile.override" ]; then
+  printf '%s\n' '# Local Caddyfile overrides (gitignored).' >"./Caddyfile.override"
+fi

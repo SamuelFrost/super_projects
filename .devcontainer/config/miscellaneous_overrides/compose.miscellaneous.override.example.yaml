@@ -12,6 +12,7 @@ services:
       - "6080-6099:6080" # noVNC  — browser GUI for VNC
       - "5900-5919:5900" # VNC raw port (optional, for native VNC clients)
       - "9223-9242:9223"  # Chrome remote debugging — (optional for host-side npx chrome-devtools-mcp to connect)
+      - "127.0.0.1:3773:3773" # T3 Code — remove if t3_code is disabled or using publish_port: "none"
     shm_size: '4gb'
     # GPU: uncomment the block for this machine. Leave all of them commented on a Mac.
     # Docker Desktop's Linux VM does not receive the Apple GPU.

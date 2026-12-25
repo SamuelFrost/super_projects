@@ -18,7 +18,7 @@ esac
 
 {
 	printf '%s\n' '# Written by write-compose-architecture. Do not edit.' 'services:'
-	for service_name in devcontainer localhost_forward_proxy local-llm; do
+	for service_name in devcontainer localhost_forward_proxy local-llm devcontainer-init; do
 		printf '  %s:\n    platform: "%s"\n' "$service_name" "$target_platform"
 	done
 } >"$architecture_configuration"

@@ -112,6 +112,9 @@ COPY --from=empty-stage /empty /stage
 FROM ubuntu:${UBUNTU_VERSION} AS installer-base
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive
+# Build-only curl retry defaults (inherited by all parallel download and native-installer stages;
+# never copied into the final runtime image) so transient HTTP/2 resets and timeouts self-heal.
+ENV CURL_HOME=/etc/curl-build
 RUN printf '%s\n' \
       'force-unsafe-io' \
       'path-exclude=/usr/share/doc/*' \
@@ -127,7 +130,13 @@ RUN printf '%s\n' \
   && apt-get update -qq \
   && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
   && rm -rf /var/lib/apt/lists/* \
-  && install -m 0755 -d /etc/apt/keyrings
+  && install -m 0755 -d /etc/apt/keyrings /etc/curl-build \
+  && printf '%s\n' \
+      'retry = 5' \
+      'retry-delay = 3' \
+      'retry-all-errors' \
+      > /etc/curl-build/.curlrc \
+  && chmod 0644 /etc/curl-build/.curlrc
 
 # Shared Python and C/C++ build toolchain for npm native addons and Google ADK.
 FROM installer-base AS builder-toolchain

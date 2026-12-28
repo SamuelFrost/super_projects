@@ -33,7 +33,7 @@ if [ -r "$resolved_features_file" ] && [ ! -L "$resolved_features_file" ]; then
       FEATURE_CHATGPT_DESKTOP) FEATURE_CHATGPT_DESKTOP=$_feature_value ;;
       FEATURE_CLAUDE_CLI) FEATURE_CLAUDE_CLI=$_feature_value ;;
       FEATURE_CLAUDE_DESKTOP) FEATURE_CLAUDE_DESKTOP=$_feature_value ;;
-      FEATURE_CURSOR_CLI) FEATURE_CURSOR_CLI=$_feature_value ;;
+      FEATURE_GROK_BUILD_CLI) FEATURE_GROK_BUILD_CLI=$_feature_value ;;
       FEATURE_CURSOR) FEATURE_CURSOR=$_feature_value ;;
       FEATURE_CURSOR_REMOTE) FEATURE_CURSOR_REMOTE=$_feature_value ;;
       FEATURE_VSCODE) FEATURE_VSCODE=$_feature_value ;;
@@ -97,7 +97,8 @@ if [ "${FEATURE_CLAUDE_CLI:-false}" = true ] || [ "${FEATURE_CLAUDE_DESKTOP:-fal
   create_persist_dir claude-code
 fi
 [ "${FEATURE_CLAUDE_DESKTOP:-false}" = true ] && create_persist_dir claude-desktop
-if [ "${FEATURE_CURSOR_CLI:-false}" = true ] || [ "${FEATURE_CURSOR:-false}" = true ] || [ "${FEATURE_CURSOR_REMOTE:-false}" = true ]; then
+[ "${FEATURE_GROK_BUILD_CLI:-false}" = true ] && create_persist_dir grok
+if [ "${FEATURE_GROK_BUILD_CLI:-false}" = true ] || [ "${FEATURE_CURSOR:-false}" = true ] || [ "${FEATURE_CURSOR_REMOTE:-false}" = true ]; then
   create_persist_dir cursor
   create_persist_dir cursor-config
 fi

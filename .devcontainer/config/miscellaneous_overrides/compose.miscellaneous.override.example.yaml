@@ -43,7 +43,7 @@ services:
     #   - |
     #     export SSH_AUTH_SOCK=/ssh-agent.sock
     #     ensure-auth
-    #     print-cursor-worker-hint
+    #     print-grok-build-worker-hint
     #     start-vnc
     #     cd /super_projects_development
     #     mise install
@@ -58,6 +58,7 @@ services:
     #   - chatgpt-state:/super_projects_development/.devcontainer/persist/chatgpt
     #   - claude-code-state:/super_projects_development/.devcontainer/persist/claude-code
     #   - claude-desktop-state:/super_projects_development/.devcontainer/persist/claude-desktop
+    #   - grok-data:/super_projects_development/.devcontainer/persist/grok
     #   - cursor-data:/super_projects_development/.devcontainer/persist/cursor
     #   - cursor-config-state:/super_projects_development/.devcontainer/persist/cursor-config
     #   - cursor-desktop-state:/super_projects_development/.devcontainer/persist/cursor-desktop

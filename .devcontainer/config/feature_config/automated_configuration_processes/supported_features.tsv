@@ -33,7 +33,7 @@ antigravity_remote	-
 gemini_cli	INSTALL_GEMINI_CLI
 antigravity_cli	INSTALL_ANTIGRAVITY_CLI
 codex_cli	INSTALL_CODEX_CLI
-cursor_cli	INSTALL_CURSOR_CLI
+grok_build_cli	INSTALL_GROK_BUILD_CLI
 claude_cli	INSTALL_CLAUDE_CLI
 chatgpt_desktop	INSTALL_CHATGPT
 claude_desktop	INSTALL_CLAUDE_DESKTOP

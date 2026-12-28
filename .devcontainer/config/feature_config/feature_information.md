@@ -1152,27 +1152,27 @@ Installs the OpenAI Codex CLI (`@openai/codex`) with a persisted state volume.
 
 </details>
 
-### `cursor_cli`
+### `grok_build_cli`
 
-Installs the Cursor Agent CLI (`agent`) with persisted login and session volumes.
+Installs the unified Grok Build CLI (`grok`, with `agent` and `cursor-agent` compatibility symlinks) from the official unified installer (`https://x.ai/cli/unified/install.sh`) with persisted login and session volumes.
 
 | Feature key | Build argument | Approx. size | Purpose | Auto-enables |
 |---|---|---|---|---|
-| `cursor_cli` | `INSTALL_CURSOR_CLI` | ~566 MB | AI CLI | — |
+| `grok_build_cli` | `INSTALL_GROK_BUILD_CLI` | ~330 MB | AI CLI | — |
 
 <details>
 <summary>Environment effects</summary>
 
-- Runs the `cursor-cli` native installer stage into `/home/developer/.local/`.
-- Installs `/usr/local/bin/print-cursor-worker-hint` (invoked by `super-projects-startup` and `devcontainer.json` `postStartCommand`).
-- Keeps `super-projects-cursor.desktop` when `desktop_gui` is `true`.
-- Declares and dual-mounts `cursor-data` (`~/.cursor`) and `cursor-config-state` (`~/.config/cursor`), shared with `cursor` and `cursor_remote`, and creates `.devcontainer/persist/cursor` and `.devcontainer/persist/cursor-config` during host init.
+- Runs the `grok-build-cli` native installer stage (`https://x.ai/cli/unified/install.sh`) into `/home/developer/.local/share/grok-build-cli/` and links `grok`, `agent`, `cursor-agent`, `agent-host`, and `gork` in `/home/developer/.local/bin/`.
+- Installs `/usr/local/bin/print-grok-build-worker-hint` (invoked by `super-projects-startup` and `devcontainer.json` `postStartCommand`).
+- Keeps `super-projects-grok-build.desktop` (with `grok-build.svg`) when `desktop_gui` is `true`.
+- Declares and dual-mounts `grok-data` (`~/.grok`, `.devcontainer/persist/grok`), plus `cursor-data` (`~/.cursor`) and `cursor-config-state` (`~/.config/cursor`, shared with `cursor` and `cursor_remote`), and creates the matching `.devcontainer/persist/` directories during host init. On startup, `super-projects-startup` seeds `~/.grok/config.toml` from `/home/developer/.local/share/grok-build-cli/config.toml` if missing so `grok update` stays on the official `unified` channel.
 - Switches the Dockerfile build target from `minimal` to `devcontainer`.
 
 </details>
 
 <details>
-<summary>Files referencing <code>cursor_cli</code> (14)</summary>
+<summary>Files referencing <code>grok_build_cli</code> (15)</summary>
 
 - [`.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv`](automated_configuration_processes/supported_features.tsv)
 - [`.devcontainer/config/feature_config/feature_config.yaml`](feature_config.yaml)
@@ -1182,6 +1182,7 @@ Installs the Cursor Agent CLI (`agent`) with persisted login and session volumes
 - [`.devcontainer/devcontainer.json`](../../devcontainer.json)
 - [`.devcontainer/scripts/shell/initializeCommand.sh`](../../scripts/shell/initializeCommand.sh)
 - [`.devcontainer/scripts/dockerfile/super-projects-startup`](../../scripts/dockerfile/super-projects-startup)
+- [`.devcontainer/config/agents/automated_configuration_processes/sync-agent-tooling.py`](../agents/automated_configuration_processes/sync-agent-tooling.py)
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
 - [`.devcontainer/scripts/dockerfile/.directory_information.md`](../../scripts/dockerfile/.directory_information.md)

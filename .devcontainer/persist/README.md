@@ -10,7 +10,8 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `c
 | `chatgpt/` | `<name>_chatgpt-state` | `~/.config/Codex` | ChatGPT desktop profile |
 | `claude-code/` | `<name>_claude-code-state` | `~/.claude` | Claude Code CLI and Claude Desktop shared config and sessions |
 | `claude-desktop/` | `<name>_claude-desktop-state` | `~/.config/Claude` | Claude Desktop profile |
-| `cursor/` | `<name>_cursor-data` | `~/.cursor` | Cursor Agent, desktop, and remote IDE state, plans, and sessions |
+| `grok/` | `<name>_grok-data` | `~/.grok` | Unified Grok Build CLI (`grok` / `agent`) login, config, unpacked runtime, logs, and sessions (`grok_build_cli: true`) |
+| `cursor/` | `<name>_cursor-data` | `~/.cursor` | Grok Build SDK (`@cursor/sdk`), Cursor desktop, and remote IDE state, plans, and sessions |
 | `cursor-config/` | `<name>_cursor-config-state` | `~/.config/cursor` | Cursor Agent, desktop, and remote IDE Linux login and configuration |
 | `cursor-desktop/` | `<name>_cursor-desktop-state` | `~/.config/Cursor` | Cursor IDE profile |
 | `cursor-server/` | `<name>_cursor-server-state` | `~/.cursor-server` | Cursor remote server, extensions, settings, and remote workspace state |
@@ -63,7 +64,7 @@ to the container application; your account password need not enter the container
 | --- | --- | --- |
 | Codex | `codex login --device-auth` | Open the URL and enter the one-time code. Device login must be enabled in your account or workspace settings. |
 | Claude Code | `claude auth login` (or `/login` inside Claude) | Open the supplied URL and approve access. If shown an authorization code, paste it into Claude's terminal prompt. |
-| Cursor CLI | `NO_OPEN_BROWSER=1 agent login` | Open the printed URL and approve access. |
+| Grok Build CLI | `grok login --device-auth` | Open the printed URL and enter the one-time code (or run `grok` in a container browser session). |
 | Gemini CLI | `NO_BROWSER=true gemini` | Select Google login and follow the manual URL/code prompts. |
 | Antigravity CLI | `agy login --no-browser` | Open the printed URL, sign in, and paste the authorization code (or full callback URL) into the prompt. |
 | T3 Connect | `t3 connect link --headless` (or `t3 connect`) | Open the printed sign-in link on any device to link this environment (depends on `cloudflared`, auto-enabled by `t3_code: true` so `/usr/local/bin/cloudflared` is installed in the image; set `remote_connect_hint: true` in `.devcontainer/config/t3-code/t3-code.config.override.yaml` for a startup hint). |
@@ -77,7 +78,7 @@ callback handling.
 
 Sources: [Codex authentication](https://learn.chatgpt.com/docs/auth),
 [Claude Code authentication](https://code.claude.com/docs/en/authentication),
-[Cursor CLI authentication](https://cursor.com/docs/cli/reference/authentication),
+[Grok Build CLI documentation](https://docs.grok.com/build/overview),
 [Gemini's manual authorization implementation](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/code_assist/oauth2.ts),
 and [Antigravity authentication](https://antigravity.google/docs/install).
 

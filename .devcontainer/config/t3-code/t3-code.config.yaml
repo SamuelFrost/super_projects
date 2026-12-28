@@ -51,8 +51,8 @@ extra_ca_certs: ""
 # running `t3-chat-sync sync --providers <enabled> --create-projects --quiet`.
 # Individual provider toggles below limit automatic sync when the master flag is true.
 # Antigravity covers all local Antigravity variants (IDE, CLI, and T3 ACP profiles).
-# Cursor covers Cursor Agent CLI (`~/.cursor/chats`), Cursor ACP (`~/.cursor/acp-sessions`),
-# and T3 Code's Cursor Agent CLI (ACP) sidebar sessions.
+# Cursor covers legacy Cursor CLI (`~/.cursor/chats`), Cursor ACP (`~/.cursor/acp-sessions`),
+# and any manually enabled Cursor/Grok ACP provider (built-in Grok Build threads are native in T3 Code).
 t3_auto_sync_agent_chat_histories_on_startup: false
 t3_auto_sync_claude_code_chat_history_on_startup: true
 t3_auto_sync_codex_chat_history_on_startup: true

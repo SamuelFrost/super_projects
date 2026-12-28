@@ -8,8 +8,15 @@ if command -v ensure-auth >/dev/null 2>&1; then
   ensure-auth
 fi
 
-if command -v print-cursor-worker-hint >/dev/null 2>&1; then
-  print-cursor-worker-hint
+if [ -f /home/developer/.local/share/grok-build-cli/config.toml ] \
+  && [ -d /home/developer/.grok ] \
+  && [ -w /home/developer/.grok ] \
+  && [ ! -e /home/developer/.grok/config.toml ]; then
+  install -m 0600 /home/developer/.local/share/grok-build-cli/config.toml /home/developer/.grok/config.toml || true
+fi
+
+if command -v print-grok-build-worker-hint >/dev/null 2>&1; then
+  print-grok-build-worker-hint
 fi
 
 if command -v report-desktop-launcher-errors >/dev/null 2>&1; then

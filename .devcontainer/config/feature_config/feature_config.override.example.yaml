@@ -25,7 +25,7 @@
 # antigravity_cli: true # auto-enables: curl
 # claude_cli: true
 # codex_cli: true # auto-enables: nodejs
-# cursor_cli: true
+# grok_build_cli: true
 # gemini_cli: true # auto-enables: nodejs
 # chatgpt_desktop: true # auto-enables: desktop_gui
 # claude_desktop: true # auto-enables: desktop_gui
@@ -70,7 +70,7 @@
 # gemini_cli: false
 # antigravity_cli: false
 # codex_cli: false
-# cursor_cli: false
+# grok_build_cli: false
 # claude_cli: false
 # chatgpt_desktop: false
 # claude_desktop: false

@@ -168,7 +168,7 @@ The devcontainer configures tools through `.devcontainer/config/feature_config/f
 - `mise`: system-installed runtime/version manager; interactive terminals use mise shims.
 - `gemini`: Google Gemini CLI installed globally with npm as `@google/gemini-cli` (`gemini_cli: true`, off by default).
 - `agy`: Google Antigravity CLI installed through the official native installer (`antigravity_cli: true`, off by default).
-- `agent`: Cursor Agent CLI installed through the official native installer (`cursor_cli: true`, off by default).
+- `grok` (with `agent` / `cursor-agent` symlinks): unified Grok Build CLI installed through the official native installer (`https://x.ai/cli/unified/install.sh`; `grok_build_cli: true`, off by default).
 - `codex`: OpenAI Codex CLI installed globally with npm as `@openai/codex` (`codex_cli: true`, off by default).
 - `claude`: Claude Code CLI installed through the official native installer (`claude_cli: true`, off by default).
 - `t3`: T3 Code CLI/server control plane (`t3_code: true` and `auto_start_t3_code: true` by default; `t3_code_desktop` is opt-in; port publishing, startup command, `remote_connect_hint`, and `extra_ca_certs` live in `.devcontainer/config/t3-code/t3-code.config.yaml`).

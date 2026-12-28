@@ -33,7 +33,7 @@ ARG INSTALL_ANTIGRAVITY=false
 ARG INSTALL_GEMINI_CLI=false
 ARG INSTALL_ANTIGRAVITY_CLI=false
 ARG INSTALL_CODEX_CLI=false
-ARG INSTALL_CURSOR_CLI=false
+ARG INSTALL_GROK_BUILD_CLI=false
 ARG INSTALL_CLAUDE_CLI=false
 ARG INSTALL_CHATGPT=false
 ARG INSTALL_CLAUDE_DESKTOP=false
@@ -82,6 +82,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.codex \
        /home/developer/.cursor \
        /home/developer/.config/cursor \
+       /home/developer/.grok \
        /home/developer/.config/antigravity \
        /home/developer/.t3 \
   && touch /home/developer/.ssh/known_hosts \
@@ -392,16 +393,19 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
   && useradd --uid 1000 --create-home --shell /bin/bash developer
 USER developer
 
-FROM empty-dir AS cursor-cli-false
-FROM native-installer-base AS cursor-cli-true
+FROM empty-dir AS grok-build-cli-false
+FROM native-installer-base AS grok-build-cli-true
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-RUN curl https://cursor.com/install -fsS | bash \
+RUN curl -fsSL https://x.ai/cli/unified/install.sh | GROK_HOME=/home/developer/.local/share/grok-build-cli bash \
+  && rm -rf /home/developer/.local/share/grok-build-cli/runtime \
+            /home/developer/.local/share/grok-build-cli/docs \
+            /home/developer/.local/share/grok-build-cli/logs \
   && mkdir -p /home/developer/stage \
   && mv /home/developer/.local/* /home/developer/stage/
-FROM scratch AS cursor-cli-stage-true
-COPY --from=cursor-cli-true /home/developer/stage /stage
-FROM empty-dir AS cursor-cli-stage-false
-FROM cursor-cli-stage-${INSTALL_CURSOR_CLI} AS cursor-cli
+FROM scratch AS grok-build-cli-stage-true
+COPY --from=grok-build-cli-true /home/developer/stage /stage
+FROM empty-dir AS grok-build-cli-stage-false
+FROM grok-build-cli-stage-${INSTALL_GROK_BUILD_CLI} AS grok-build-cli
 
 FROM empty-dir AS claude-cli-false
 FROM native-installer-base AS claude-cli-true
@@ -952,6 +956,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.config/Claude \
        /home/developer/.cursor \
        /home/developer/.config/cursor \
+       /home/developer/.grok \
        /home/developer/.config/antigravity \
        /home/developer/.t3 \
        /home/developer/.config/Cursor \
@@ -974,7 +979,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
 # Assemble optional CLI and local-LLM stages (0-byte no-ops when disabled).
 COPY --from=gemini-cli --chown=developer:developer /stage/ /home/developer/.npm-global/
 COPY --from=codex-cli --chown=developer:developer /stage/ /home/developer/.npm-global/
-COPY --from=cursor-cli --chown=developer:developer /stage/ /home/developer/.local/
+COPY --from=grok-build-cli --chown=developer:developer /stage/ /home/developer/.local/
 COPY --from=claude-cli --chown=developer:developer /stage/ /home/developer/.local/
 COPY --from=antigravity-cli --chown=developer:developer /stage/ /home/developer/.local/
 COPY --link --from=google-adk /stage/ /
@@ -995,7 +1000,7 @@ ARG INSTALL_HARNESS2=false
 ARG INSTALL_GEMINI_CLI=false
 ARG INSTALL_ANTIGRAVITY_CLI=false
 ARG INSTALL_CODEX_CLI=false
-ARG INSTALL_CURSOR_CLI=false
+ARG INSTALL_GROK_BUILD_CLI=false
 ARG INSTALL_CLAUDE_CLI=false
 
 ENV PATH="/home/developer/.npm-global/bin:/home/developer/.local/bin:${PATH}" \
@@ -1032,7 +1037,7 @@ COPY --chmod=0755 \
 COPY --chmod=0755 \
   .devcontainer/scripts/dockerfile/chrome \
   .devcontainer/scripts/dockerfile/lllm \
-  .devcontainer/scripts/dockerfile/print-cursor-worker-hint \
+  .devcontainer/scripts/dockerfile/print-grok-build-worker-hint \
   .devcontainer/scripts/dockerfile/start-vnc \
   .devcontainer/scripts/dockerfile/start-t3-code \
   .devcontainer/scripts/dockerfile/t3-chat-sync \
@@ -1043,7 +1048,7 @@ COPY --chmod=0755 \
 RUN if [ "$INSTALL_CHROME" != "true" ]; then rm -f /usr/local/bin/chrome /usr/local/bin/start-desktop-browser; fi \
   && if [ "$INSTALL_LOCAL_LLM" != "true" ]; then rm -f /usr/local/bin/lllm; fi \
   && if [ "$INSTALL_T3_CODE" != "true" ]; then rm -f /usr/local/bin/start-t3-code /usr/local/bin/t3-chat-sync; fi \
-  && if [ "$INSTALL_CURSOR_CLI" != "true" ]; then rm -f /usr/local/bin/print-cursor-worker-hint; fi \
+  && if [ "$INSTALL_GROK_BUILD_CLI" != "true" ]; then rm -f /usr/local/bin/print-grok-build-worker-hint; fi \
   && if [ "$INSTALL_DESKTOP_GUI" != "true" ]; then rm -f /usr/local/bin/start-vnc /usr/local/bin/report-desktop-launcher-errors; fi
 
 # Privacy defaults outside persisted profiles (tiny config files).
@@ -1089,9 +1094,9 @@ RUN if [ "$INSTALL_CHROME" = "true" ] && [ -f /usr/share/applications/google-chr
          rm -f /usr/local/share/applications/super-projects-codex.desktop \
                /home/developer/Desktop/super-projects-codex.desktop; \
        fi; \
-       if [ "$INSTALL_CURSOR_CLI" != "true" ]; then \
-         rm -f /usr/local/share/applications/super-projects-cursor.desktop \
-               /home/developer/Desktop/super-projects-cursor.desktop; \
+       if [ "$INSTALL_GROK_BUILD_CLI" != "true" ]; then \
+         rm -f /usr/local/share/applications/super-projects-grok-build.desktop \
+               /home/developer/Desktop/super-projects-grok-build.desktop; \
        fi; \
        if [ "$INSTALL_CLAUDE_CLI" != "true" ]; then \
          rm -f /usr/local/share/applications/super-projects-claude.desktop \

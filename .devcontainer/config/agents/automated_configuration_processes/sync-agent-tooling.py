@@ -1811,6 +1811,12 @@ def write_antigravity_plugins(
     return sorted(new_plugins)
 
 
+ANTIGRAVITY_ACP_AGENT_ID = "antigravity-acp"
+ANTIGRAVITY_ACP_ICON_URL = (
+    "https://cdn.agentclientprotocol.com/registry/v1/latest/antigravity-acp.svg"
+)
+
+
 def _seed_t3_provider_instances(
     existing: dict[str, Any],
     prev_seeded: set[str],
@@ -1837,7 +1843,7 @@ def _seed_t3_provider_instances(
     # Built-in Grok Build (`driver: "cursor"`, backed by bundled @cursor/sdk).
     # Browser sign-in persists under ~/.cursor/sdk/auth.json in the cursor-data volume.
     cursor_feature_enabled = (
-        features.get("FEATURE_CURSOR_CLI") == "true"
+        features.get("FEATURE_GROK_BUILD_CLI") == "true"
         or features.get("FEATURE_CURSOR") == "true"
         or features.get("FEATURE_CURSOR_REMOTE") == "true"
     )
@@ -1855,43 +1861,73 @@ def _seed_t3_provider_instances(
             }
         new_seeded.add("cursor")
 
-    # Local Cursor Agent CLI over ACP (`agent acp`, installed when cursor_cli: true).
-    if (
-        features.get("FEATURE_CURSOR_CLI") == "true"
-        and "acpRegistry_cursor_agent_acp" not in new_seeded
-    ):
-        if not has_acp_for(("agent", "cursor-agent"), ("cursor",)):
-            provider_instances["acpRegistry_cursor_agent_acp"] = {
-                "driver": "acpRegistry",
-                "displayName": "Cursor Agent CLI (ACP)",
-                "enabled": True,
-                "config": {
-                    "source": "local",
-                    "commandPath": "agent",
-                    "commandArgs": ["acp"],
-                },
-            }
-        new_seeded.add("acpRegistry_cursor_agent_acp")
+    # Legacy Cursor Agent CLI ACP (`agent acp`) was superseded by built-in Grok Build
+    # (`driver: "cursor"`) and the unified Grok Build CLI (`grok`). Remove our previously
+    # auto-seeded local `agent acp` entry if still unmodified; leave any custom user entry intact.
+    if "acpRegistry_cursor_agent_acp" in new_seeded:
+        legacy_cfg = provider_instances.get("acpRegistry_cursor_agent_acp")
+        if isinstance(legacy_cfg, dict) and legacy_cfg.get("driver") == "acpRegistry":
+            legacy_inner = (
+                legacy_cfg.get("config")
+                if isinstance(legacy_cfg.get("config"), dict)
+                else {}
+            )
+            legacy_cmd = Path(str(legacy_inner.get("commandPath") or "").strip()).name.lower()
+            legacy_args = legacy_inner.get("commandArgs")
+            if (
+                legacy_inner.get("source") == "local"
+                and legacy_cmd in ("agent", "cursor-agent")
+                and (legacy_args == ["acp"] or legacy_args is None)
+            ):
+                provider_instances.pop("acpRegistry_cursor_agent_acp", None)
+        new_seeded.discard("acpRegistry_cursor_agent_acp")
 
-    # Local Antigravity CLI over ACP (`agy acp`, installed when antigravity_cli: true).
-    if (
-        features.get("FEATURE_ANTIGRAVITY_CLI") == "true"
-        and "acpRegistry_antigravity_cli_acp" not in new_seeded
-    ):
-        if not has_acp_for(("agy", "antigravity"), ("antigravity",)):
-            provider_instances["acpRegistry_antigravity_cli_acp"] = {
-                "driver": "acpRegistry",
-                "displayName": "Antigravity CLI (ACP)",
-                "enabled": True,
-                "config": {
-                    "source": "local",
-                    "commandPath": "agy",
-                    "commandArgs": ["acp"],
-                },
-            }
-        new_seeded.add("acpRegistry_antigravity_cli_acp")
+    # Antigravity CLI over ACP (`agy`, installed when antigravity_cli: true).
+    # Uses `source: "registry"` + `agentId: "antigravity-acp"` with `commandPath: "agy"` so
+    # T3 Code renders the official Antigravity icon while executing the container's `agy` binary.
+    if features.get("FEATURE_ANTIGRAVITY_CLI") == "true":
+        if "acpRegistry_antigravity_cli_acp" not in new_seeded:
+            if not has_acp_for(("agy", "antigravity"), ("antigravity", "antigravity-acp")):
+                provider_instances["acpRegistry_antigravity_cli_acp"] = {
+                    "driver": "acpRegistry",
+                    "displayName": "Antigravity CLI (ACP)",
+                    "enabled": True,
+                    "config": {
+                        "source": "registry",
+                        "agentId": ANTIGRAVITY_ACP_AGENT_ID,
+                        "commandPath": "agy",
+                        "registryIconUrl": ANTIGRAVITY_ACP_ICON_URL,
+                    },
+                }
+            new_seeded.add("acpRegistry_antigravity_cli_acp")
+        else:
+            existing_ag = provider_instances.get("acpRegistry_antigravity_cli_acp")
+            if isinstance(existing_ag, dict) and existing_ag.get("driver") == "acpRegistry":
+                ag_inner = (
+                    existing_ag.get("config")
+                    if isinstance(existing_ag.get("config"), dict)
+                    else {}
+                )
+                ag_cmd = str(ag_inner.get("commandPath") or "").strip()
+                ag_cmd_base = Path(ag_cmd).name.lower() if ag_cmd else ""
+                ag_args = ag_inner.get("commandArgs")
+                if (
+                    ag_inner.get("source") == "local"
+                    and ag_cmd_base in ("agy", "antigravity")
+                    and (ag_args == ["acp"] or not ag_args)
+                ):
+                    upgraded_inner = {
+                        k: v for k, v in ag_inner.items() if k != "commandArgs"
+                    }
+                    upgraded_inner["source"] = "registry"
+                    upgraded_inner["agentId"] = ANTIGRAVITY_ACP_AGENT_ID
+                    upgraded_inner["commandPath"] = ag_cmd or "agy"
+                    upgraded_inner["registryIconUrl"] = ANTIGRAVITY_ACP_ICON_URL
+                    existing_ag["config"] = upgraded_inner
 
     if provider_instances:
+        existing["providerInstances"] = provider_instances
+    elif "providerInstances" in existing:
         existing["providerInstances"] = provider_instances
     return new_seeded
 

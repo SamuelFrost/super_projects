@@ -1077,7 +1077,10 @@ fi
 if [ "$(get_feature claude_desktop)" = true ]; then
   add_dual_volume claude-desktop-state /home/developer/.config/Claude claude-desktop
 fi
-if [ "$(get_feature cursor_cli)" = true ] || [ "$(get_feature cursor)" = true ] || [ "$(get_feature cursor_remote)" = true ]; then
+if [ "$(get_feature grok_build_cli)" = true ]; then
+  add_dual_volume grok-data /home/developer/.grok grok
+fi
+if [ "$(get_feature grok_build_cli)" = true ] || [ "$(get_feature cursor)" = true ] || [ "$(get_feature cursor_remote)" = true ]; then
   add_dual_volume cursor-data /home/developer/.cursor cursor
   add_dual_volume cursor-config-state /home/developer/.config/cursor cursor-config
 fi

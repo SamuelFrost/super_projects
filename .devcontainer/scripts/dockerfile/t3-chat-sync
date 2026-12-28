@@ -2728,8 +2728,14 @@ def _is_antigravity_acp_instance(instance_id: str, cfg: dict[str, Any]) -> bool:
     inner = cfg.get("config") if isinstance(cfg.get("config"), dict) else {}
     cmd_path = str(inner.get("commandPath") or "").strip()
     cmd_base = Path(cmd_path).name.lower() if cmd_path else ""
+    agent_id = str(inner.get("agentId") or "").strip().lower()
     display = str(cfg.get("displayName") or "").lower()
-    return cmd_base in ("agy", "antigravity") or "antigravity" in instance_id.lower() or "antigravity" in display
+    return (
+        cmd_base in ("agy", "antigravity")
+        or agent_id in ("antigravity", "antigravity-acp")
+        or "antigravity" in instance_id.lower()
+        or "antigravity" in display
+    )
 
 
 def sync_t3_antigravity_acp_sessions(
@@ -4144,10 +4150,11 @@ def sync_t3_cursor_acp_sessions(
         ]
         report["instances"] = cursor_instances
         if not cursor_instances:
-            report["warnings"].append(
-                "No enabled Cursor Agent CLI (ACP) provider (for example `agent acp`) is configured in T3 Code settings; "
-                "enable `cursor_cli: true` and rebuild (or add `agent acp` in T3 Code Settings -> Providers) so Cursor CLI/ACP chats can be imported natively into T3 Code's sidebar."
-            )
+            if acp_info_by_sid:
+                report["warnings"].append(
+                    "No enabled Cursor/Grok ACP provider is configured in T3 Code settings; "
+                    "skipping legacy Cursor ACP sidebar import (built-in Grok Build `driver: \"cursor\"` threads live natively in T3 Code)."
+                )
             return report
 
         imported_so_far = 0
@@ -5484,7 +5491,7 @@ def main(argv: list[str] | None = None) -> int:
             if "codex" in wanted:
                 t3_native_sources.add("codex")
         run_cursor = bool(
-            wanted & {"all", "cursor", "cursor-agent", "cursor_cli", "grok", "grok-build", "grok_build", "grokbot"}
+            wanted & {"all", "cursor", "cursor-agent", "cursor_cli", "grok", "grok-build", "grok_build", "grok_build_cli", "grokbot"}
         )
         run_ag = "all" in wanted or "antigravity" in wanted
 

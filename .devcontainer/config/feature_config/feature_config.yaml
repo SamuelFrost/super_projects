@@ -71,7 +71,7 @@ antigravity_remote: true
 gemini_cli: false # auto-enables: nodejs
 antigravity_cli: false # auto-enables: curl
 codex_cli: false # auto-enables: nodejs
-cursor_cli: false
+grok_build_cli: false
 claude_cli: false
 chatgpt_desktop: false # auto-enables: desktop_gui
 claude_desktop: false # auto-enables: desktop_gui

@@ -33,8 +33,8 @@ use crate::protobuf::{
     extract_step_planner_text, extract_step_user_text,
 };
 use crate::t3_db::{
-    T3_TITLE_GEN_MARKER, is_t3_ephemeral_workspace_uris, read_active_t3_runs,
-    read_t3_provider_thread_info,
+    T3_TITLE_GEN_MARKER, extract_t3_handoff_thread_id_from_text, is_t3_ephemeral_workspace_uris,
+    read_active_t3_runs, read_t3_provider_thread_info,
 };
 use crate::util::{
     atomic_write_file, clean_antigravity_user_text, extract_text_blocks, file_mtime_secs,
@@ -71,6 +71,7 @@ pub struct DiscoveredConversation {
     pub is_ephemeral: bool,
     pub provenance: Option<SyncProvenance>,
     pub linked_t3_native: Option<(String, String)>, // (provider_family, native_id) for T3 threads
+    pub handoff_thread_id: Option<String>, // extracted from Antigravity step-0 handoff marker
 }
 
 #[derive(Debug, Clone)]
@@ -446,6 +447,7 @@ fn read_claude_conversations(
             is_active,
             provenance,
             linked_t3_native: None,
+            handoff_thread_id: None,
         });
     }
     out
@@ -609,6 +611,7 @@ fn read_codex_conversations(
             is_active,
             provenance,
             linked_t3_native: None,
+            handoff_thread_id: None,
         });
     }
     out
@@ -637,6 +640,7 @@ fn read_grok_conversations(
             is_active: rec.is_active,
             provenance: rec.provenance,
             linked_t3_native: None,
+            handoff_thread_id: None,
         })
         .collect()
 }
@@ -758,6 +762,7 @@ fn read_cursor_conversations(
             is_active,
             provenance,
             linked_t3_native: None,
+            handoff_thread_id: None,
         });
     }
     out
@@ -766,10 +771,13 @@ fn read_cursor_conversations(
 fn read_antigravity_turns_from_db(
     store: &AntigravityStore,
     cid: &str,
-) -> (Vec<HubCanonicalTurn>, bool, String) {
+) -> (Vec<HubCanonicalTurn>, bool, String, Option<String>) {
     let db_path = store.root.join("conversations").join(format!("{cid}.db"));
     let mut turns = Vec::new();
     let mut is_ephemeral = false;
+    let mut has_planner_response = false;
+    let mut handoff_thread_id: Option<String> = None;
+    let mut seen_first_user = false;
     let mut sig_hasher = Sha256::new();
 
     if let Ok(con) = open_sqlite_ro(&db_path)
@@ -795,6 +803,10 @@ fn read_antigravity_turns_from_db(
                         if raw_text.contains(T3_TITLE_GEN_MARKER) {
                             is_ephemeral = true;
                         }
+                        if !seen_first_user {
+                            seen_first_user = true;
+                            handoff_thread_id = extract_t3_handoff_thread_id_from_text(&raw_text);
+                        }
                         let cleaned = normalize_turn_text(&clean_antigravity_user_text(&raw_text));
                         if !cleaned.is_empty() {
                             turns.push(HubCanonicalTurn {
@@ -806,6 +818,7 @@ fn read_antigravity_turns_from_db(
                     }
                 }
                 15 => {
+                    has_planner_response = true;
                     if let Some(raw_text) = extract_step_planner_text(&payload) {
                         let cleaned = normalize_turn_text(&raw_text);
                         if !cleaned.is_empty() {
@@ -852,6 +865,10 @@ fn read_antigravity_turns_from_db(
                     if content.contains(T3_TITLE_GEN_MARKER) {
                         is_ephemeral = true;
                     }
+                    if !seen_first_user {
+                        seen_first_user = true;
+                        handoff_thread_id = extract_t3_handoff_thread_id_from_text(content);
+                    }
                     let cleaned = normalize_turn_text(&clean_antigravity_user_text(content));
                     if !cleaned.is_empty() {
                         turns.push(HubCanonicalTurn {
@@ -861,6 +878,7 @@ fn read_antigravity_turns_from_db(
                         });
                     }
                 } else if st == "PLANNER_RESPONSE" {
+                    has_planner_response = true;
                     let cleaned = normalize_turn_text(content);
                     if !cleaned.is_empty() {
                         turns.push(HubCanonicalTurn {
@@ -874,7 +892,18 @@ fn read_antigravity_turns_from_db(
         }
     }
 
-    (turns, is_ephemeral, hex_encode(&sig_hasher.finalize()))
+    // Rolled-back T3 handoff stub (user handoff prompt with zero planner responses) must be skipped
+    // just like `antigravity.rs` `is_aborted_handoff`, never converted into other products.
+    if handoff_thread_id.is_some() && !has_planner_response {
+        is_ephemeral = true;
+    }
+
+    (
+        turns,
+        is_ephemeral,
+        hex_encode(&sig_hasher.finalize()),
+        handoff_thread_id,
+    )
 }
 
 fn read_antigravity_conversations(
@@ -938,8 +967,11 @@ fn read_antigravity_conversations(
             }
         }
 
-        let (turns, is_ephemeral_steps, native_sha256) =
+        let (turns, is_ephemeral_steps, native_sha256, handoff_thread_id) =
             read_antigravity_turns_from_db(store, &cid);
+        if is_ephemeral_steps {
+            continue;
+        }
 
         let prov_path = store
             .root
@@ -997,6 +1029,7 @@ fn read_antigravity_conversations(
             is_active,
             provenance,
             linked_t3_native: None,
+            handoff_thread_id,
         });
     }
     out
@@ -1123,6 +1156,7 @@ fn read_t3_conversations(base_dir: &Path) -> Vec<DiscoveredConversation> {
             is_active: active_tids.contains(&tid),
             provenance: None,
             linked_t3_native,
+            handoff_thread_id: None,
         });
     }
     out
@@ -2073,22 +2107,35 @@ pub fn write_antigravity_session(
 // Option A Hub Cross-Product Orchestrator
 // ============================================================================
 
-fn build_ag_link_pairs(hub: &HubDb) -> HashMap<String, String> {
+fn build_ag_link_pairs(sections: &Map<String, Value>) -> HashMap<String, String> {
     let mut pair_to_canonical: HashMap<String, String> = HashMap::new();
-    let Ok(sections) = hub.load_legacy_sections() else {
-        return pair_to_canonical;
-    };
     let Some(links) = sections.get("antigravity_links").and_then(Value::as_object) else {
         return pair_to_canonical;
     };
-    for (cli_cid, ide_val) in links {
-        if let Some(ide_cid) = ide_val.as_str().filter(|s| !s.is_empty()) {
-            // Canonical native ID for paired Antigravity IDE/CLI copies is the CLI CID!
-            pair_to_canonical.insert(cli_cid.clone(), cli_cid.clone());
-            pair_to_canonical.insert(ide_cid.to_string(), cli_cid.clone());
+    // `antigravity_links` maps `ide_cid -> cli_cid`. Map both IDs to the canonical `cli_cid`.
+    for (ide_cid, cli_val) in links {
+        if let Some(cli_cid) = cli_val.as_str().filter(|s| !s.is_empty()) {
+            pair_to_canonical.insert(cli_cid.to_string(), cli_cid.to_string());
+            pair_to_canonical.insert(ide_cid.clone(), cli_cid.to_string());
         }
     }
     pair_to_canonical
+}
+
+fn t3_driver_to_family(driver: &str, provider_instance_id: &str) -> Option<&'static str> {
+    match driver {
+        "claudeAgent" => Some("claude"),
+        "codex" => Some("codex"),
+        "cursor" => Some("cursor"),
+        "acpRegistry" => {
+            if provider_instance_id.to_ascii_lowercase().contains("cursor") {
+                Some("cursor")
+            } else {
+                Some("antigravity")
+            }
+        }
+        _ => None,
+    }
 }
 
 fn find_antigravity_store<'a>(
@@ -2158,7 +2205,13 @@ pub fn run_cross_product_sync(
     all_scan_stores.extend(installed.iter().cloned());
 
     let (_, active_t3_native_ids) = read_active_t3_runs(roots.base_dir);
-    let ag_link_map = build_ag_link_pairs(hub);
+    let legacy_sections = hub.load_legacy_sections().unwrap_or_default();
+    let ag_link_map = build_ag_link_pairs(&legacy_sections);
+    let ag_forked_cli_set: HashSet<String> = legacy_sections
+        .get("antigravity_forked_cli_cids")
+        .and_then(Value::as_object)
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
 
     // 1. Discover all conversations across participating local stores.
     let mut discovered: Vec<DiscoveredConversation> = Vec::new();
@@ -2204,8 +2257,27 @@ pub fn run_cross_product_sync(
         .map(|d| d.native_id.clone())
         .collect();
 
+    let canonical_native_id = |family: &str, nid: &str| -> String {
+        if family == "antigravity" {
+            if let Some(mapped) = ag_link_map.get(nid) {
+                mapped.clone()
+            } else {
+                let derived = derive_cli_cid(nid);
+                if ag_native_set.contains(&derived) {
+                    derived
+                } else {
+                    nid.to_string()
+                }
+            }
+        } else {
+            nid.to_string()
+        }
+    };
+
     // 2. Resolve each discovered conversation -> (logical_id, sync_kind, base_canonical_sha256, stored_copy_opt).
-    // Process non-T3 stores first so T3 threads can bind onto local native logical_ids!
+    // Build complete T3 ownership map across ALL current and historical/superseded native sessions
+    // so multi-session T3 threads (e.g. after provider handoffs) unify into ONE logical conversation
+    // instead of generating duplicate converted copies per historical segment.
     let mut non_t3: Vec<DiscoveredConversation> = Vec::new();
     let mut t3_only: Vec<DiscoveredConversation> = Vec::new();
     for d in discovered {
@@ -2214,6 +2286,144 @@ pub fn run_cross_product_sync(
         } else {
             non_t3.push(d);
         }
+    }
+
+    let live_t3_tids: HashSet<String> = t3_only.iter().map(|c| c.native_id.clone()).collect();
+    let mut native_to_t3_tid: HashMap<(String, String), String> = HashMap::new();
+    let mut t3_tid_to_natives: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    if !live_t3_tids.is_empty() {
+        let (_, t3_by_native) = read_t3_provider_thread_info(roots.base_dir);
+        let mut sorted_by_native: Vec<(&(String, String), &crate::t3_db::T3ProviderThreadInfo)> =
+            t3_by_native.iter().collect();
+        sorted_by_native.sort_by(|a, b| a.0.cmp(b.0));
+        for ((_, raw_nid), info) in sorted_by_native {
+            if !live_t3_tids.contains(&info.thread_id) {
+                continue;
+            }
+            let Some(fam) = t3_driver_to_family(&info.driver, &info.provider_instance_id) else {
+                continue;
+            };
+            let canon = canonical_native_id(fam, raw_nid);
+            native_to_t3_tid
+                .entry((fam.to_string(), raw_nid.clone()))
+                .or_insert_with(|| info.thread_id.clone());
+            native_to_t3_tid
+                .entry((fam.to_string(), canon.clone()))
+                .or_insert_with(|| info.thread_id.clone());
+            t3_tid_to_natives
+                .entry(info.thread_id.clone())
+                .or_default()
+                .push((fam.to_string(), canon));
+        }
+        if let Some(t3_acp) = legacy_sections.get("t3_acp").and_then(Value::as_object) {
+            let mut keys: Vec<&String> = t3_acp.keys().collect();
+            keys.sort();
+            for cli_cid in keys {
+                if let Some(tid) = t3_acp[cli_cid]
+                    .get("thread_id")
+                    .and_then(Value::as_str)
+                    .filter(|t| live_t3_tids.contains(*t))
+                {
+                    let canon = canonical_native_id("antigravity", cli_cid);
+                    native_to_t3_tid
+                        .entry(("antigravity".to_string(), cli_cid.clone()))
+                        .or_insert_with(|| tid.to_string());
+                    native_to_t3_tid
+                        .entry(("antigravity".to_string(), canon.clone()))
+                        .or_insert_with(|| tid.to_string());
+                    t3_tid_to_natives
+                        .entry(tid.to_string())
+                        .or_default()
+                        .push(("antigravity".to_string(), canon));
+                }
+            }
+        }
+        for conv in &non_t3 {
+            if conv.provider_family != "antigravity" || conv.provenance.is_some() {
+                continue;
+            }
+            let Some(ref tid) = conv.handoff_thread_id else {
+                continue;
+            };
+            if !live_t3_tids.contains(tid) {
+                continue;
+            }
+            let canon = canonical_native_id("antigravity", &conv.native_id);
+            // Forked branches (e.g. recovered IDE divergences) intentionally carry the parent's
+            // step-0 handoff text while belonging to their own separate T3 thread.
+            if ag_forked_cli_set.contains(&canon) || ag_forked_cli_set.contains(&conv.native_id) {
+                continue;
+            }
+            native_to_t3_tid
+                .entry(("antigravity".to_string(), conv.native_id.clone()))
+                .or_insert_with(|| tid.clone());
+            native_to_t3_tid
+                .entry(("antigravity".to_string(), canon.clone()))
+                .or_insert_with(|| tid.clone());
+            t3_tid_to_natives
+                .entry(tid.clone())
+                .or_default()
+                .push(("antigravity".to_string(), canon));
+        }
+    }
+
+    // Choose ONE stable canonical `logical_id` per live T3 thread before resolving `non_t3`.
+    let mut t3_tid_to_logical: HashMap<String, String> = HashMap::new();
+    for conv in &t3_only {
+        let existing_t3 = hub.find_copy_by_store_native("t3", &conv.native_id)?;
+        let lid = if let Some(ref row) = existing_t3 {
+            row.logical_id.clone()
+        } else {
+            let mut found: Option<String> = None;
+            if let Some((ref fam, ref nid)) = conv.linked_t3_native {
+                let canon = canonical_native_id(fam, nid);
+                for candidate_store in match fam.as_str() {
+                    "antigravity" => vec!["antigravity-cli", "antigravity-ide"],
+                    "cursor" => vec!["cursor-acp", "cursor-cli"],
+                    other => vec![other],
+                } {
+                    if let Ok(Some(row)) = hub.find_copy_by_store_native(candidate_store, nid) {
+                        found = Some(row.logical_id);
+                        break;
+                    }
+                    if canon != *nid
+                        && let Ok(Some(row)) =
+                            hub.find_copy_by_store_native(candidate_store, &canon)
+                    {
+                        found = Some(row.logical_id);
+                        break;
+                    }
+                }
+            }
+            if found.is_none()
+                && let Some(owned) = t3_tid_to_natives.get(&conv.native_id)
+            {
+                for (fam, nid) in owned {
+                    for candidate_store in match fam.as_str() {
+                        "antigravity" => vec!["antigravity-cli", "antigravity-ide"],
+                        "cursor" => vec!["cursor-acp", "cursor-cli"],
+                        other => vec![other],
+                    } {
+                        if let Ok(Some(row)) = hub.find_copy_by_store_native(candidate_store, nid) {
+                            found = Some(row.logical_id);
+                            break;
+                        }
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+            }
+            found.unwrap_or_else(|| {
+                if let Some((ref fam, ref nid)) = conv.linked_t3_native {
+                    let canon = canonical_native_id(fam, nid);
+                    derive_logical_id(fam, &canon)
+                } else {
+                    derive_logical_id("t3", &conv.native_id)
+                }
+            })
+        };
+        t3_tid_to_logical.insert(conv.native_id.clone(), lid);
     }
 
     struct ResolvedCopy {
@@ -2230,8 +2440,31 @@ pub fn run_cross_product_sync(
 
     for conv in non_t3 {
         let existing_copy = hub.find_copy_by_store_native(&conv.store_id, &conv.native_id)?;
+        let canon = canonical_native_id(&conv.provider_family, &conv.native_id);
+        let is_converted = existing_copy
+            .as_ref()
+            .is_some_and(|r| r.sync_kind == "converted")
+            || conv.provenance.is_some();
+        let unified_t3_logical = if !is_converted {
+            native_to_t3_tid
+                .get(&(conv.provider_family.clone(), conv.native_id.clone()))
+                .or_else(|| native_to_t3_tid.get(&(conv.provider_family.clone(), canon.clone())))
+                .and_then(|tid| t3_tid_to_logical.get(tid))
+                .cloned()
+        } else {
+            None
+        };
+
         let (logical_id, sync_kind, base_canon, base_units, base_sha) =
-            if let Some(ref row) = existing_copy {
+            if let Some(lid) = unified_t3_logical {
+                (
+                    lid,
+                    "native".to_string(),
+                    conv.canonical_sha256.clone(),
+                    conv.turns.len(),
+                    conv.native_sha256.clone(),
+                )
+            } else if let Some(ref row) = existing_copy {
                 (
                     row.logical_id.clone(),
                     row.sync_kind.clone(),
@@ -2250,21 +2483,10 @@ pub fn run_cross_product_sync(
                 )
             } else {
                 // Check same-family pairing (Antigravity IDE<->CLI links, Cursor CLI<->ACP shared ID).
-                let canonical_native = if conv.provider_family == "antigravity" {
-                    if let Some(mapped) = ag_link_map.get(&conv.native_id) {
-                        mapped.clone()
-                    } else if ag_native_set.contains(&derive_cli_cid(&conv.native_id)) {
-                        derive_cli_cid(&conv.native_id)
-                    } else {
-                        conv.native_id.clone()
-                    }
-                } else {
-                    conv.native_id.clone()
-                };
                 let lid = family_native_to_logical
-                    .get(&(conv.provider_family.clone(), canonical_native.clone()))
+                    .get(&(conv.provider_family.clone(), canon.clone()))
                     .cloned()
-                    .unwrap_or_else(|| derive_logical_id(&conv.provider_family, &canonical_native));
+                    .unwrap_or_else(|| derive_logical_id(&conv.provider_family, &canon));
                 (
                     lid,
                     "native".to_string(),
@@ -2278,13 +2500,9 @@ pub fn run_cross_product_sync(
             (conv.provider_family.clone(), conv.native_id.clone()),
             logical_id.clone(),
         );
-        if conv.provider_family == "antigravity"
-            && let Some(mapped) = ag_link_map.get(&conv.native_id)
-        {
-            family_native_to_logical.insert(
-                ("antigravity".to_string(), mapped.clone()),
-                logical_id.clone(),
-            );
+        if canon != conv.native_id {
+            family_native_to_logical
+                .insert((conv.provider_family.clone(), canon), logical_id.clone());
         }
 
         resolved.push(ResolvedCopy {
@@ -2297,29 +2515,12 @@ pub fn run_cross_product_sync(
         });
     }
 
-    // Bind T3 threads to matching local logical conversations when linked, or own logical_id otherwise.
+    // Bind T3 threads to their resolved unified logical conversations.
     for conv in t3_only {
-        let existing_copy = hub.find_copy_by_store_native("t3", &conv.native_id)?;
-        let logical_id = if let Some(ref row) = existing_copy {
-            row.logical_id.clone()
-        } else if let Some((ref fam, ref nid)) = conv.linked_t3_native {
-            family_native_to_logical
-                .get(&(fam.clone(), nid.clone()))
-                .cloned()
-                .or_else(|| {
-                    if fam == "antigravity" {
-                        ag_link_map
-                            .get(nid)
-                            .and_then(|m| family_native_to_logical.get(&(fam.clone(), m.clone())))
-                            .cloned()
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or_else(|| derive_logical_id("t3", &conv.native_id))
-        } else {
-            derive_logical_id("t3", &conv.native_id)
-        };
+        let logical_id = t3_tid_to_logical
+            .get(&conv.native_id)
+            .cloned()
+            .unwrap_or_else(|| derive_logical_id("t3", &conv.native_id));
 
         // Record T3 dedup decision so we never import a second copy of this logical_id into T3!
         if !opts.dry_run
@@ -2483,6 +2684,25 @@ pub fn run_cross_product_sync(
             continue;
         };
 
+        // Pick canonical turn source: prefer native copy (including T3 when it spans multiple
+        // historical handoff segments and therefore holds the richest transcript).
+        let canonical_source = copies
+            .iter()
+            .max_by(|a, b| {
+                let a_nat = u8::from(a.sync_kind == "native");
+                let b_nat = u8::from(b.sync_kind == "native");
+                a_nat
+                    .cmp(&b_nat)
+                    .then_with(|| a.conv.turns.len().cmp(&b.conv.turns.len()))
+                    .then_with(|| {
+                        a.conv
+                            .updated_epoch
+                            .partial_cmp(&b.conv.updated_epoch)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+            })
+            .unwrap_or(auth);
+
         // Best workspace and title across all copies of this logical conversation.
         let workspace_path = if !auth.conv.workspace_path.is_empty() {
             auth.conv.workspace_path.clone()
@@ -2505,7 +2725,7 @@ pub fn run_cross_product_sync(
             .map(|c| c.conv.title.clone())
             .unwrap_or_else(|| auth.conv.title.clone());
 
-        if !opts.dry_run && !auth.conv.is_ephemeral {
+        if !opts.dry_run && !canonical_source.conv.is_ephemeral {
             let prev_sha = hub
                 .get_logical_conversation(logical_id)?
                 .map(|r| r.canonical_turns_sha256)
@@ -2523,18 +2743,18 @@ pub fn run_cross_product_sync(
                 },
                 workspace_path: workspace_path.clone(),
                 handoff_origin_thread_id: None,
-                created_at: auth.conv.created_at.clone(),
-                updated_at: auth.conv.updated_at.clone(),
-                canonical_turns_sha256: auth.conv.canonical_sha256.clone(),
-                canonical_turn_count: auth.conv.turns.len(),
+                created_at: canonical_source.conv.created_at.clone(),
+                updated_at: canonical_source.conv.updated_at.clone(),
+                canonical_turns_sha256: canonical_source.conv.canonical_sha256.clone(),
+                canonical_turn_count: canonical_source.conv.turns.len(),
             })?;
-            if prev_sha != auth.conv.canonical_sha256 {
+            if prev_sha != canonical_source.conv.canonical_sha256 {
                 hub.replace_canonical_turns_and_fts(
                     logical_id,
                     &canonical_title,
                     &workspace_path,
-                    &auth.conv.store_id,
-                    &auth.conv.turns,
+                    &canonical_source.conv.store_id,
+                    &canonical_source.conv.turns,
                 )?;
             }
             for c in copies {
@@ -2603,13 +2823,15 @@ pub fn run_cross_product_sync(
             continue;
         }
 
-        if src_copy.conv.is_active {
-            // Only skip as active if the file actually changed since our last write or is native!
-            if src_copy.sync_kind == "native" || src_copy.conv.native_sha256 != src_copy.base_sha256
-            {
-                skipped_active += 1;
-                continue;
-            }
+        if copies
+            .iter()
+            .any(|c| c.sync_kind == "native" && c.conv.is_active)
+            || (src_copy.conv.is_active
+                && (src_copy.sync_kind == "native"
+                    || src_copy.conv.native_sha256 != src_copy.base_sha256))
+        {
+            skipped_active += 1;
+            continue;
         }
 
         let native_families: HashSet<&str> = copies

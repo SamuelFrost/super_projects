@@ -4668,3 +4668,361 @@ fn test_e2e_superseded_historical_t3_session_ide_continuation_forks_into_t3() {
     *stop_flag.lock().unwrap() = true;
     let _ = srv_handle.join();
 }
+
+#[test]
+fn test_e2e_antigravity_compaction_does_not_duplicate_recovered_fused_fork() {
+    let bin = env!("CARGO_BIN_EXE_agent-chat-sync");
+    let tmp = TempDir::new("e2e-ag-compaction-fused");
+    let fake_home = tmp.path().join("home");
+    let base_dir = fake_home.join(".t3");
+    let userdata = base_dir.join("userdata");
+    let ide_root = fake_home.join(".gemini").join("antigravity");
+    let cli_root = fake_home.join(".gemini").join("antigravity-cli");
+    let ws_dir = tmp.path().join("ws");
+    fs::create_dir_all(&userdata).unwrap();
+    fs::create_dir_all(ide_root.join("annotations")).unwrap();
+    fs::create_dir_all(cli_root.join("annotations")).unwrap();
+    fs::create_dir_all(&ws_dir).unwrap();
+    let ws_str = ws_dir.to_string_lossy().into_owned();
+    let ws_uri = format!("file://{ws_str}");
+    let ws_json = json!([ws_uri]).to_string();
+
+    let fake_bin = tmp.path().join("bin");
+    let auth_log = tmp.path().join("auth.log");
+    create_fake_t3_cli(&fake_bin, &auth_log);
+    fs::write(
+        userdata.join("settings.json"),
+        json!({
+            "providerInstances": {
+                "acpRegistry_antigravity_cli_acp": {
+                    "driver": "acpRegistry",
+                    "displayName": "Antigravity CLI (ACP)",
+                    "enabled": true,
+                    "config": { "commandPath": "agy", "agentId": "antigravity" }
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Source fused conversation (`pstack and t3`) AND a pre-existing legacy recovered fork whose
+    // UUID came from a pre-compaction `prefix_sha` (NOT from the new `branch_fingerprint`).
+    let cli_cid = "9f699364-9c3a-48a7-9c5a-0b62d4cdc8a7";
+    let ide_cid = derive_ide_cid(cli_cid);
+    let legacy_rec_cli_cid = "8d41b32c-4f00-5286-867a-83ba83d76d01";
+    let legacy_rec_ide_cid = derive_ide_cid(legacy_rec_cli_cid);
+
+    let t3_db = userdata.join("statev2.sqlite");
+    {
+        let con = Connection::open(&t3_db).unwrap();
+        con.execute_batch(
+            "CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT, updated_at TEXT, deleted_at TEXT);
+             CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT, active_provider_thread_id TEXT, updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, provider_instance_id TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_provider_turns (provider_turn_id TEXT PRIMARY KEY, thread_id TEXT);
+             CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT, completed_at TEXT);",
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO projection_projects VALUES ('p1', 'ws', ?1, '2026-12-28T00:00:00Z', NULL)",
+            [&ws_str],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('t-pstack', 'p1', 'pstack and t3', 'acpRegistry', 'pt-pstack', '2026-12-29T09:00:00Z', NULL, NULL, '{\"historyOrigin\":\"v1_import\"}')",
+            [],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt-pstack', 't-pstack', 'acpRegistry', 'acpRegistry_antigravity_cli_acp', ?1)",
+            [json!({"nativeThreadRef": {"nativeId": cli_cid}}).to_string()],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('run-20', 't-pstack', 'completed', '2026-12-29T09:00:00Z')",
+            [],
+        )
+        .unwrap();
+        // Pre-existing imported T3 thread for the legacy recovered IDE fork!
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('t-pstack-fork', 'p1', 'pstack and t3 (antigravity-ide)', 'acpRegistry', 'pt-fork', '2026-12-29T09:34:00Z', NULL, NULL, '{\"historyOrigin\":\"v1_import\"}')",
+            [],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt-fork', 't-pstack-fork', 'acpRegistry', 'acpRegistry_antigravity_cli_acp', ?1)",
+            [json!({"nativeThreadRef": {"nativeId": legacy_rec_cli_cid}}).to_string()],
+        )
+        .unwrap();
+    }
+
+    let m_cli_0 = build_step_meta_blob(cli_cid, 1_798_478_925);
+    let m_ide_2 = build_step_meta_blob(&ide_cid, 1_798_528_055);
+    let m_cli_4 = build_step_meta_blob(cli_cid, 1_798_531_291);
+    let m_cli_6 = build_step_meta_blob(cli_cid, 1_798_545_000);
+    let orig_handoff_p0 =
+        b"<t3_code_instructions>Provider context handoff. Thread: t-pstack. FULL UNCOMPACTED PAYLOAD";
+    let compacted_handoff_p0 =
+        b"<t3_code_instructions>Provider context handoff. Thread: t-pstack. COMPACTED";
+
+    // Pre-existing legacy recovered fork still holds the UNCOMPACTED (status=3) 4-step prefix!
+    let uncompacted_fork_steps: Vec<(i64, i64, &[u8], &[u8])> = vec![
+        (14, 3, &m_cli_0, orig_handoff_p0),
+        (15, 3, &m_cli_0, b"full verbose planner response"),
+        (14, 3, &m_ide_2, b"Add edge-case tests in IDE"),
+        (15, 3, &m_ide_2, b"Added edge-case tests"),
+    ];
+    for (root, cid, app_dir, src_num, src_str) in [
+        (
+            &cli_root,
+            legacy_rec_cli_cid,
+            "antigravity-cli",
+            2,
+            "CORTEX_TRAJECTORY_SOURCE_CLI",
+        ),
+        (&ide_root, legacy_rec_ide_cid.as_str(), "antigravity", 1, ""),
+    ] {
+        create_ag_db_with_step_meta(
+            root,
+            cid,
+            &uncompacted_fork_steps,
+            src_num,
+            "proj-ws",
+            Some(&ws_uri),
+            1_700_000_100,
+        );
+        upsert_ag_summary(
+            root,
+            app_dir,
+            cid,
+            "pstack and t3 (antigravity-ide)",
+            4,
+            &ws_json,
+            "proj-ws",
+            src_str,
+            "CASCADE_RUN_STATUS_IDLE",
+            2,
+            "2026-12-29T09:33:00Z",
+        );
+    }
+
+    // Source `cli_cid` was COMPACTED by Antigravity (steps 0..1 status 3 -> 5 CLEARED + shortened
+    // payloads) AND progressed with new T3 steps 6..7!
+    let compacted_source_steps: Vec<(i64, i64, &[u8], &[u8])> = vec![
+        (14, 5, &m_cli_0, compacted_handoff_p0),
+        (15, 5, &m_cli_0, b"cleared"),
+        (14, 3, &m_ide_2, b"Add edge-case tests in IDE"),
+        (15, 3, &m_ide_2, b"Added edge-case tests"),
+        (14, 3, &m_cli_4, b"<t3_code_instructions>commit and push"),
+        (15, 3, &m_cli_4, b"committed and pushed"),
+        (
+            14,
+            3,
+            &m_cli_6,
+            b"<t3_code_instructions>post compaction turn",
+        ),
+        (15, 3, &m_cli_6, b"post compaction reply"),
+    ];
+    for (root, cid, app_dir, src_num, src_str) in [
+        (
+            &cli_root,
+            cli_cid,
+            "antigravity-cli",
+            2,
+            "CORTEX_TRAJECTORY_SOURCE_CLI",
+        ),
+        (&ide_root, ide_cid.as_str(), "antigravity", 1, ""),
+    ] {
+        create_ag_db_with_step_meta(
+            root,
+            cid,
+            &compacted_source_steps,
+            src_num,
+            "proj-ws",
+            Some(&ws_uri),
+            1_700_000_200,
+        );
+        upsert_ag_summary(
+            root,
+            app_dir,
+            cid,
+            "pstack and t3",
+            8,
+            &ws_json,
+            "proj-ws",
+            src_str,
+            "CASCADE_RUN_STATUS_IDLE",
+            6,
+            "2026-12-29T12:16:00Z",
+        );
+    }
+
+    // Seed legacy JSON state exactly like pre-upgrade meta-dev (`prefix_sha` key, NO branch_fingerprint).
+    fs::write(
+        userdata.join("super-projects-chat-sync-state.json"),
+        json!({
+            "antigravity_links": {
+                ide_cid.clone(): cli_cid,
+                legacy_rec_ide_cid.clone(): legacy_rec_cli_cid,
+            },
+            "antigravity_forked_cli_cids": {
+                legacy_rec_cli_cid: {
+                    "origin_cid": ide_cid,
+                    "origin_cli_cid": cli_cid,
+                    "recovered_fused": true,
+                    "title": "pstack and t3 (antigravity-ide)",
+                }
+            },
+            "antigravity_recovered_forks": {
+                format!("{cli_cid}::01208fbc88c159a6013f49646a7dbb7e"): {
+                    "cli_cid": legacy_rec_cli_cid,
+                    "ide_cid": legacy_rec_ide_cid,
+                    "step_count": 4,
+                    "title": "pstack and t3 (antigravity-ide)",
+                }
+            },
+            "antigravity_fused_checked": {
+                cli_cid: "fd5aefb9cd3461259d1778549fa3d5fa",
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let mock_state = MockT3State::new();
+    let stop_flag = Arc::new(Mutex::new(false));
+    let (port, srv_handle) =
+        spawn_mock_t3_server(t3_db.clone(), 0, mock_state.clone(), stop_flag.clone());
+    fs::write(
+        userdata.join("server-runtime.json"),
+        json!({ "origin": format!("http://127.0.0.1:{port}"), "port": port }).to_string(),
+    )
+    .unwrap();
+    let path_env = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    // Sync #1 (migrates legacy JSON -> sync.sqlite and inspects compacted `cli_cid`):
+    // MUST recognize `legacy_rec_cli_cid` as ALREADY recovered -> 0 new forks, 0 new imports!
+    let out1 = hermetic_bin_cmd(bin, &fake_home, &path_env)
+        .args([
+            "--base-dir",
+            &base_dir.to_string_lossy(),
+            "sync",
+            "--providers",
+            "antigravity",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out1.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let rep1: Value = serde_json::from_slice(&out1.stdout).unwrap();
+    assert_eq!(
+        rep1["antigravity_sync"]["forked"].as_array().unwrap().len(),
+        0,
+        "Compaction must NEVER duplicate an already-recovered fused fork: rep1={rep1}"
+    );
+    assert_eq!(rep1["antigravity_t3_import"]["imported"], 0);
+    assert_eq!(list_ag_db_stems(&cli_root).len(), 2);
+    assert_eq!(list_ag_db_stems(&ide_root).len(), 2);
+
+    // Verify uncompacted recovered fork was NOT overwritten with status=5!
+    {
+        let con = Connection::open(
+            cli_root
+                .join("conversations")
+                .join(format!("{legacy_rec_cli_cid}.db")),
+        )
+        .unwrap();
+        let st0: i64 = con
+            .query_row("SELECT status FROM steps WHERE idx = 0", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(st0, 3, "Existing uncompacted fork must stay status=3");
+    }
+
+    // Adversarial Sync #2: delete BOTH sync.sqlite AND legacy JSON, compact step 2 as well,
+    // append another step to `cli_cid`, AND append a new turn to `legacy_rec_cli_cid` itself!
+    let hub_db = fake_home
+        .join(".local")
+        .join("share")
+        .join("agent-chat-sync")
+        .join("sync.sqlite");
+    let _ = fs::remove_file(&hub_db);
+    let _ = fs::remove_file(format!("{}-wal", hub_db.display()));
+    let _ = fs::remove_file(format!("{}-shm", hub_db.display()));
+    let _ = fs::remove_file(userdata.join("super-projects-chat-sync-state.json"));
+    {
+        let m_cli_8 = build_step_meta_blob(cli_cid, 1_798_550_000);
+        let con =
+            Connection::open(cli_root.join("conversations").join(format!("{cli_cid}.db"))).unwrap();
+        con.execute("UPDATE steps SET status = 5 WHERE idx = 2", [])
+            .unwrap();
+        con.execute(
+            "INSERT INTO steps VALUES (8, 14, 3, ?1, ?2)",
+            rusqlite::params![&m_cli_8, b"<t3_code_instructions>second compaction turn"],
+        )
+        .unwrap();
+        drop(con);
+        backdate(
+            &cli_root.join("conversations").join(format!("{cli_cid}.db")),
+            1_700_000_600,
+        );
+
+        let m_rec_4 = build_step_meta_blob(legacy_rec_cli_cid, 1_798_551_000);
+        let rcon = Connection::open(
+            cli_root
+                .join("conversations")
+                .join(format!("{legacy_rec_cli_cid}.db")),
+        )
+        .unwrap();
+        rcon.execute(
+            "INSERT INTO steps VALUES (4, 14, 3, ?1, ?2)",
+            rusqlite::params![&m_rec_4, b"user continued recovered fork later"],
+        )
+        .unwrap();
+        drop(rcon);
+        backdate(
+            &cli_root
+                .join("conversations")
+                .join(format!("{legacy_rec_cli_cid}.db")),
+            1_700_000_600,
+        );
+    }
+
+    let out2 = hermetic_bin_cmd(bin, &fake_home, &path_env)
+        .args([
+            "--base-dir",
+            &base_dir.to_string_lossy(),
+            "sync",
+            "--providers",
+            "antigravity",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out2.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let rep2: Value = serde_json::from_slice(&out2.stdout).unwrap();
+    assert_eq!(
+        rep2["antigravity_sync"]["forked"].as_array().unwrap().len(),
+        0,
+        "State wipe + further compaction must still recognize existing recovered fork via branch fingerprint: rep2={rep2}"
+    );
+    assert_eq!(rep2["antigravity_t3_import"]["imported"], 0);
+    assert_eq!(list_ag_db_stems(&cli_root).len(), 2);
+    assert_eq!(list_ag_db_stems(&ide_root).len(), 2);
+
+    *stop_flag.lock().unwrap() = true;
+    let _ = srv_handle.join();
+}

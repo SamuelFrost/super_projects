@@ -1085,7 +1085,115 @@ struct FusedIdeDivergence {
     step_count: usize,
     last_foreign_user_idx: usize,
     prefix_sha: String,
+    /// Compaction-invariant fingerprint over `(trim_threshold, [(idx, step_cid, ts_secs)])`
+    /// for all `USER_INPUT` steps `< trim_threshold`. Survives Antigravity context compaction
+    /// (`status: 3 -> 5` CLEARED and trimmed payloads) so already-recovered forks are never
+    /// duplicated after compaction.
+    branch_fingerprint: String,
     last_step_mtime: Option<f64>,
+}
+
+fn compute_antigravity_user_branch_fingerprint(
+    con: &Connection,
+    has_idx: bool,
+    has_meta: bool,
+    has_payload: bool,
+    trim_threshold: usize,
+) -> Option<String> {
+    if (!has_meta && !has_payload) || trim_threshold == 0 {
+        return None;
+    }
+    let idx_expr = if has_idx { "idx" } else { "rowid" };
+    let meta_expr = if has_meta { "metadata" } else { "NULL" };
+    let payload_expr = if has_payload { "step_payload" } else { "NULL" };
+    let sql = if has_idx {
+        format!(
+            "SELECT {idx_expr}, {meta_expr}, {payload_expr} \
+             FROM steps WHERE step_type = 14 AND idx < ?1 ORDER BY idx"
+        )
+    } else {
+        format!(
+            "SELECT rowid, {meta_expr}, {payload_expr} \
+             FROM (SELECT rowid, step_type, {meta_expr}, {payload_expr} FROM steps ORDER BY rowid LIMIT ?1) \
+             WHERE step_type = 14 ORDER BY rowid"
+        )
+    };
+    let mut stmt = con.prepare(&sql).ok()?;
+    let mut rows = stmt.query([trim_threshold as i64]).ok()?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"ag-fused-branch-v1\0");
+    hasher.update((trim_threshold as u64).to_le_bytes());
+    let mut count = 0usize;
+    while let Some(row) = rows.next().ok()? {
+        let step_idx = row.get::<_, i64>(0).ok()?.max(0) as u64;
+        let meta_bytes: Vec<u8> = match row.get_ref(1).ok()? {
+            ValueRef::Blob(b) | ValueRef::Text(b) => b.to_vec(),
+            _ => Vec::new(),
+        };
+        let payload_bytes: Vec<u8> = match row.get_ref(2).ok()? {
+            ValueRef::Blob(b) | ValueRef::Text(b) => b.to_vec(),
+            _ => Vec::new(),
+        };
+        let step_cid = extract_step_cascade_id(&meta_bytes, &payload_bytes).unwrap_or_default();
+        let ts_secs = extract_step_timestamp_secs(&meta_bytes)
+            .map(|t| t.floor() as i64)
+            .unwrap_or(0);
+        hasher.update(step_idx.to_le_bytes());
+        hasher.update(b"\0");
+        hasher.update(step_cid.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(ts_secs.to_le_bytes());
+        hasher.update(b"\n");
+        count += 1;
+    }
+    if count == 0 {
+        return None;
+    }
+    Some(hex_encode(&hasher.finalize())[..32].to_string())
+}
+
+fn db_matches_fused_branch_fingerprint(
+    db_path: &Path,
+    trim_threshold: usize,
+    min_step_count: usize,
+    expected_fp: &str,
+) -> bool {
+    if !db_path.is_file() || expected_fp.is_empty() {
+        return false;
+    }
+    let Ok(con) = open_sqlite_ro(db_path) else {
+        return false;
+    };
+    let total_steps: usize = con
+        .query_row("SELECT COUNT(*) FROM steps", [], |r| r.get::<_, i64>(0))
+        .unwrap_or(0)
+        .max(0) as usize;
+    if total_steps < min_step_count {
+        return false;
+    }
+    let step_cols: Vec<String> = con
+        .prepare("PRAGMA table_info(steps)")
+        .ok()
+        .and_then(|mut st| {
+            st.query_map([], |r| r.get::<_, String>(1))
+                .ok()
+                .map(|rows| rows.flatten().collect())
+        })
+        .unwrap_or_default();
+    let has_idx = step_cols.iter().any(|c| c.eq_ignore_ascii_case("idx"));
+    let has_meta = step_cols.iter().any(|c| c.eq_ignore_ascii_case("metadata"));
+    let has_payload = step_cols
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case("step_payload"));
+    compute_antigravity_user_branch_fingerprint(
+        &con,
+        has_idx,
+        has_meta,
+        has_payload,
+        trim_threshold,
+    )
+    .as_deref()
+        == Some(expected_fp)
 }
 
 /// Detect when a T3-backed Antigravity CLI `.db` already had diverged Antigravity IDE turns
@@ -1225,12 +1333,23 @@ fn detect_fused_ide_divergence(db_path: &Path, cli_cid: &str) -> Option<FusedIde
         return None;
     }
     let prefix_sha = hex_encode(&hasher.finalize())[..32].to_string();
+    drop(hrows);
+    drop(hstmt);
+    let branch_fingerprint = compute_antigravity_user_branch_fingerprint(
+        &con,
+        has_idx,
+        has_meta,
+        has_payload,
+        trim_threshold,
+    )
+    .unwrap_or_else(|| prefix_sha.clone());
 
     Some(FusedIdeDivergence {
         trim_threshold,
         step_count: counted,
         last_foreign_user_idx: last_foreign,
         prefix_sha,
+        branch_fingerprint,
         last_step_mtime,
     })
 }
@@ -3763,11 +3882,60 @@ pub fn sync_antigravity_stores(
                     .join("conversations")
                     .join(format!("{}.db", cli_p.cid));
                 if let Some(fused) = detect_fused_ide_divergence(&cli_db, &cli_p.cid) {
-                    let rec_cli_cid = derive_fork_cid("cli-fused", &cli_p.cid, &fused.prefix_sha);
+                    let rec_cli_cid =
+                        derive_fork_cid("cli-fused", &cli_p.cid, &fused.branch_fingerprint);
                     let rec_ide_cid = derive_ide_cid(&rec_cli_cid);
-                    let recovery_key = format!("{}::{}", cli_p.cid, fused.prefix_sha);
-                    let already_exists = ag_recovered_forks.contains_key(&recovery_key)
-                        || t3_by_native.keys().any(|(_, nid)| nid == &rec_cli_cid)
+                    let recovery_key =
+                        format!("{}::branch::{}", cli_p.cid, fused.branch_fingerprint);
+                    let legacy_recovery_key = format!("{}::{}", cli_p.cid, fused.prefix_sha);
+                    let cli_prefix = format!("{}::", cli_p.cid);
+
+                    // Check saved state (new branch key, legacy prefix_sha key, or any prior
+                    // recovery for this CLI conversation covering the exact same fused boundary
+                    // before Antigravity context compaction changed `prefix_sha`).
+                    let existing_saved_pair: Option<(String, String)> = ag_recovered_forks
+                        .get(&recovery_key)
+                        .or_else(|| ag_recovered_forks.get(&legacy_recovery_key))
+                        .or_else(|| {
+                            ag_recovered_forks.iter().find_map(|(k, v)| {
+                                if !k.starts_with(&cli_prefix) {
+                                    return None;
+                                }
+                                let same_branch = v
+                                    .get("branch_fingerprint")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|fp| fp == fused.branch_fingerprint)
+                                    || v.get("trim_threshold")
+                                        .and_then(Value::as_u64)
+                                        .is_some_and(|t| t as usize == fused.trim_threshold)
+                                    || v.get("last_foreign_user_idx")
+                                        .and_then(Value::as_u64)
+                                        .is_some_and(|u| u as usize == fused.last_foreign_user_idx)
+                                    || v.get("step_count")
+                                        .and_then(Value::as_u64)
+                                        .is_some_and(|sc| sc as usize == fused.step_count);
+                                if same_branch { Some(v) } else { None }
+                            })
+                        })
+                        .and_then(|v| {
+                            let c = v.get("cli_cid").and_then(Value::as_str)?;
+                            let i = v
+                                .get("ide_cid")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string)
+                                .unwrap_or_else(|| derive_ide_cid(c));
+                            Some((c.to_string(), i))
+                        });
+
+                    // State-reset-proof & legacy-UUID-proof scan: detect any already-recovered
+                    // DB across all Antigravity stores whose `USER_INPUT` prefix matches the
+                    // compaction-invariant `branch_fingerprint` (even if its UUID came from an
+                    // older pre-compaction `prefix_sha` or if it was later continued).
+                    let existing_disk_pair: Option<(String, String)> = if existing_saved_pair
+                        .is_some()
+                    {
+                        None
+                    } else if t3_by_native.keys().any(|(_, nid)| nid == &rec_cli_cid)
                         || stores.iter().any(|s| {
                             let c = if is_antigravity_ide_store(s) {
                                 &rec_ide_cid
@@ -3778,14 +3946,72 @@ pub fn sync_antigravity_stores(
                                 .join("conversations")
                                 .join(format!("{c}.db"))
                                 .is_file()
-                        });
-                    if already_exists {
+                        })
+                    {
+                        Some((rec_cli_cid.clone(), rec_ide_cid.clone()))
+                    } else {
+                        let own_cids: HashSet<&str> = present
+                            .iter()
+                            .map(|p| p.cid.as_str())
+                            .chain([cli_p.cid.as_str(), lc.ide_cid.as_str()])
+                            .collect();
+                        let mut matched: Option<(String, String)> = None;
+                        'scan_stores: for st in &stores {
+                            let st_is_ide = is_antigravity_ide_store(st);
+                            let cdir = st.root.join("conversations");
+                            let Ok(entries) = fs::read_dir(&cdir) else {
+                                continue;
+                            };
+                            let mut paths: Vec<PathBuf> = entries
+                                .flatten()
+                                .map(|e| e.path())
+                                .filter(|p| {
+                                    p.is_file()
+                                        && p.extension().and_then(|ex| ex.to_str()) == Some("db")
+                                })
+                                .collect();
+                            paths.sort();
+                            for dbp in paths {
+                                let Some(stem) = dbp.file_stem().and_then(|s| s.to_str()) else {
+                                    continue;
+                                };
+                                if own_cids.contains(stem) {
+                                    continue;
+                                }
+                                if db_matches_fused_branch_fingerprint(
+                                    &dbp,
+                                    fused.trim_threshold,
+                                    fused.step_count,
+                                    &fused.branch_fingerprint,
+                                ) {
+                                    let (m_cli, m_ide) = if st_is_ide {
+                                        let linked = ag_links
+                                            .get(stem)
+                                            .cloned()
+                                            .unwrap_or_else(|| derive_cli_cid(stem));
+                                        (linked, stem.to_string())
+                                    } else {
+                                        (stem.to_string(), derive_ide_cid(stem))
+                                    };
+                                    matched = Some((m_cli, m_ide));
+                                    break 'scan_stores;
+                                }
+                            }
+                        }
+                        matched
+                    };
+
+                    if let Some((found_cli, found_ide)) = existing_saved_pair.or(existing_disk_pair)
+                    {
                         if !opts.dry_run {
                             ag_recovered_forks.entry(recovery_key).or_insert_with(|| {
                                 json!({
-                                    "cli_cid": rec_cli_cid,
-                                    "ide_cid": rec_ide_cid,
+                                    "cli_cid": found_cli,
+                                    "ide_cid": found_ide,
                                     "step_count": fused.step_count,
+                                    "trim_threshold": fused.trim_threshold,
+                                    "last_foreign_user_idx": fused.last_foreign_user_idx,
+                                    "branch_fingerprint": fused.branch_fingerprint,
                                 })
                             });
                             ag_fused_checked
@@ -3923,6 +4149,9 @@ pub fn sync_antigravity_stores(
                                         "cli_cid": rec_cli_cid,
                                         "ide_cid": rec_ide_cid,
                                         "step_count": fused.step_count,
+                                        "trim_threshold": fused.trim_threshold,
+                                        "last_foreign_user_idx": fused.last_foreign_user_idx,
+                                        "branch_fingerprint": fused.branch_fingerprint,
                                         "title": fork_title,
                                     }),
                                 );

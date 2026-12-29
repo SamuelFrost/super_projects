@@ -1379,3 +1379,364 @@ fn test_t3_native_only_thread_can_sync_outward_to_grok_and_claude_without_runnin
     assert_eq!(discover_grok_sessions(&grok_dir, 0.0).len(), 1);
     assert_eq!(count_claude_sessions(&claude_dir), 1);
 }
+
+#[test]
+fn test_aborted_antigravity_handoff_skipped_and_multi_session_t3_thread_unified_no_duplicates() {
+    let bin = env!("CARGO_BIN_EXE_agent-chat-sync");
+    let tmp = TempDir::new("unified-t3-aborted-handoff");
+    let fake_home = tmp.path().join("home");
+    let empty_bin = tmp.path().join("empty_bin");
+    let ws = tmp.path().join("ws");
+    fs::create_dir_all(&fake_home).unwrap();
+    fs::create_dir_all(&empty_bin).unwrap();
+    fs::create_dir_all(&ws).unwrap();
+    let ws_str = ws.to_string_lossy().into_owned();
+    let path_env = empty_bin.to_string_lossy().into_owned();
+
+    let userdata = fake_home.join(".t3").join("userdata");
+    let ag_cli_root = fake_home.join(".gemini").join("antigravity-cli");
+    let ag_ide_root = fake_home.join(".gemini").join("antigravity");
+    let claude_dir = fake_home.join(".claude");
+    let codex_dir = fake_home.join(".codex");
+    let grok_dir = fake_home.join(".grok");
+    let cursor_dir = fake_home.join(".cursor");
+    for d in [
+        &userdata,
+        &ag_cli_root,
+        &ag_ide_root,
+        &claude_dir,
+        &codex_dir,
+        &grok_dir,
+        &cursor_dir,
+    ] {
+        fs::create_dir_all(d).unwrap();
+    }
+
+    let ag_cli_store = AntigravityStore {
+        label: "antigravity-cli".to_string(),
+        root: ag_cli_root.clone(),
+        app_data_dir: "antigravity-cli".to_string(),
+    };
+    let ag_ide_store = AntigravityStore {
+        label: "antigravity-ide".to_string(),
+        root: ag_ide_root.clone(),
+        app_data_dir: "antigravity".to_string(),
+    };
+
+    // Multi-session T3 thread `t-pstack` (`pstack and t3`, 4 full turns):
+    // - Superseded pre-handoff Antigravity pair (`0a86...` CLI / `9298...` IDE, 2 turns)
+    // - Current post-handoff Antigravity pair (`9f69...` CLI / `62da...` IDE, 2 turns, step-0 handoff marker)
+    // - Aborted 2-step rolled-back handoff stub (`d23e...`, 1 user step with handoff marker, 0 planner responses)
+    // - Legitimate separate IDE fork (`8d41...` CLI / `6493...` IDE, in `antigravity_forked_cli_cids`, own T3 thread `t-pstack-fork`)
+    let old_cli = "0a86ab95-c94a-53fc-976c-d1ab51fedb5a";
+    let old_ide = "92985be6-c6c1-444e-850c-2daa2d361f35";
+    let cur_cli = "9f699364-9c3a-48a7-9c5a-0b62d4cdc8a7";
+    let cur_ide = "62dad856-e59d-5a9d-b303-473d17aac161";
+    let aborted_ide = "d23e1537-2559-544b-a933-ed33fd35ccf4";
+    let fork_cli = "8d41b32c-4f00-5286-867a-83ba83d76d01";
+    let fork_ide = "64938d07-7829-5182-a52b-0fc695c53944";
+
+    let dummy_prov = SyncProvenance {
+        logical_id: String::new(),
+        origin_family: String::new(),
+        origin_store_id: String::new(),
+        origin_native_id: String::new(),
+        base_canonical_sha256: String::new(),
+        source_store_id: String::new(),
+    };
+    let make_native_ag =
+        |store: &AntigravityStore, cid: &str, title: &str, turns: &[(&str, &str)]| {
+            let canonical: Vec<HubCanonicalTurn> = turns
+                .iter()
+                .map(|(r, t)| HubCanonicalTurn {
+                    role: (*r).to_string(),
+                    text: (*t).to_string(),
+                    timestamp: "2026-12-28T10:00:00Z".to_string(),
+                })
+                .collect();
+            let (db_p, _) = write_antigravity_session(
+                store,
+                &SessionWriteSpec {
+                    session_id: cid,
+                    cwd: &ws_str,
+                    title,
+                    created_at: "2026-12-28T10:00:00Z",
+                    updated_at: "2026-12-28T10:05:00Z",
+                    turns: &canonical,
+                    provenance: &dummy_prov,
+                    source_epoch: 1_700_000_100.0,
+                    recent_write_window_s: 0.0,
+                },
+            )
+            .unwrap();
+            // Remove sidecar provenance so these act as genuine native Antigravity sessions.
+            let _ = fs::remove_file(
+                store
+                    .root
+                    .join("brain")
+                    .join(cid)
+                    .join(".agent-chat-sync.json"),
+            );
+            backdate(&db_p, 1_700_000_100);
+        };
+
+    let copy_native_ag_to_ide = |cli_cid: &str, ide_cid: &str, title: &str| {
+        let src_db = ag_cli_root
+            .join("conversations")
+            .join(format!("{cli_cid}.db"));
+        let dst_dir = ag_ide_root.join("conversations");
+        fs::create_dir_all(&dst_dir).unwrap();
+        let dst_db = dst_dir.join(format!("{ide_cid}.db"));
+        fs::copy(&src_db, &dst_db).unwrap();
+        backdate(&dst_db, 1_700_000_100);
+        let src_sum = ag_cli_root.join("conversation_summaries.db");
+        let dst_sum = ag_ide_root.join("conversation_summaries.db");
+        if !dst_sum.exists() {
+            fs::copy(&src_sum, &dst_sum).unwrap();
+            let dcon = Connection::open(&dst_sum).unwrap();
+            dcon.execute("DELETE FROM conversation_summaries", [])
+                .unwrap();
+        }
+        let scon = Connection::open(&src_sum).unwrap();
+        let (preview, step_count, lmt, ws_uris, raw_sum): (String, i64, String, String, Vec<u8>) =
+            scon.query_row(
+                "SELECT preview, step_count, last_modified_time, workspace_uris, raw_summary \
+                 FROM conversation_summaries WHERE conversation_id = ?1",
+                [cli_cid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        let dcon = Connection::open(&dst_sum).unwrap();
+        dcon.execute(
+            "INSERT OR REPLACE INTO conversation_summaries \
+             (conversation_id, title, preview, step_count, last_modified_time, workspace_uris, status, source, project_id, last_user_input_time, last_user_input_step_index, app_data_dir, raw_summary) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'IDLE', 'IDE', '', ?5, 0, 'antigravity', ?7)",
+            rusqlite::params![ide_cid, title, preview, step_count, lmt, ws_uris, raw_sum],
+        )
+        .unwrap();
+    };
+
+    make_native_ag(
+        &ag_cli_store,
+        old_cli,
+        "pstack and t3",
+        &[
+            ("user", "Part 1 before handoff"),
+            ("assistant", "Part 1 reply"),
+        ],
+    );
+    copy_native_ag_to_ide(old_cli, old_ide, "pstack and t3");
+    make_native_ag(
+        &ag_cli_store,
+        cur_cli,
+        "pstack and t3",
+        &[
+            (
+                "user",
+                "Provider context handoff. Thread: t-pstack. Part 2 after handoff",
+            ),
+            ("assistant", "Part 2 reply"),
+        ],
+    );
+    copy_native_ag_to_ide(cur_cli, cur_ide, "pstack and t3");
+    // Aborted handoff stub: user prompt with handoff marker and ZERO planner response steps!
+    make_native_ag(
+        &ag_ide_store,
+        aborted_ide,
+        "Configure T3 Code interaction mode",
+        &[(
+            "user",
+            "Provider context handoff. Thread: t-pstack. Rolled back attempt",
+        )],
+    );
+    // Legitimate separate IDE fork (has handoff marker + planner response + own T3 thread):
+    make_native_ag(
+        &ag_cli_store,
+        fork_cli,
+        "pstack and t3 (antigravity-ide)",
+        &[
+            (
+                "user",
+                "Provider context handoff. Thread: t-pstack. Forked IDE turn",
+            ),
+            ("assistant", "Forked IDE reply"),
+        ],
+    );
+    copy_native_ag_to_ide(fork_cli, fork_ide, "pstack and t3 (antigravity-ide)");
+
+    // Seed T3 statev2.sqlite with BOTH threads (`t-pstack` owning `cur_cli` + historical `old_cli`,
+    // and `t-pstack-fork` owning `fork_cli`).
+    let t3_db = userdata.join("statev2.sqlite");
+    {
+        let con = Connection::open(&t3_db).unwrap();
+        con.execute_batch(
+            "CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT, title TEXT, deleted_at TEXT, updated_at TEXT);
+             CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT, active_provider_thread_id TEXT, updated_at TEXT, deleted_at TEXT, archived_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, payload_json TEXT, created_at TEXT);
+             CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT, completed_at TEXT);
+             CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, provider_thread_id TEXT, driver TEXT, provider_instance_id TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_provider_turns (thread_id TEXT, provider_turn_id TEXT);",
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO projection_projects VALUES ('p1', ?1, 'ws', NULL, '2026-12-28T00:00:00Z')",
+            [&ws_str],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('t-pstack', 'p1', 'pstack and t3', 'acpRegistry', 'pt-cur', '2026-12-29T12:00:00Z', NULL, NULL, '{\"historyOrigin\":\"v1_import\"}')",
+            [],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('t-pstack', 'pt-cur', 'acpRegistry', 'acpRegistry_antigravity_cli_acp', ?1)",
+            [json!({"nativeThreadRef": {"nativeId": cur_cli}}).to_string()],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_provider_turns VALUES ('t-pstack', ?1)",
+            [format!("provider-turn:provider:acpRegistry:native-turn:provider-instance:acpRegistry_antigravity_cli_acp:{old_cli}:turn:1")],
+        )
+        .unwrap();
+        for (mid, role, txt, ts) in [
+            (
+                "m1",
+                "user",
+                "Part 1 before handoff",
+                "2026-12-28T10:00:00Z",
+            ),
+            ("m2", "assistant", "Part 1 reply", "2026-12-28T10:01:00Z"),
+            ("m3", "user", "Part 2 after handoff", "2026-12-29T10:00:00Z"),
+            ("m4", "assistant", "Part 2 reply", "2026-12-29T10:01:00Z"),
+        ] {
+            con.execute(
+                "INSERT INTO orchestration_v2_projection_messages VALUES (?1, 't-pstack', ?2, ?3, ?4)",
+                rusqlite::params![mid, role, json!({"text": txt}).to_string(), ts],
+            )
+            .unwrap();
+        }
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('t-pstack-fork', 'p1', 'pstack and t3 (antigravity-ide)', 'acpRegistry', 'pt-fork', '2026-12-29T09:34:00Z', NULL, NULL, '{\"historyOrigin\":\"v1_import\"}')",
+            [],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('t-pstack-fork', 'pt-fork', 'acpRegistry', 'acpRegistry_antigravity_cli_acp', ?1)",
+            [json!({"nativeThreadRef": {"nativeId": fork_cli}}).to_string()],
+        )
+        .unwrap();
+        for (mid, role, txt, ts) in [
+            ("fm1", "user", "Forked IDE turn", "2026-12-29T09:00:00Z"),
+            (
+                "fm2",
+                "assistant",
+                "Forked IDE reply",
+                "2026-12-29T09:01:00Z",
+            ),
+        ] {
+            con.execute(
+                "INSERT INTO orchestration_v2_projection_messages VALUES (?1, 't-pstack-fork', ?2, ?3, ?4)",
+                rusqlite::params![mid, role, json!({"text": txt}).to_string(), ts],
+            )
+            .unwrap();
+        }
+    }
+
+    // Seed legacy JSON links (`ide_cid -> cli_cid`) & forked CLI metadata like real meta-dev.
+    fs::write(
+        userdata.join("super-projects-chat-sync-state.json"),
+        json!({
+            "antigravity_links": {
+                old_ide: old_cli,
+                cur_ide: cur_cli,
+                fork_ide: fork_cli,
+            },
+            "antigravity_forked_cli_cids": {
+                fork_cli: {
+                    "origin_cid": cur_ide,
+                    "origin_cli_cid": cur_cli,
+                    "recovered_fused": true,
+                    "title": "pstack and t3 (antigravity-ide)",
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Sync #1: cross-product across all installed stores!
+    let o1 = hermetic_cmd(bin, &fake_home, &path_env)
+        .args(["sync", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        o1.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&o1.stderr)
+    );
+
+    // Every non-Antigravity target store MUST have EXACTLY 2 conversations:
+    // 1 unified `pstack and t3` (4 full turns from `t-pstack`, NOT 2!) and 1 `pstack and t3 (antigravity-ide)`,
+    // and ZERO aborted `Configure T3 Code interaction mode` stubs!
+    let grok_sessions = discover_grok_sessions(&grok_dir, 0.0);
+    assert_eq!(
+        grok_sessions.len(),
+        2,
+        "Expected exact 2 Grok sessions (unified pstack + fork, 0 aborted): {:?}",
+        grok_sessions
+            .iter()
+            .map(|s| (&s.title, s.turns.len()))
+            .collect::<Vec<_>>()
+    );
+    let pstack_grok = grok_sessions
+        .iter()
+        .find(|s| s.title == "pstack and t3")
+        .expect("missing unified pstack and t3");
+    assert_eq!(pstack_grok.turns.len(), 4);
+    assert!(
+        grok_sessions
+            .iter()
+            .any(|s| s.title == "pstack and t3 (antigravity-ide)")
+    );
+    assert!(
+        !grok_sessions
+            .iter()
+            .any(|s| s.title.contains("Configure T3 Code"))
+    );
+    assert_eq!(count_claude_sessions(&claude_dir), 2);
+    assert_eq!(count_codex_sessions(&codex_dir), 2);
+    assert_eq!(count_cursor_cli_sessions(&cursor_dir), 2);
+
+    // Verify Sync #2 and full sync.sqlite reset + Sync #3 keep EXACTLY 2 conversations per store!
+    let o2 = hermetic_cmd(bin, &fake_home, &path_env)
+        .args(["sync", "--json"])
+        .output()
+        .unwrap();
+    assert!(o2.status.success());
+    let rep2: Value = serde_json::from_slice(&o2.stdout).unwrap();
+    assert_eq!(
+        rep2["cross_product_sync"]["converted"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let hub_db = fake_home
+        .join(".local")
+        .join("share")
+        .join("agent-chat-sync")
+        .join("sync.sqlite");
+    let _ = fs::remove_file(&hub_db);
+    let _ = fs::remove_file(format!("{}-wal", hub_db.display()));
+    let _ = fs::remove_file(format!("{}-shm", hub_db.display()));
+    let o3 = hermetic_cmd(bin, &fake_home, &path_env)
+        .args(["sync", "--json"])
+        .output()
+        .unwrap();
+    assert!(o3.status.success());
+    assert_eq!(discover_grok_sessions(&grok_dir, 0.0).len(), 2);
+    assert_eq!(count_claude_sessions(&claude_dir), 2);
+    assert_eq!(count_codex_sessions(&codex_dir), 2);
+    assert_eq!(count_cursor_cli_sessions(&cursor_dir), 2);
+}

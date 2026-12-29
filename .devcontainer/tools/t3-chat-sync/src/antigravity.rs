@@ -1628,6 +1628,21 @@ fn index_missing_db_files(store: &AntigravityStore, data: &mut StoreSummaryData)
     }
 }
 
+fn is_generic_t3_instruction_title(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || lower == "(untitled)"
+        || lower.starts_with("configure t3 code interaction mode")
+        || lower.starts_with("configure t3 interaction mode")
+}
+
+fn has_forked_store_title_suffix(title: &str) -> bool {
+    let t = title.trim();
+    t.ends_with(" (antigravity-ide)")
+        || t.ends_with(" (antigravity-cli)")
+        || t.contains(" (antigravity-t3:")
+}
+
 pub struct AntigravitySyncOptions<'a> {
     pub base_dir: Option<&'a Path>,
     pub direction: &'a str,
@@ -1794,6 +1809,24 @@ pub fn sync_antigravity_stores(
         .collect();
     let workspace_project_map = load_antigravity_workspace_project_map(None);
     let (_, active_t3_native_ids) = opts.base_dir.map(read_active_t3_runs).unwrap_or_default();
+    let (_, t3_by_native) = opts
+        .base_dir
+        .map(read_t3_provider_thread_info)
+        .unwrap_or_default();
+    let mut t3_run_backed_cids: HashSet<String> = HashSet::new();
+    let mut t3_native_titles: HashMap<String, String> = HashMap::new();
+    for ((_, native_id), info) in &t3_by_native {
+        if info.is_current_native {
+            if info.total_runs > 0 {
+                t3_run_backed_cids.insert(native_id.clone());
+            }
+            if !info.title.is_empty() && info.title != "(untitled)" {
+                t3_native_titles
+                    .entry(native_id.clone())
+                    .or_insert_with(|| info.title.clone());
+            }
+        }
+    }
 
     let mut state = SyncState::load(state_file)?;
     let mut sig_cache = state.load_ag_sig_cache();
@@ -1804,6 +1837,10 @@ pub fn sync_antigravity_stores(
                 .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
                 .collect()
         })
+        .unwrap_or_default();
+    let mut ag_forked_cli: Map<String, Value> = state
+        .object_section("antigravity_forked_cli_cids")
+        .cloned()
         .unwrap_or_default();
 
     // Pre-inspect ALL relevant Antigravity DBs across all stores in ONE parallel stat-cached pass
@@ -2335,6 +2372,28 @@ pub fn sync_antigravity_stores(
             find_unique_prefix_superset(&items_with_hashes).map(|pos| items_with_hashes[pos].0)
         };
 
+        // If the winning copy would overwrite a CLI/ACP store DB owned by a live T3 thread
+        // that already has T3 runs (`total_runs > 0`), do NOT overwrite that DB underneath T3:
+        // T3 Code's `statev2.sqlite` event log cannot append external IDE turns in-place, so
+        // overwriting the backing DB causes split-brain between T3's UI and the model context.
+        // Instead, treat them as diverged so T3's thread keeps its consistent DB untouched while
+        // the progressed IDE/other branch forks into its own CLI UUID and imports as a second T3 thread.
+        let winner_overwrites_t3_backed_cli = winner_idx.is_some_and(|wi| {
+            let win = &present[wi];
+            present.iter().enumerate().any(|(idx, p)| {
+                idx != wi
+                    && p.sig != win.sig
+                    && !is_antigravity_ide_store(&p.store)
+                    && dest_labels.contains(&p.store.label)
+                    && t3_run_backed_cids.contains(&p.cid)
+            })
+        });
+        let winner_idx = if winner_overwrites_t3_backed_cli {
+            None
+        } else {
+            winner_idx
+        };
+
         // Diverged conversation: keep every distinct branch intact under its own globally unique
         // (ide_cid, cli_cid) pair across all stores, evacuating any colliding copies before writing.
         if winner_idx.is_none() {
@@ -2396,8 +2455,13 @@ pub fn sync_antigravity_stores(
                 if opts.direction != "two-way" && !source_labels.contains(&src.store.label) {
                     continue;
                 }
-                let src_title =
+                let mut src_title =
                     resolve_antigravity_title(&[(&src.store, &src.rec)], &src.cid, None);
+                if is_generic_t3_instruction_title(&src_title)
+                    && let Some(t3_t) = present.iter().find_map(|p| t3_native_titles.get(&p.cid))
+                {
+                    src_title = t3_t.clone();
+                }
                 let fork_title = if src_title.contains(&format!("({})", src.store.label)) {
                     src_title
                 } else {
@@ -2666,6 +2730,18 @@ pub fn sync_antigravity_stores(
                             (&pb.branch_ide_cid, &pb.branch_cli_cid)
                         {
                             ag_links.insert(ide_id.clone(), cli_id.clone());
+                        }
+                        if let Some(ref cli_id) = pb.branch_cli_cid
+                            && *cli_id != lc.cli_cid
+                        {
+                            ag_forked_cli.insert(
+                                cli_id.clone(),
+                                json!({
+                                    "origin_cid": pb.effective_src_cid,
+                                    "origin_cli_cid": lc.cli_cid,
+                                    "title": pb.fork_title,
+                                }),
+                            );
                         }
                         let state_k = pb
                             .branch_cli_cid
@@ -3138,6 +3214,12 @@ pub fn sync_antigravity_stores(
         state
             .root
             .insert("antigravity_links".to_string(), Value::Object(links_map));
+        if !ag_forked_cli.is_empty() || state.root.contains_key("antigravity_forked_cli_cids") {
+            state.root.insert(
+                "antigravity_forked_cli_cids".to_string(),
+                Value::Object(ag_forked_cli),
+            );
+        }
         state.save_ag_sig_cache(&sig_cache);
         let _ = state.save(state_file);
     } else if sig_cache_dirty {
@@ -3309,6 +3391,7 @@ pub fn is_antigravity_acp_instance(instance_id: &str, cfg: &Map<String, Value>) 
 
 pub struct AntigravityT3ImportOptions<'a> {
     pub updated_cli_cids: &'a HashSet<String>,
+    pub forked_cli_cids: &'a HashSet<String>,
     pub refresh_acp_threads: bool,
     pub create_projects: bool,
     pub include_empty: bool,
@@ -3617,6 +3700,10 @@ pub fn sync_t3_antigravity_acp_sessions(
     let (t3_by_tid, t3_by_native) = read_t3_provider_thread_info(base_dir);
     let mut t3_acp_state: Map<String, Value> =
         state.object_section("t3_acp").cloned().unwrap_or_default();
+    let ag_forked_cli_state: Map<String, Value> = state
+        .object_section("antigravity_forked_cli_cids")
+        .cloned()
+        .unwrap_or_default();
     let mut state_dirty = false;
 
     // Step 1: Discover enabled Antigravity ACP instances locally from settings.json if available.
@@ -3778,10 +3865,15 @@ pub fn sync_t3_antigravity_acp_sessions(
             }
 
             // 2. Context handoff targeting an existing live T3 thread (or aborted handoff).
+            // Forked diverged branches legitimately inherit step 0 from a handoff-originated
+            // thread and MUST still import as a second T3 thread rather than being suppressed.
+            let is_forked_branch = opts.forked_cli_cids.contains(sid)
+                || ag_forked_cli_state.contains_key(sid)
+                || has_forked_store_title_suffix(&cli_info.title);
             let current_owner_tid = db_owner
                 .filter(|o| o.is_current_native)
                 .map(|o| o.thread_id.as_str());
-            if cli_info.handoff_thread_id.is_some() {
+            if !is_forked_branch && cli_info.handoff_thread_id.is_some() {
                 if let Some(h_own) = handoff_owner
                     && Some(h_own.thread_id.as_str()) != current_owner_tid
                 {
@@ -4105,7 +4197,15 @@ pub fn sync_t3_antigravity_acp_sessions(
                         {
                             continue;
                         }
-                        if let Some(loc) = local
+                        let is_forked_branch = opts.forked_cli_cids.contains(sid)
+                            || ag_forked_cli_state.contains_key(sid)
+                            || local.is_some_and(|l| has_forked_store_title_suffix(&l.title))
+                            || sess
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .is_some_and(has_forked_store_title_suffix);
+                        if !is_forked_branch
+                            && let Some(loc) = local
                             && let Some(ref htid) = loc.handoff_thread_id
                             && let Some(h_own) = t3_by_tid.get(htid)
                             && Some(h_own.thread_id.as_str()) != rpc_tid

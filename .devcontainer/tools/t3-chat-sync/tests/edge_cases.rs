@@ -3222,3 +3222,519 @@ fn test_e2e_acp_refresh_flag_and_running_thread_protection() {
     *stop_flag.lock().unwrap() = true;
     let _ = srv_handle.join();
 }
+
+#[test]
+fn test_e2e_antigravity_ide_continuation_of_t3_handoff_thread_forks_into_two_t3_threads() {
+    // Reproduces the exact `pstack and t3` scenario:
+    // 1. Live T3 thread `t-pstack` ("pstack and t3") has T3 runs (`total_runs > 0`) and its
+    //    backing Antigravity CLI session `cid-pstack` starts with a T3 Context Handoff marker
+    //    (`Provider context handoff. Thread: t-pstack`) and generic title
+    //    `Configure T3 Code interaction mode`.
+    // 2. User continues chatting in Antigravity IDE (`ide-pstack`) after syncing.
+    // 3. Sync MUST NOT silently overwrite `cid-pstack` underneath `t-pstack`; instead it keeps
+    //    `cid-pstack` untouched for `t-pstack`, forks the progressed IDE copy onto a fresh CLI
+    //    UUID titled `pstack and t3 (antigravity-ide)`, and imports that fork into T3 Code as a
+    //    second thread (without being suppressed by the inherited step-0 handoff marker!).
+    // 4. Subsequent IDE edits, T3 edits, repeated syncs, and state.json resets MUST stay at
+    //    exact 2 DBs per store and exact 2 T3 threads (zero duplicates of duplicates!).
+    let bin = env!("CARGO_BIN_EXE_t3-chat-sync");
+    let tmp = TempDir::new("e2e-pstack-div");
+    let fake_home = tmp.path().join("home");
+    let base_dir = fake_home.join(".t3");
+    let userdata = base_dir.join("userdata");
+    let ide_root = fake_home.join(".gemini").join("antigravity");
+    let cli_root = fake_home.join(".gemini").join("antigravity-cli");
+    let ws_dir = tmp.path().join("ws");
+    fs::create_dir_all(&userdata).unwrap();
+    fs::create_dir_all(ide_root.join("conversations")).unwrap();
+    fs::create_dir_all(&ws_dir).unwrap();
+    let ws_str = ws_dir.to_string_lossy().into_owned();
+    let ws_uri = format!("file://{ws_str}");
+    let ws_json = json!([ws_uri]).to_string();
+
+    let fake_bin = tmp.path().join("bin");
+    let auth_log = tmp.path().join("auth.log");
+    create_fake_t3_cli(&fake_bin, &auth_log);
+
+    fs::write(
+        userdata.join("settings.json"),
+        json!({
+            "providerInstances": {
+                "acpRegistry_antigravity_cli_acp": {
+                    "driver": "acpRegistry",
+                    "displayName": "Antigravity CLI (ACP)",
+                    "enabled": true,
+                    "config": { "commandPath": "agy", "agentId": "antigravity-acp" }
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let cli_cid = "9f699364-9c3a-48a7-9c5a-0b62d4cdc8a7";
+    let ide_cid = derive_ide_cid(cli_cid);
+    let t3_db = userdata.join("statev2.sqlite");
+    {
+        let con = Connection::open(&t3_db).unwrap();
+        con.execute_batch(
+            "CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT, updated_at TEXT, deleted_at TEXT);
+             CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT, active_provider_thread_id TEXT, updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, provider_instance_id TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_provider_turns (provider_turn_id TEXT PRIMARY KEY, thread_id TEXT);
+             CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT, completed_at TEXT);",
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO projection_projects VALUES ('p1', 'ws', ?1, '2026-12-28T00:00:00Z', NULL)",
+            [&ws_str],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('t-pstack', 'p1', 'pstack and t3', 'acpRegistry', 'pt-pstack', '2026-12-29T06:13:35Z', NULL, NULL, '{\"historyOrigin\":\"v1_import\"}')",
+            [],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt-pstack', 't-pstack', 'acpRegistry', 'acpRegistry_antigravity_cli_acp', ?1)",
+            [json!({"nativeThreadRef": {"nativeId": cli_cid}}).to_string()],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_messages VALUES ('m-1', 't-pstack', 'user', '2026-12-29T06:13:35Z', '{\"text\":\"rewrite in rust\"}')",
+            [],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('run-17', 't-pstack', 'completed', '2026-12-29T06:13:35Z')",
+            [],
+        )
+        .unwrap();
+    }
+
+    // Seed CLI DB starting with a T3 Context Handoff marker pointing to `t-pstack`.
+    let handoff_step0 = b"Provider context handoff. Thread: t-pstack. Covered app runs: 1-7.";
+    create_ag_db(
+        &cli_root,
+        cli_cid,
+        &[(14, 3, handoff_step0), (15, 3, b"rust rewrite complete")],
+        2,
+        "default-cli-project",
+        Some(&ws_uri),
+        1_700_000_000,
+    );
+    upsert_ag_summary(
+        &cli_root,
+        "antigravity-cli",
+        cli_cid,
+        "Configure T3 Code interaction mode",
+        2,
+        &ws_json,
+        "default-cli-project",
+        "CORTEX_TRAJECTORY_SOURCE_CLI",
+        "CASCADE_RUN_STATUS_IDLE",
+        0,
+        "2026-12-29T06:13:35Z",
+    );
+
+    let mock_state = MockT3State::new();
+    let stop_flag = Arc::new(Mutex::new(false));
+    let (port, srv_handle) =
+        spawn_mock_t3_server(t3_db.clone(), 0, mock_state.clone(), stop_flag.clone());
+    fs::write(
+        userdata.join("server-runtime.json"),
+        json!({ "origin": format!("http://127.0.0.1:{port}"), "port": port }).to_string(),
+    )
+    .unwrap();
+    let path_env = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let state_file = userdata.join("super-projects-chat-sync-state.json");
+
+    // Sync #1: copies CLI -> IDE cleanly, 0 forks, 0 new T3 imports.
+    let out1 = hermetic_bin_cmd(bin, &fake_home, &path_env)
+        .args([
+            "--base-dir",
+            &base_dir.to_string_lossy(),
+            "sync",
+            "--providers",
+            "antigravity",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out1.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let rep1: Value = serde_json::from_slice(&out1.stdout).unwrap();
+    assert_eq!(
+        rep1["antigravity_sync"]["synced"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        rep1["antigravity_sync"]["forked"].as_array().unwrap().len(),
+        0
+    );
+    assert_eq!(rep1["antigravity_t3_import"]["imported"], 0);
+    assert_eq!(list_ag_db_stems(&ide_root), vec![ide_cid.clone()]);
+
+    // User continues chatting in Antigravity IDE (`ide_cid`) while `t-pstack` (`cli_cid`) has T3 runs!
+    append_ag_step(
+        &ide_root,
+        &ide_cid,
+        2,
+        14,
+        b"Add edge-case tests",
+        1_700_000_200,
+    );
+    append_ag_step(
+        &ide_root,
+        &ide_cid,
+        3,
+        15,
+        b"Added 16 edge-case tests",
+        1_700_000_201,
+    );
+
+    // Sync #2: MUST protect `cli_cid` (staying at 2 steps for `t-pstack`), fork `ide_cid` to a
+    // new CLI UUID titled `pstack and t3 (antigravity-ide)`, and import it as a SECOND T3 thread!
+    let out2 = hermetic_bin_cmd(bin, &fake_home, &path_env)
+        .args([
+            "--base-dir",
+            &base_dir.to_string_lossy(),
+            "sync",
+            "--providers",
+            "antigravity",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out2.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let rep2: Value = serde_json::from_slice(&out2.stdout).unwrap();
+    assert_eq!(
+        rep2["antigravity_sync"]["forked"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(rep2["antigravity_t3_import"]["imported"], 1);
+    let imp2 = rep2["antigravity_t3_import"]["imported_threads"]
+        .as_array()
+        .unwrap();
+    assert_eq!(imp2.len(), 1);
+    assert_eq!(imp2[0]["title"], "pstack and t3 (antigravity-ide)");
+    let forked_cli_cid = imp2[0]["sessionId"].as_str().unwrap().to_string();
+    assert_ne!(forked_cli_cid, cli_cid);
+
+    // Original `cli_cid` MUST still have 2 steps (NOT mutated underneath `t-pstack`!).
+    let orig_cli_insp = inspect_antigravity_db_uncached(
+        &cli_root.join("conversations").join(format!("{cli_cid}.db")),
+        None,
+        false,
+    )
+    .unwrap();
+    assert_eq!(orig_cli_insp.step_count, 2);
+    // Forked `forked_cli_cid` MUST have all 4 steps (including the IDE continuation!).
+    let fork_cli_insp = inspect_antigravity_db_uncached(
+        &cli_root
+            .join("conversations")
+            .join(format!("{forked_cli_cid}.db")),
+        None,
+        false,
+    )
+    .unwrap();
+    assert_eq!(fork_cli_insp.step_count, 4);
+    assert_eq!(list_ag_db_stems(&ide_root).len(), 2);
+    assert_eq!(list_ag_db_stems(&cli_root).len(), 2);
+
+    // Further IDE turn on `ide_cid` updates `forked_cli_cid` in place (since the newly imported T3
+    // thread has total_runs == 0) WITHOUT creating a 3rd fork or a 3rd T3 thread!
+    append_ag_step(&ide_root, &ide_cid, 4, 14, b"Move tools/", 1_700_000_400);
+    let out3 = hermetic_bin_cmd(bin, &fake_home, &path_env)
+        .args([
+            "--base-dir",
+            &base_dir.to_string_lossy(),
+            "sync",
+            "--providers",
+            "antigravity",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(out3.status.success());
+    let rep3: Value = serde_json::from_slice(&out3.stdout).unwrap();
+    assert_eq!(
+        rep3["antigravity_sync"]["forked"].as_array().unwrap().len(),
+        0
+    );
+    assert_eq!(
+        rep3["antigravity_sync"]["synced"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(rep3["antigravity_t3_import"]["imported"], 0);
+    assert_eq!(list_ag_db_stems(&ide_root).len(), 2);
+    assert_eq!(list_ag_db_stems(&cli_root).len(), 2);
+
+    // Further T3 turn on `t-pstack` (`cli_cid`) syncs to its paired IDE fork WITHOUT creating a 3rd fork!
+    append_ag_step(&cli_root, cli_cid, 2, 14, b"T3 follow-up", 1_700_000_500);
+    let out4 = hermetic_bin_cmd(bin, &fake_home, &path_env)
+        .args([
+            "--base-dir",
+            &base_dir.to_string_lossy(),
+            "sync",
+            "--providers",
+            "antigravity",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(out4.status.success());
+    let rep4: Value = serde_json::from_slice(&out4.stdout).unwrap();
+    assert_eq!(
+        rep4["antigravity_sync"]["forked"].as_array().unwrap().len(),
+        0
+    );
+    assert_eq!(
+        rep4["antigravity_sync"]["synced"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(rep4["antigravity_t3_import"]["imported"], 0);
+    assert_eq!(list_ag_db_stems(&ide_root).len(), 2);
+    assert_eq!(list_ag_db_stems(&cli_root).len(), 2);
+
+    // Delete state.json and sync twice -> MUST stay at exact 2 DBs per store and exact 2 T3 threads!
+    fs::remove_file(&state_file).unwrap();
+    for _ in 0..2 {
+        let out = hermetic_bin_cmd(bin, &fake_home, &path_env)
+            .args([
+                "--base-dir",
+                &base_dir.to_string_lossy(),
+                "sync",
+                "--providers",
+                "antigravity",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let rep: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            rep["antigravity_sync"]["forked"].as_array().unwrap().len(),
+            0
+        );
+        assert_eq!(
+            rep["antigravity_sync"]["synced"].as_array().unwrap().len(),
+            0
+        );
+        assert_eq!(rep["antigravity_t3_import"]["imported"], 0);
+    }
+    assert_eq!(list_ag_db_stems(&ide_root).len(), 2);
+    assert_eq!(list_ag_db_stems(&cli_root).len(), 2);
+    assert_eq!(mock_state.imported_acp.lock().unwrap().len(), 1);
+    let (iss, rev) = parse_auth_log(&auth_log);
+    assert_eq!(iss.len(), 1);
+    assert_eq!(iss, rev);
+
+    *stop_flag.lock().unwrap() = true;
+    let _ = srv_handle.join();
+}
+
+#[test]
+fn test_e2e_cursor_cli_continuation_of_t3_handoff_thread_forks_into_two_t3_threads() {
+    let bin = env!("CARGO_BIN_EXE_t3-chat-sync");
+    let tmp = TempDir::new("e2e-cursor-t3-div");
+    let fake_home = tmp.path().join("home");
+    let base_dir = fake_home.join(".t3");
+    let userdata = base_dir.join("userdata");
+    let cursor_dir = fake_home.join(".cursor");
+    let ws_dir = tmp.path().join("ws");
+    fs::create_dir_all(&userdata).unwrap();
+    fs::create_dir_all(&ws_dir).unwrap();
+    let ws_str = ws_dir.to_string_lossy().into_owned();
+
+    let fake_bin = tmp.path().join("bin");
+    let auth_log = tmp.path().join("auth.log");
+    create_fake_t3_cli(&fake_bin, &auth_log);
+
+    fs::write(
+        userdata.join("settings.json"),
+        json!({
+            "providerInstances": {
+                "acpRegistry_cursor_acp": {
+                    "driver": "acpRegistry",
+                    "displayName": "Cursor Agent CLI (ACP)",
+                    "enabled": true,
+                    "config": { "commandPath": "agent", "agentId": "cursor" }
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let sid = "cur-t3-live";
+    let t3_db = userdata.join("statev2.sqlite");
+    {
+        let con = Connection::open(&t3_db).unwrap();
+        con.execute_batch(
+            "CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT, updated_at TEXT, deleted_at TEXT);
+             CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT, active_provider_thread_id TEXT, updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, provider_instance_id TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_provider_turns (provider_turn_id TEXT PRIMARY KEY, thread_id TEXT);
+             CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT, completed_at TEXT);",
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO projection_projects VALUES ('p1', 'ws', ?1, '2026-12-28T00:00:00Z', NULL)",
+            [&ws_str],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('t-cur-live', 'p1', 'Cursor Feature', 'acpRegistry', 'pt-cur', '2026-12-29T06:00:00Z', NULL, NULL, '{\"historyOrigin\":\"v1_import\"}')",
+            [],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt-cur', 't-cur-live', 'acpRegistry', 'acpRegistry_cursor_acp', ?1)",
+            [json!({"nativeThreadRef": {"nativeId": sid}}).to_string()],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_messages VALUES ('m-1', 't-cur-live', 'user', '2026-12-29T06:00:00Z', '{\"text\":\"base\"}')",
+            [],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('r-1', 't-cur-live', 'completed', '2026-12-29T06:00:00Z')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let handoff_turn = "Provider context handoff. Thread: t-cur-live. Covered app runs: 1-2.";
+    let acp_dir = cursor_dir.join("acp-sessions").join(sid);
+    create_cursor_db(
+        &acp_dir.join("store.db"),
+        sid,
+        "Cursor Feature",
+        &[handoff_turn],
+        false,
+        1_700_000_000,
+    );
+    fs::write(
+        acp_dir.join("meta.json"),
+        json!({ "schemaVersion": 1, "cwd": ws_str, "title": "Cursor Feature" }).to_string(),
+    )
+    .unwrap();
+
+    let mock_state = MockT3State::new();
+    let stop_flag = Arc::new(Mutex::new(false));
+    let (port, srv_handle) =
+        spawn_mock_t3_server(t3_db.clone(), 0, mock_state.clone(), stop_flag.clone());
+    fs::write(
+        userdata.join("server-runtime.json"),
+        json!({ "origin": format!("http://127.0.0.1:{port}"), "port": port }).to_string(),
+    )
+    .unwrap();
+    let path_env = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let state_file = userdata.join("super-projects-chat-sync-state.json");
+
+    // Sync #1 copies ACP -> CLI cleanly.
+    let out1 = hermetic_bin_cmd(bin, &fake_home, &path_env)
+        .args([
+            "--base-dir",
+            &base_dir.to_string_lossy(),
+            "sync",
+            "--providers",
+            "cursor",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(out1.status.success());
+
+    // User continues in Cursor CLI while `t-cur-live` has T3 runs (`total_runs == 1`)!
+    let cli_db = cursor_dir
+        .join("chats")
+        .join(cursor_cwd_md5(&ws_str))
+        .join(sid)
+        .join("store.db");
+    create_cursor_db(
+        &cli_db,
+        sid,
+        "Cursor Feature",
+        &[handoff_turn, "CLI continuation turn"],
+        false,
+        1_700_000_200,
+    );
+
+    // Sync #2 MUST leave `acp/cur-t3-live` untouched at 1 turn, fork CLI's 2-turn copy onto a
+    // new ACP UUID, and import that fork as a SECOND T3 thread (bypassing handoff_owner)!
+    let out2 = hermetic_bin_cmd(bin, &fake_home, &path_env)
+        .args([
+            "--base-dir",
+            &base_dir.to_string_lossy(),
+            "sync",
+            "--providers",
+            "cursor",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out2.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let rep2: Value = serde_json::from_slice(&out2.stdout).unwrap();
+    assert_eq!(rep2["cursor_sync"]["forked"].as_array().unwrap().len(), 1);
+    assert_eq!(rep2["cursor_t3_import"]["imported"], 1);
+    assert_eq!(
+        rep2["cursor_t3_import"]["imported_threads"][0]["title"],
+        "Cursor Feature (cursor-cli)"
+    );
+    assert_eq!(list_cursor_acp_sids(&cursor_dir).len(), 2);
+    assert_eq!(list_cursor_cli_sids(&cursor_dir, &ws_str).len(), 2);
+    let orig_acp = decode_cursor_store_db(&acp_dir.join("store.db"), true).unwrap();
+    assert_eq!(orig_acp.turn_count, 1);
+
+    // Repeated sync AND state reset MUST stay at exact 2 sessions per side and 0 new imports!
+    fs::remove_file(&state_file).unwrap();
+    for _ in 0..2 {
+        let out = hermetic_bin_cmd(bin, &fake_home, &path_env)
+            .args([
+                "--base-dir",
+                &base_dir.to_string_lossy(),
+                "sync",
+                "--providers",
+                "cursor",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let rep: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(rep["cursor_sync"]["forked"].as_array().unwrap().len(), 0);
+        assert_eq!(rep["cursor_sync"]["synced"].as_array().unwrap().len(), 0);
+        assert_eq!(rep["cursor_t3_import"]["imported"], 0);
+    }
+    assert_eq!(mock_state.imported_acp.lock().unwrap().len(), 1);
+    let (iss, rev) = parse_auth_log(&auth_log);
+    assert_eq!(iss.len(), 1);
+    assert_eq!(iss, rev);
+
+    *stop_flag.lock().unwrap() = true;
+    let _ = srv_handle.join();
+}

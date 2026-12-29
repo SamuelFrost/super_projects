@@ -1189,6 +1189,7 @@ fn test_antigravity_t3_dry_run_skips_zero_step_and_prioritizes_pending_and_missi
             &budget,
             &t3_chat_sync::antigravity::AntigravityT3ImportOptions {
                 updated_cli_cids: &updated_empty,
+                forked_cli_cids: &updated_empty,
                 refresh_acp_threads: false,
                 create_projects: false,
                 include_empty: false,

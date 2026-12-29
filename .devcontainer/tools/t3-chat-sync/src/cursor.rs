@@ -772,6 +772,11 @@ fn is_cursor_session_active(
     None
 }
 
+fn has_cursor_forked_title_suffix(title: &str) -> bool {
+    let t = title.trim();
+    t.ends_with(" (cursor-cli)") || t.ends_with(" (cursor-acp)")
+}
+
 pub struct CursorSyncOptions<'a> {
     pub direction: &'a str,
     pub workspace_filter: Option<&'a str>,
@@ -800,6 +805,21 @@ pub fn sync_cursor_stores(
     let target_ws = opts.workspace_filter.map(realpath_lossy);
     let mut unreadable_sids = HashSet::new();
     let (_, active_t3_native_ids) = read_active_t3_runs(base_dir);
+    let (_, t3_by_native) = read_t3_provider_thread_info(base_dir);
+    let mut t3_run_backed_sids: HashSet<String> = HashSet::new();
+    let mut t3_native_titles: HashMap<String, String> = HashMap::new();
+    for ((_, native_id), info) in &t3_by_native {
+        if info.is_current_native {
+            if info.total_runs > 0 {
+                t3_run_backed_sids.insert(native_id.clone());
+            }
+            if !info.title.is_empty() && info.title != "(untitled)" {
+                t3_native_titles
+                    .entry(native_id.clone())
+                    .or_insert_with(|| info.title.clone());
+            }
+        }
+    }
 
     let mut state = SyncState::load(state_file)?;
     let mut sig_cache = state.load_cursor_sig_cache();
@@ -941,6 +961,10 @@ pub fn sync_cursor_stores(
         .unwrap_or_default();
     let mut cursor_forks: Map<String, Value> = state
         .object_section("cursor_forks")
+        .cloned()
+        .unwrap_or_default();
+    let mut cursor_forked_acp: Map<String, Value> = state
+        .object_section("cursor_forked_acp_sids")
         .cloned()
         .unwrap_or_default();
     let mut state_dirty = false;
@@ -1111,6 +1135,18 @@ pub fn sync_cursor_stores(
                     }
                 };
 
+                // Do not overwrite a cursor-acp DB underneath a live T3 thread that already has T3
+                // runs (`total_runs > 0`); fork the progressed cursor-cli copy instead so T3 keeps
+                // its existing thread consistent and imports the CLI continuation as a second thread.
+                let resolved = if opts.direction != "from-t3"
+                    && resolved == Some(("cursor-cli", "cursor-acp"))
+                    && t3_run_backed_sids.contains(&sid)
+                {
+                    None
+                } else {
+                    resolved
+                };
+
                 let Some((w, t)) = resolved else {
                     // Diverged Cursor session: keep BOTH copies under distinct UUIDs.
                     let cwd = if !ai.cwd.is_empty() {
@@ -1184,10 +1220,18 @@ pub fn sync_cursor_stores(
                         up_to_date += 1;
                         continue;
                     }
-                    let fork_title = if ci.title.contains("(cursor-cli)") {
+                    let base_cli_title = if ci.title != "(untitled)" {
                         ci.title.clone()
                     } else {
-                        format!("{} (cursor-cli)", ci.title)
+                        t3_native_titles
+                            .get(&sid)
+                            .cloned()
+                            .unwrap_or_else(|| ci.title.clone())
+                    };
+                    let fork_title = if base_cli_title.contains("(cursor-cli)") {
+                        base_cli_title
+                    } else {
+                        format!("{base_cli_title} (cursor-cli)")
                     };
                     let acp_fork_dir = acp_root.join(&fork_sid);
                     let cli_fork_db = chats_root
@@ -1206,6 +1250,13 @@ pub fn sync_cursor_stores(
                             warnings.push(format!("Skipping Cursor session {sid}: {e}"));
                             continue;
                         }
+                        cursor_forked_acp.insert(
+                            fork_sid.clone(),
+                            json!({
+                                "origin_sid": sid,
+                                "title": fork_title,
+                            }),
+                        );
                         if opts.direction == "two-way" {
                             if let Err(e) = copy_cursor_store_db_with_id(
                                 &ci.db_path,
@@ -1382,6 +1433,12 @@ pub fn sync_cursor_stores(
                 .root
                 .insert("cursor_forks".to_string(), Value::Object(cursor_forks));
         }
+        if !cursor_forked_acp.is_empty() || state.root.contains_key("cursor_forked_acp_sids") {
+            state.root.insert(
+                "cursor_forked_acp_sids".to_string(),
+                Value::Object(cursor_forked_acp),
+            );
+        }
         state.save_cursor_sig_cache(&sig_cache);
         let _ = state.save(state_file);
     }
@@ -1499,6 +1556,7 @@ fn collect_cursor_workspace_paths(cursor_dir: &Path, base_dir: &Path) -> Vec<Str
 
 pub struct CursorT3ImportOptions<'a> {
     pub updated_acp_sids: &'a HashSet<String>,
+    pub forked_acp_sids: &'a HashSet<String>,
     pub refresh_acp_threads: bool,
     pub create_projects: bool,
     pub include_empty: bool,
@@ -1837,6 +1895,10 @@ pub fn sync_t3_cursor_acp_sessions(
         .object_section("t3_cursor_acp")
         .cloned()
         .unwrap_or_default();
+    let cursor_forked_acp_state: Map<String, Value> = state
+        .object_section("cursor_forked_acp_sids")
+        .cloned()
+        .unwrap_or_default();
     let mut state_dirty = false;
 
     let proj_by_real: HashMap<String, (&str, &str)> = matching_projects
@@ -1897,10 +1959,14 @@ pub fn sync_t3_cursor_acp_sessions(
                 already_imported += 1;
                 continue;
             }
+            let is_forked_branch = opts.forked_acp_sids.contains(sid)
+                || cursor_forked_acp_state.contains_key(sid)
+                || has_cursor_forked_title_suffix(&local_info.title);
             let current_owner_tid = db_owner
                 .filter(|o| o.is_current_native)
                 .map(|o| o.thread_id.as_str());
-            if let Some(h_own) = handoff_owner
+            if !is_forked_branch
+                && let Some(h_own) = handoff_owner
                 && Some(h_own.thread_id.as_str()) != current_owner_tid
             {
                 already_imported += 1;

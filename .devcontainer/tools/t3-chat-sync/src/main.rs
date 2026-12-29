@@ -713,6 +713,7 @@ fn run() -> Result<(), String> {
                     },
                 )?;
                 let mut updated_acp_sids = HashSet::new();
+                let mut forked_acp_sids = HashSet::new();
                 if let Some(arr) = cur_sync.get("synced").and_then(Value::as_array) {
                     for item in arr {
                         if item
@@ -737,6 +738,7 @@ fn run() -> Result<(), String> {
                             && !cid.is_empty()
                         {
                             updated_acp_sids.insert(cid.to_string());
+                            forked_acp_sids.insert(cid.to_string());
                         }
                     }
                 }
@@ -751,6 +753,7 @@ fn run() -> Result<(), String> {
                         &budget,
                         &CursorT3ImportOptions {
                             updated_acp_sids: &updated_acp_sids,
+                            forked_acp_sids: &forked_acp_sids,
                             refresh_acp_threads: sync_args.refresh_acp_threads,
                             create_projects: sync_args.create_projects,
                             include_empty: sync_args.include_empty,
@@ -782,6 +785,7 @@ fn run() -> Result<(), String> {
                     .map(|s| s.label.as_str())
                     .collect();
                 let mut updated_cli_cids = HashSet::new();
+                let mut forked_cli_cids = HashSet::new();
                 if let Some(arr) = ag_sync.get("synced").and_then(Value::as_array) {
                     for item in arr {
                         if item.get("to").and_then(Value::as_array).is_some_and(|a| {
@@ -806,6 +810,7 @@ fn run() -> Result<(), String> {
                             && !cid.is_empty()
                         {
                             updated_cli_cids.insert(cid.to_string());
+                            forked_cli_cids.insert(cid.to_string());
                         }
                     }
                 }
@@ -843,6 +848,7 @@ fn run() -> Result<(), String> {
                         &budget,
                         &AntigravityT3ImportOptions {
                             updated_cli_cids: &updated_cli_cids,
+                            forked_cli_cids: &forked_cli_cids,
                             refresh_acp_threads: sync_args.refresh_acp_threads,
                             create_projects: sync_args.create_projects,
                             include_empty: sync_args.include_empty,

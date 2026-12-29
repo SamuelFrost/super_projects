@@ -39,6 +39,7 @@ ARG INSTALL_CHATGPT=false
 ARG INSTALL_CLAUDE_DESKTOP=false
 ARG INSTALL_T3_CODE=false
 ARG INSTALL_T3_CODE_DESKTOP=false
+ARG INSTALL_AGENT_CHAT_SYNC=false
 ARG INSTALL_HARNESS2=false
 ARG ENABLED_AGENT_PACKAGES=""
 ARG ENABLED_NPM_AGENT_PACKAGES=""
@@ -480,22 +481,22 @@ RUN case "$TARGETARCH" in \
   && rm -rf /tmp/t3-download
 FROM t3-code-download-${INSTALL_T3_CODE} AS t3-code-download
 
-# Compiled Rust t3-chat-sync binary (bundled SQLite; zero Python runtime dependency).
-# Unreachable when INSTALL_T3_CODE=false so minimal builds stay < 100 MB without pulling Rust.
-FROM empty-dir AS t3-chat-sync-build-false
-FROM rust:${RUST_VERSION}-slim-bookworm AS t3-chat-sync-build-true
+# Compiled Rust agent-chat-sync binary (bundled SQLite; independent of T3 Code; zero Python runtime dependency).
+# Unreachable when INSTALL_AGENT_CHAT_SYNC=false so minimal builds stay < 100 MB without pulling Rust.
+FROM empty-dir AS agent-chat-sync-build-false
+FROM rust:${RUST_VERSION}-slim-bookworm AS agent-chat-sync-build-true
 ARG TARGETARCH
-WORKDIR /build/t3-chat-sync
-COPY .devcontainer/tools/t3-chat-sync/Cargo.toml .devcontainer/tools/t3-chat-sync/Cargo.lock ./
-COPY .devcontainer/tools/t3-chat-sync/src ./src
+WORKDIR /build/agent-chat-sync
+COPY .devcontainer/tools/agent-chat-sync/Cargo.toml .devcontainer/tools/agent-chat-sync/Cargo.lock ./
+COPY .devcontainer/tools/agent-chat-sync/src ./src
 RUN --mount=type=cache,id=super-projects-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=super-projects-cargo-git,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=super-projects-t3-chat-sync-target-${TARGETARCH},target=/build/t3-chat-sync/target,sharing=locked \
+    --mount=type=cache,id=super-projects-agent-chat-sync-target-${TARGETARCH},target=/build/agent-chat-sync/target,sharing=locked \
     cargo build --release --locked \
   && install -d -m 0755 /stage/usr/local/bin \
-  && install -m 0755 /build/t3-chat-sync/target/release/t3-chat-sync /stage/usr/local/bin/t3-chat-sync \
-  && /stage/usr/local/bin/t3-chat-sync --help >/dev/null
-FROM t3-chat-sync-build-${INSTALL_T3_CODE} AS t3-chat-sync-build
+  && install -m 0755 /build/agent-chat-sync/target/release/agent-chat-sync /stage/usr/local/bin/agent-chat-sync \
+  && /stage/usr/local/bin/agent-chat-sync --help >/dev/null
+FROM agent-chat-sync-build-${INSTALL_AGENT_CHAT_SYNC} AS agent-chat-sync-build
 
 # T3 Code Linux desktop .deb package (SHA-512 verified against electron-builder metadata).
 FROM empty-dir AS t3-code-desktop-download-false
@@ -991,6 +992,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        "/home/developer/.config/Antigravity IDE/User" \
        /home/developer/.t3 \
        /home/developer/.config/t3code-v2 \
+       /home/developer/.local/share/agent-chat-sync \
   && touch /home/developer/.config/git/config /home/developer/.ssh/known_hosts \
   && chown -R developer:developer /home/developer
 
@@ -1003,7 +1005,7 @@ COPY --from=antigravity-cli --chown=developer:developer /stage/ /home/developer/
 COPY --link --from=google-adk /stage/ /
 COPY --link --from=ollama-bin /stage/ /
 COPY --link --from=t3-code-download /stage/ /
-COPY --link --from=t3-chat-sync-build /stage/ /
+COPY --link --from=agent-chat-sync-build /stage/ /
 COPY --link --from=cloudflared-download /stage/ /
 COPY --from=harness2 --chown=developer:developer /stage/opt/ /opt/
 COPY --link --from=harness2 /stage/usr/ /usr/
@@ -1015,6 +1017,7 @@ ARG INSTALL_CHROME=false
 ARG INSTALL_DESKTOP_GUI=false
 ARG INSTALL_LOCAL_LLM=false
 ARG INSTALL_T3_CODE=false
+ARG INSTALL_AGENT_CHAT_SYNC=false
 ARG INSTALL_HARNESS2=false
 ARG INSTALL_GEMINI_CLI=false
 ARG INSTALL_ANTIGRAVITY_CLI=false
@@ -1059,6 +1062,7 @@ COPY --chmod=0755 \
   .devcontainer/scripts/dockerfile/print-grok-build-worker-hint \
   .devcontainer/scripts/dockerfile/start-vnc \
   .devcontainer/scripts/dockerfile/start-t3-code \
+  .devcontainer/scripts/dockerfile/sync-agent-chats-on-startup \
   .devcontainer/scripts/dockerfile/report-desktop-launcher-errors \
   .devcontainer/scripts/dockerfile/start-desktop-browser \
   /usr/local/bin/
@@ -1066,6 +1070,7 @@ COPY --chmod=0755 \
 RUN if [ "$INSTALL_CHROME" != "true" ]; then rm -f /usr/local/bin/chrome /usr/local/bin/start-desktop-browser; fi \
   && if [ "$INSTALL_LOCAL_LLM" != "true" ]; then rm -f /usr/local/bin/lllm; fi \
   && if [ "$INSTALL_T3_CODE" != "true" ]; then rm -f /usr/local/bin/start-t3-code; fi \
+  && if [ "$INSTALL_AGENT_CHAT_SYNC" != "true" ]; then rm -f /usr/local/bin/sync-agent-chats-on-startup; fi \
   && if [ "$INSTALL_GROK_BUILD_CLI" != "true" ]; then rm -f /usr/local/bin/print-grok-build-worker-hint; fi \
   && if [ "$INSTALL_DESKTOP_GUI" != "true" ]; then rm -f /usr/local/bin/start-vnc /usr/local/bin/report-desktop-launcher-errors; fi
 

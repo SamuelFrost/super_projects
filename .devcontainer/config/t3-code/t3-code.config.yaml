@@ -46,15 +46,17 @@ remote_connect_email: "git"
 # Docker network or LAN (sets NODE_EXTRA_CA_CERTS when non-empty).
 extra_ca_certs: ""
 
-# Automatically synchronize local agent chat histories with T3 Code on container startup
-# (once `t3 serve` is ready) and on IDE attach/reopen (`devcontainer.json` `postAttachCommand`),
-# running `t3-chat-sync sync --providers <enabled> --create-projects --quiet`.
+# Automatically synchronize local agent chat histories on container startup
+# (once `t3 serve` is ready when T3 Code is enabled, or immediately otherwise) and on IDE
+# attach/reopen (`devcontainer.json` `postAttachCommand`), running
+# `agent-chat-sync sync --providers <enabled> --create-projects --quiet`.
 # Individual provider toggles below limit automatic sync when the master flag is true.
 # Antigravity covers all local Antigravity variants (IDE, CLI, and T3 ACP profiles).
-# Cursor covers legacy Cursor CLI (`~/.cursor/chats`), Cursor ACP (`~/.cursor/acp-sessions`),
-# and any manually enabled Cursor/Grok ACP provider (built-in Grok Build threads are native in T3 Code).
+# Grok Build covers `~/.grok/sessions`; Cursor covers legacy Cursor CLI (`~/.cursor/chats`),
+# Cursor ACP (`~/.cursor/acp-sessions`), and any manually enabled Cursor/Grok ACP provider.
 t3_auto_sync_agent_chat_histories_on_startup: false
 t3_auto_sync_claude_code_chat_history_on_startup: true
 t3_auto_sync_codex_chat_history_on_startup: true
 t3_auto_sync_cursor_chat_history_on_startup: true
+t3_auto_sync_grok_build_chat_history_on_startup: true
 t3_auto_sync_antigravity_chat_histories_on_startup: true

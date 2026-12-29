@@ -35,6 +35,7 @@ if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
       FEATURE_ANTIGRAVITY_REMOTE) FEATURE_ANTIGRAVITY_REMOTE=$_feature_value ;;
       FEATURE_T3_CODE) FEATURE_T3_CODE=$_feature_value ;;
       FEATURE_AUTO_START_T3_CODE) FEATURE_AUTO_START_T3_CODE=$_feature_value ;;
+      FEATURE_AGENT_CHAT_SYNC) FEATURE_AGENT_CHAT_SYNC=$_feature_value ;;
       FEATURE_CLOUDFLARED) FEATURE_CLOUDFLARED=$_feature_value ;;
       FEATURE_GOOGLE_CLOUD_CLI) FEATURE_GOOGLE_CLOUD_CLI=$_feature_value ;;
       FEATURE_CADDY) FEATURE_CADDY=$_feature_value ;;
@@ -209,12 +210,28 @@ test -f /workspaces/.claude/skills/sync-agent-chats/SKILL.md
     ;;
 esac
 
+if [ "${FEATURE_AGENT_CHAT_SYNC:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+agent-chat-sync --help >/dev/null
+'
+else
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+if command -v agent-chat-sync >/dev/null 2>&1; then
+  echo "agent-chat-sync should not be installed when agent_chat_sync is false" >&2
+  exit 1
+fi
+'
+fi
+
 if [ "${FEATURE_T3_CODE:-false}" = true ] && [ "${FEATURE_AUTO_START_T3_CODE:-false}" = true ]; then
   # shellcheck disable=SC2016
   devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
 t3 --version >/dev/null
-t3-chat-sync --help >/dev/null
 ready=0
 attempt=0
 while [ "$attempt" -lt 12 ]; do

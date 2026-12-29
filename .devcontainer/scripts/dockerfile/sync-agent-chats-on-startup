@@ -1,0 +1,94 @@
+#!/bin/bash
+# Run automatic agent chat synchronization on container startup or IDE attach/reopen.
+# Works independently of T3 Code; if T3 Code is enabled and starting, waits briefly for it.
+set -euo pipefail
+
+mode="startup"
+sync_time_budget=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --attach)
+      mode="attach"
+      shift
+      ;;
+    --startup)
+      mode="startup"
+      shift
+      ;;
+    --time-budget)
+      if [ "$#" -ge 2 ]; then
+        sync_time_budget="$2"
+        shift 2
+      else
+        shift
+      fi
+      ;;
+    --time-budget=*)
+      sync_time_budget="${1#--time-budget=}"
+      shift
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+
+auto_sync="${AGENT_CHAT_SYNC_AUTO_ON_STARTUP:-${T3_AUTO_SYNC_AGENT_CHAT_HISTORIES_ON_STARTUP:-false}}"
+if [ "$auto_sync" != "true" ]; then
+  exit 0
+fi
+
+if ! command -v agent-chat-sync >/dev/null 2>&1; then
+  echo "agent-chat-sync startup sync skipped: agent-chat-sync not available."
+  exit 0
+fi
+
+auto_sync_claude="${AGENT_CHAT_SYNC_AUTO_CLAUDE:-${T3_AUTO_SYNC_CLAUDE_CODE_CHAT_HISTORY_ON_STARTUP:-true}}"
+auto_sync_codex="${AGENT_CHAT_SYNC_AUTO_CODEX:-${T3_AUTO_SYNC_CODEX_CHAT_HISTORY_ON_STARTUP:-true}}"
+auto_sync_cursor="${AGENT_CHAT_SYNC_AUTO_CURSOR:-${T3_AUTO_SYNC_CURSOR_CHAT_HISTORY_ON_STARTUP:-true}}"
+auto_sync_grok="${AGENT_CHAT_SYNC_AUTO_GROK:-${T3_AUTO_SYNC_GROK_BUILD_CHAT_HISTORY_ON_STARTUP:-true}}"
+auto_sync_antigravity="${AGENT_CHAT_SYNC_AUTO_ANTIGRAVITY:-${T3_AUTO_SYNC_ANTIGRAVITY_CHAT_HISTORIES_ON_STARTUP:-true}}"
+
+providers=""
+if [ "$auto_sync_claude" = "true" ]; then providers="${providers:+${providers},}claude"; fi
+if [ "$auto_sync_codex" = "true" ]; then providers="${providers:+${providers},}codex"; fi
+if [ "$auto_sync_cursor" = "true" ]; then providers="${providers:+${providers},}cursor"; fi
+if [ "$auto_sync_grok" = "true" ]; then providers="${providers:+${providers},}grok"; fi
+if [ "$auto_sync_antigravity" = "true" ]; then providers="${providers:+${providers},}antigravity"; fi
+
+if [ -z "$providers" ]; then
+  echo "agent-chat-sync startup sync skipped: all provider toggles are false."
+  exit 0
+fi
+
+# Wait briefly if T3 Code is enabled and still booting right after container start.
+if [ "$mode" = "attach" ] && [ "${SUPER_PROJECTS_AUTO_START_T3_CODE:-false}" = "true" ] && command -v curl >/dev/null 2>&1; then
+  t3_port="${T3CODE_PORT:-3773}"
+  for _ in $(seq 1 20); do
+    if curl -fsS -o /dev/null "http://127.0.0.1:${t3_port}/" 2>/dev/null; then
+      break
+    fi
+    sleep 0.5
+  done
+fi
+
+budget="$sync_time_budget"
+if [ -z "$budget" ]; then
+  if [ "$mode" = "attach" ]; then
+    budget=45
+  else
+    budget=90
+  fi
+fi
+case "$budget" in
+  ''|*[!0-9]*) budget=45 ;;
+esac
+hard_timeout=$((budget + 30))
+
+# agent-chat-sync acquires its own advisory file lock so manual and automatic
+# runs serialize cleanly without deadlocking against a wrapper lock.
+if command -v timeout >/dev/null 2>&1; then
+  timeout -k 15s "${hard_timeout}s" agent-chat-sync sync --providers "$providers" --create-projects --time-budget "$budget" --quiet || true
+else
+  agent-chat-sync sync --providers "$providers" --create-projects --time-budget "$budget" --quiet || true
+fi

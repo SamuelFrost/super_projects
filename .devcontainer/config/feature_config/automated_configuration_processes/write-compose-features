@@ -921,6 +921,7 @@ while [ "$dep_changed" = true ]; do
   if [ "$(get_feature t3_code)" = true ]; then
     enable_dependency curl t3_code
     enable_dependency cloudflared t3_code
+    enable_dependency agent_chat_sync t3_code
   fi
   if [ "$(get_feature google_cloud_cli)" = true ]; then
     enable_dependency curl google_cloud_cli
@@ -1103,6 +1104,9 @@ if [ "$(get_feature antigravity)" = true ]; then
 fi
 if [ "$(get_feature antigravity_remote)" = true ]; then
   add_dual_volume antigravity-ide-server-state /home/developer/.antigravity-ide-server antigravity-ide-server
+fi
+if [ "$(get_feature agent_chat_sync)" = true ]; then
+  add_dual_volume agent-chat-sync-data /home/developer/.local/share/agent-chat-sync agent-chat-sync
 fi
 if [ "$(get_feature caddy)" = true ]; then
   devcontainer_volume_lines="${devcontainer_volume_lines}      - \"caddy-data:/workspaces/.devcontainer/persist/caddy:ro\"

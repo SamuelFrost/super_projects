@@ -79,4 +79,5 @@
 # t3_code: false
 # auto_start_t3_code: false
 # t3_code_desktop: false
+# agent_chat_sync: false
 # harness2: false

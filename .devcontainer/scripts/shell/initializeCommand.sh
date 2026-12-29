@@ -114,6 +114,7 @@ if [ "${FEATURE_ANTIGRAVITY:-false}" = true ]; then
   create_persist_dir antigravity-ide-profile
 fi
 [ "${FEATURE_ANTIGRAVITY_REMOTE:-false}" = true ] && create_persist_dir antigravity-ide-server
+[ "${FEATURE_AGENT_CHAT_SYNC:-false}" = true ] && create_persist_dir agent-chat-sync
 [ "${FEATURE_T3_CODE:-false}" = true ] && create_persist_dir t3
 [ "${FEATURE_T3_CODE_DESKTOP:-false}" = true ] && create_persist_dir t3-desktop
 [ "${FEATURE_CADDY:-false}" = true ] && create_persist_dir caddy

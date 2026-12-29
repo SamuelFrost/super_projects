@@ -443,7 +443,7 @@ if [ "$sync_container_chats" = true ]; then
 	# Attaching to an already-running container skips devcontainer.json postAttachCommand.
 	# Trigger opt-in chat sync with a soft time budget (and late hard-timeout backstop)
 	# before opening the editor so IDE hubs see synced chats without interrupting imports.
-	run_docker exec "$devcontainer_container_id" sh -c 'if command -v start-t3-code >/dev/null 2>&1; then if command -v timeout >/dev/null 2>&1; then timeout -k 10s 45s start-t3-code --sync-chats --time-budget 15; else start-t3-code --sync-chats --time-budget 15; fi; fi' >/dev/null 2>&1 || true
+	run_docker exec "$devcontainer_container_id" sh -c 'if command -v sync-agent-chats-on-startup >/dev/null 2>&1; then if command -v timeout >/dev/null 2>&1; then timeout -k 10s 45s sync-agent-chats-on-startup --attach --time-budget 15; else sync-agent-chats-on-startup --attach --time-budget 15; fi; elif command -v start-t3-code >/dev/null 2>&1; then if command -v timeout >/dev/null 2>&1; then timeout -k 10s 45s start-t3-code --sync-chats --time-budget 15; else start-t3-code --sync-chats --time-budget 15; fi; fi' >/dev/null 2>&1 || true
 fi
 if [ "$use_default_window" = true ]; then
 	run_editor --new-window "$uri_argument" "$remote_uri" "$@"

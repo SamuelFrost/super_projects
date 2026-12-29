@@ -77,9 +77,11 @@ chatgpt_desktop: false # auto-enables: desktop_gui
 claude_desktop: false # auto-enables: desktop_gui
 # Runtime, port publishing, and startup command live in
 # .devcontainer/config/t3-code/t3-code.config.yaml (and override).
-t3_code: true # auto-enables: cloudflared, curl
-auto_start_t3_code: true # auto-enables: t3_code, cloudflared, curl
-t3_code_desktop: false # auto-enables: desktop_gui, t3_code, cloudflared, curl
+t3_code: true # auto-enables: agent_chat_sync, cloudflared, curl
+auto_start_t3_code: true # auto-enables: t3_code, agent_chat_sync, cloudflared, curl
+t3_code_desktop: false # auto-enables: desktop_gui, t3_code, agent_chat_sync, cloudflared, curl
+# Cross-product local agent chat synchronization CLI (`agent-chat-sync`, independent of T3 Code).
+agent_chat_sync: true
 harness2: false # auto-enables: python, git, curl, nodejs, poppler_utils, docker_cli, google_cloud_cli
 
 # Agent workspace initialization

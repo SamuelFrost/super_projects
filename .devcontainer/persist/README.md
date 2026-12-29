@@ -23,6 +23,7 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `c
 | `antigravity-ide-server/` | `<name>_antigravity-ide-server-state` | `~/.antigravity-ide-server` | Antigravity IDE remote server, extensions, settings, and remote workspace state |
 | `antigravity-config/` | `<name>_antigravity-config-state` | `~/.config/antigravity` | Antigravity CLI, desktop, and remote IDE file-based plugin secrets and credential scope state |
 | `gemini/` | `<name>_gemini-data` | `~/.gemini` | Gemini CLI, Antigravity CLI (`agy`), and Antigravity IDE conversations, sessions, settings, and caches |
+| `agent-chat-sync/` | `<name>_agent-chat-sync-data` | `~/.local/share/agent-chat-sync` | Neutral `agent-chat-sync` SQLite hub (`sync.sqlite`) storing conversation lineage, canonical turns, FTS5 search index, and sync state (`agent_chat_sync: true`) |
 | `t3/` | `<name>_t3-data` | `~/.t3` | T3 Code server runtime, SQLite database, pairing sessions, T3 Connect login, and `userdata/settings.json` |
 | `t3-desktop/` | `<name>_t3-desktop-state` | `~/.config/t3code-v2` | T3 Code Linux desktop app profile and separate `t3-home/` runtime (when `t3_code_desktop: true`) |
 | `chrome/` | `<name>_chrome-devtools-mcp-profile` | `~/chrome-profile` | Browser logins, profiles, extensions; Gemini web app; separate `pwa/` profile |

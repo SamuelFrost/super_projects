@@ -74,11 +74,11 @@ After running a live sync, **always** report all three sections clearly (using `
   - **T3 → Claude / Codex** is already native because T3 Code runs against `CLAUDE_CONFIG_DIR` (`~/.claude`) and `CODEX_HOME` (`~/.codex`).
   - **Claude / Codex → T3** uses T3 Code's official `t3 auth session issue` (revoked immediately after) and WebSocket RPC (`agentSessions.scan` + `agentSessions.import`) against the live local `t3 serve` instance.
 - **Cursor Agent CLI (`~/.cursor/chats`) ↔ Cursor Agent ACP (`~/.cursor/acp-sessions`) ↔ T3 Code sidebar:**
-  - Copies binary-compatible SQLite `store.db` blob stores via SQLite's online backup API (`sqlite3.Connection.backup()`) and keeps ACP `meta.json` (`cwd`, `title`) in sync with per-store watermark conflict detection.
+  - Copies binary-compatible SQLite `store.db` blob stores via SQLite's online backup API and keeps ACP `meta.json` (`cwd`, `title`) in sync with per-store watermark conflict detection.
   - Imports legacy Cursor ACP sessions into T3 Code's sidebar via T3 Code's official ACP registry RPCs (`server.listAcpRegistrySessions` + `server.importAcpRegistrySession`) if a Cursor/Grok ACP provider is explicitly enabled in T3 Code Settings, reporting already-imported threads with newer local turns as `out_of_date` unless `--refresh-acp-threads` is passed.
   - T3 Code's built-in **Grok Build** (`driver: "cursor"`, backed by bundled `@cursor/sdk`, auto-seeded when Cursor features are enabled) stores threads natively in T3 Code and persists auth/state in `~/.cursor` (`cursor-data` volume); its local SDK stores and Cursor IDE `agent-transcripts` are also readable via `list`, `search`, `show`, and `handoff`.
 - **Antigravity (all local variants combined: `~/.gemini/antigravity`, `~/.gemini/antigravity-ide`, `~/.gemini/antigravity-cli`, and `~/.t3/userdata/providers/antigravity/*/antigravity-acp`) ↔ T3 Code sidebar:**
-  - Copies native `conversations/<id>.db` via SQLite's online backup API (`sqlite3.Connection.backup()`), copies `brain/<id>/` and `annotations/<id>.pbtxt`, upserts `conversation_summaries.db`, pairs IDE and CLI/T3 copies under distinct deterministic UUIDs (tracked in `antigravity_links` in `~/.t3/userdata/super-projects-chat-sync-state.json`) so `agy --hub`'s cross-store summary reconciler never overwrites IDE chats with `source=CORTEX_TRAJECTORY_SOURCE_CLI` (which Antigravity IDE's sidebar filters out as external), resolves `"default-cli-project"` to the workspace's Antigravity IDE project UUID from `~/.gemini/config/projects/*.json` (updating `project_id`, `trajectory_meta`, `trajectory_metadata_blob`, and `agyhub_summaries_proto.pb`), and tracks per-store watermarks using the actual `steps`-table row count and SHA-256 hash.
+  - Copies native `conversations/<id>.db` via SQLite's online backup API, copies `brain/<id>/` and `annotations/<id>.pbtxt`, upserts `conversation_summaries.db`, pairs IDE and CLI/T3 copies under distinct deterministic UUIDs (tracked in `antigravity_links` in `~/.t3/userdata/super-projects-chat-sync-state.json`) so `agy --hub`'s cross-store summary reconciler never overwrites IDE chats with `source=CORTEX_TRAJECTORY_SOURCE_CLI` (which Antigravity IDE's sidebar filters out as external), resolves `"default-cli-project"` to the workspace's Antigravity IDE project UUID from `~/.gemini/config/projects/*.json` (updating `project_id`, `trajectory_meta`, `trajectory_metadata_blob`, and `agyhub_summaries_proto.pb`), and tracks per-store watermarks using the actual `steps`-table row count and SHA-256 hash (stat + SQLite change-counter cached across runs).
   - Imports synced Antigravity CLI and Antigravity IDE conversations directly into T3 Code's sidebar via T3 Code's official ACP registry RPCs (`server.listAcpRegistrySessions` + `server.importAcpRegistrySession`) for every enabled Antigravity ACP provider (such as `acpRegistry_antigravity_cli_acp` running `agy acp`), producing native resumable T3 threads.
   - Standalone Gemini CLI (`~/.gemini/tmp/...`) is separate from Antigravity CLI (`~/.gemini/antigravity-cli`).
 
@@ -105,8 +105,9 @@ t3-chat-sync sync --providers cursor --workspace /workspaces --create-projects
 t3-chat-sync sync --providers claude,codex --create-projects
 t3-chat-sync sync --providers claude --allow-mixed-t3-import --create-projects
 
-# Expand or cap optional flags, or opt in to replacing idle out-of-date ACP sidebar threads
+# Expand or cap optional flags, set a soft time budget, or opt in to replacing idle out-of-date ACP sidebar threads
 t3-chat-sync sync --include-empty --acp-import-limit 0 --create-projects
+t3-chat-sync sync --time-budget 45 --create-projects
 t3-chat-sync sync --refresh-acp-threads --create-projects
 t3-chat-sync sync --json --create-projects
 ```

@@ -214,9 +214,7 @@ if [ "${FEATURE_T3_CODE:-false}" = true ] && [ "${FEATURE_AUTO_START_T3_CODE:-fa
   devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
 t3 --version >/dev/null
-if command -v python3 >/dev/null 2>&1; then
-  t3-chat-sync --help >/dev/null
-fi
+t3-chat-sync --help >/dev/null
 ready=0
 attempt=0
 while [ "$attempt" -lt 12 ]; do

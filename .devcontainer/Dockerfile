@@ -45,6 +45,7 @@ ARG ENABLED_NPM_AGENT_PACKAGES=""
 ARG T3_CODE_VERSION=0.1.17
 ARG T3_CODE_SHA256_AMD64=bf4f5fb427ccc44d980f67884252febc8f34f5902ac07734c1cac2b2b33f332e
 ARG T3_CODE_SHA256_ARM64=16e3f22dcad0a3263d8c8908961ab085a7ccdfcbc69abd9400f262a7def0f931
+ARG RUST_VERSION=1.100.1
 ARG CLOUDFLARED_VERSION=2026.10.4
 ARG CLOUDFLARED_SHA256_AMD64=ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42
 ARG CLOUDFLARED_SHA256_ARM64=2b7203b4fb0ba28a0c1e12f8855ce2c25f76d266a8d5edafac5540b6812acff6
@@ -478,6 +479,23 @@ RUN case "$TARGETARCH" in \
   && chmod 0755 /stage/usr/local/bin/t3 \
   && rm -rf /tmp/t3-download
 FROM t3-code-download-${INSTALL_T3_CODE} AS t3-code-download
+
+# Compiled Rust t3-chat-sync binary (bundled SQLite; zero Python runtime dependency).
+# Unreachable when INSTALL_T3_CODE=false so minimal builds stay < 100 MB without pulling Rust.
+FROM empty-dir AS t3-chat-sync-build-false
+FROM rust:${RUST_VERSION}-slim-bookworm AS t3-chat-sync-build-true
+ARG TARGETARCH
+WORKDIR /build/t3-chat-sync
+COPY .devcontainer/tools/t3-chat-sync/Cargo.toml .devcontainer/tools/t3-chat-sync/Cargo.lock ./
+COPY .devcontainer/tools/t3-chat-sync/src ./src
+RUN --mount=type=cache,id=super-projects-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=super-projects-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=super-projects-t3-chat-sync-target-${TARGETARCH},target=/build/t3-chat-sync/target,sharing=locked \
+    cargo build --release --locked \
+  && install -d -m 0755 /stage/usr/local/bin \
+  && install -m 0755 /build/t3-chat-sync/target/release/t3-chat-sync /stage/usr/local/bin/t3-chat-sync \
+  && /stage/usr/local/bin/t3-chat-sync --help >/dev/null
+FROM t3-chat-sync-build-${INSTALL_T3_CODE} AS t3-chat-sync-build
 
 # T3 Code Linux desktop .deb package (SHA-512 verified against electron-builder metadata).
 FROM empty-dir AS t3-code-desktop-download-false
@@ -985,6 +1003,7 @@ COPY --from=antigravity-cli --chown=developer:developer /stage/ /home/developer/
 COPY --link --from=google-adk /stage/ /
 COPY --link --from=ollama-bin /stage/ /
 COPY --link --from=t3-code-download /stage/ /
+COPY --link --from=t3-chat-sync-build /stage/ /
 COPY --link --from=cloudflared-download /stage/ /
 COPY --from=harness2 --chown=developer:developer /stage/opt/ /opt/
 COPY --link --from=harness2 /stage/usr/ /usr/
@@ -1040,14 +1059,13 @@ COPY --chmod=0755 \
   .devcontainer/scripts/dockerfile/print-grok-build-worker-hint \
   .devcontainer/scripts/dockerfile/start-vnc \
   .devcontainer/scripts/dockerfile/start-t3-code \
-  .devcontainer/scripts/dockerfile/t3-chat-sync \
   .devcontainer/scripts/dockerfile/report-desktop-launcher-errors \
   .devcontainer/scripts/dockerfile/start-desktop-browser \
   /usr/local/bin/
 
 RUN if [ "$INSTALL_CHROME" != "true" ]; then rm -f /usr/local/bin/chrome /usr/local/bin/start-desktop-browser; fi \
   && if [ "$INSTALL_LOCAL_LLM" != "true" ]; then rm -f /usr/local/bin/lllm; fi \
-  && if [ "$INSTALL_T3_CODE" != "true" ]; then rm -f /usr/local/bin/start-t3-code /usr/local/bin/t3-chat-sync; fi \
+  && if [ "$INSTALL_T3_CODE" != "true" ]; then rm -f /usr/local/bin/start-t3-code; fi \
   && if [ "$INSTALL_GROK_BUILD_CLI" != "true" ]; then rm -f /usr/local/bin/print-grok-build-worker-hint; fi \
   && if [ "$INSTALL_DESKTOP_GUI" != "true" ]; then rm -f /usr/local/bin/start-vnc /usr/local/bin/report-desktop-launcher-errors; fi
 

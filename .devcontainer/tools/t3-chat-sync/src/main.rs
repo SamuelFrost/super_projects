@@ -1,0 +1,1531 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+
+use t3_chat_sync::antigravity::{
+    AntigravitySyncOptions, AntigravityT3ImportOptions, discover_antigravity_stores,
+    is_antigravity_ide_store, refresh_antigravity_watermarks_after_acp, sync_antigravity_stores,
+    sync_t3_antigravity_acp_sessions,
+};
+use t3_chat_sync::cli::{Command, ParseOutcome, default_home, parse_args};
+use t3_chat_sync::cursor::{
+    CursorSyncOptions, CursorT3ImportOptions, sync_cursor_stores, sync_t3_cursor_acp_sessions,
+};
+use t3_chat_sync::inspect::{
+    HandoffOptions, StoreRoots, collect_all_chats, format_transcript_markdown, handoff_chat,
+    load_transcript_turns, search_chats,
+};
+use t3_chat_sync::signal::{TimeBudget, install_signal_handlers};
+use t3_chat_sync::t3_db::read_t3_projects;
+use t3_chat_sync::util::{FileLock, extract_folder_uris, file_uri_to_path, truncate_chars};
+use t3_chat_sync::ws_rpc::LazyT3Rpc;
+
+fn collect_workspace_scope_info(base_dir: &Path) -> Value {
+    let t3_projects: Vec<String> = read_t3_projects(base_dir)
+        .into_iter()
+        .map(|p| p.workspace_root)
+        .collect();
+    let mut ag_projects: Vec<Value> = Vec::new();
+    let projects_dir = default_home()
+        .join(".gemini")
+        .join("config")
+        .join("projects");
+    if let Ok(entries) = fs::read_dir(projects_dir) {
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+            .collect();
+        files.sort();
+        for p in files {
+            let Ok(text) = fs::read_to_string(&p) else {
+                continue;
+            };
+            let Ok(data) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let Some(obj) = data.as_object() else {
+                continue;
+            };
+            let pid = obj
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let name = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(pid);
+            let folders: Vec<String> = obj
+                .get("projectResources")
+                .map(extract_folder_uris)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|u| file_uri_to_path(&u))
+                .collect();
+            ag_projects.push(json!({
+                "id": pid,
+                "name": name,
+                "folders": folders,
+            }));
+        }
+    }
+    json!({
+        "t3_projects": t3_projects,
+        "antigravity_projects": ag_projects,
+    })
+}
+
+fn build_direction_summary(
+    summary: &Map<String, Value>,
+    direction: &str,
+    t3_native_sources: &HashSet<String>,
+    run_cursor: bool,
+    run_ag: bool,
+    dry_run: bool,
+) -> Vec<Value> {
+    let mut directions: Vec<Value> = Vec::new();
+    let t3_imp = summary.get("t3_native_import");
+    let cur_sync = summary.get("cursor_sync");
+    let cur_t3 = summary.get("cursor_t3_import");
+    let ag_sync = summary.get("antigravity_sync");
+    let ag_t3 = summary.get("antigravity_t3_import");
+
+    let provider_label = |prov: &str| -> String {
+        match prov {
+            "claudeAgent" => "Claude Code".to_string(),
+            "codex" => "Codex".to_string(),
+            "" => "T3 Native".to_string(),
+            other => other.to_string(),
+        }
+    };
+
+    if let Some(t3_imp) = t3_imp {
+        if matches!(direction, "two-way" | "to-t3") {
+            let mut imported_by_provider: HashMap<String, Vec<String>> = HashMap::new();
+            if let Some(arr) = t3_imp.get("imported_threads").and_then(Value::as_array) {
+                for th in arr {
+                    let prov = th.get("provider").and_then(Value::as_str).unwrap_or("");
+                    let label = provider_label(prov);
+                    let proj = th.get("projectPath").and_then(Value::as_str).unwrap_or("");
+                    let title = th
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("(untitled)");
+                    let entry = if proj.is_empty() {
+                        title.to_string()
+                    } else {
+                        format!("{title} ({proj})")
+                    };
+                    imported_by_provider.entry(label).or_default().push(entry);
+                }
+            }
+            if let Some(arr) = t3_imp.get("refreshed_threads").and_then(Value::as_array) {
+                for th in arr {
+                    let prov = th.get("provider").and_then(Value::as_str).unwrap_or("");
+                    let label = provider_label(prov);
+                    let proj = th.get("projectPath").and_then(Value::as_str).unwrap_or("");
+                    let title = th
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("(untitled)");
+                    let entry = if proj.is_empty() {
+                        format!("{title} [updated]")
+                    } else {
+                        format!("{title} ({proj}) [updated]")
+                    };
+                    imported_by_provider.entry(label).or_default().push(entry);
+                }
+            }
+            let mut sorted_srcs: Vec<&String> = t3_native_sources.iter().collect();
+            sorted_srcs.sort();
+            for src_key in sorted_srcs {
+                let label = provider_label(src_key);
+                let titles = imported_by_provider.remove(&label).unwrap_or_default();
+                let mut notes = Vec::new();
+                if dry_run {
+                    let cand_count: u64 = t3_imp
+                        .get("candidates")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter(|c| {
+                                    !c.get("alreadyImported")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false)
+                                        && c.get("sources").and_then(Value::as_array).is_some_and(
+                                            |s| {
+                                                s.iter()
+                                                    .any(|v| v.as_str() == Some(src_key.as_str()))
+                                            },
+                                        )
+                                })
+                                .map(|c| c.get("threadCount").and_then(Value::as_u64).unwrap_or(0))
+                                .sum()
+                        })
+                        .unwrap_or(0);
+                    if cand_count > 0 {
+                        notes.push(
+                            "T3 scan reports candidate threads in matching project(s); exact titles are recorded on live import."
+                                .to_string(),
+                        );
+                    }
+                }
+                directions.push(json!({
+                    "direction": format!("{label} -> T3 Code"),
+                    "status": t3_imp.get("status").and_then(Value::as_str).unwrap_or("ok"),
+                    "moved_count": titles.len(),
+                    "titles": titles,
+                    "notes": notes,
+                }));
+            }
+        }
+        if matches!(direction, "two-way" | "from-t3") {
+            let mut native_labels = Vec::new();
+            for k in ["claudeAgent", "codex"] {
+                if t3_native_sources.contains(k) {
+                    native_labels.push(provider_label(k));
+                }
+            }
+            if !native_labels.is_empty() {
+                let note = t3_imp
+                    .get("t3_to_provider_note")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Already native.");
+                directions.push(json!({
+                    "direction": format!("T3 Code -> {}", native_labels.join(" / ")),
+                    "status": "native-only",
+                    "moved_count": 0,
+                    "titles": [],
+                    "notes": [note],
+                }));
+            }
+        }
+    }
+
+    if run_cursor && let Some(cur_sync) = cur_sync {
+        let mut moved_cur: HashMap<(String, String), Vec<String>> = HashMap::new();
+        if let Some(arr) = cur_sync.get("synced").and_then(Value::as_array) {
+            for item in arr {
+                let src = item.get("from").and_then(Value::as_str).unwrap_or("");
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(untitled)");
+                let sid_short: String = item
+                    .get("conversation_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .chars()
+                    .take(8)
+                    .collect();
+                let turns_n = item.get("turn_count").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(tos) = item.get("to").and_then(Value::as_array) {
+                    for dst in tos.iter().filter_map(Value::as_str) {
+                        moved_cur
+                            .entry((src.to_string(), dst.to_string()))
+                            .or_default()
+                            .push(format!("{title} [{sid_short}, {turns_n} turns]"));
+                    }
+                }
+            }
+        }
+        if let Some(arr) = cur_sync.get("forked").and_then(Value::as_array) {
+            for item in arr {
+                let src = item.get("from").and_then(Value::as_str).unwrap_or("");
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(untitled)");
+                let sid_short: String = item
+                    .get("new_conversation_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .chars()
+                    .take(8)
+                    .collect();
+                let turns_n = item.get("turn_count").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(tos) = item.get("to").and_then(Value::as_array) {
+                    for dst in tos.iter().filter_map(Value::as_str) {
+                        if dst != src {
+                            moved_cur
+                                .entry((src.to_string(), dst.to_string()))
+                                .or_default()
+                                .push(format!(
+                                    "{title} [{sid_short}, {turns_n} turns, kept both diverged copies]"
+                                ));
+                        }
+                    }
+                }
+            }
+        }
+        let mut expected_cur = Vec::new();
+        if matches!(direction, "two-way" | "to-t3") {
+            expected_cur.push(("cursor-cli", "cursor-acp"));
+        }
+        if matches!(direction, "two-way" | "from-t3") {
+            expected_cur.push(("cursor-acp", "cursor-cli"));
+        }
+        for (src, dst) in expected_cur {
+            let titles = moved_cur
+                .remove(&(src.to_string(), dst.to_string()))
+                .unwrap_or_default();
+            directions.push(json!({
+                "direction": format!("{src} -> {dst}"),
+                "status": cur_sync.get("status").and_then(Value::as_str).unwrap_or("ok"),
+                "moved_count": titles.len(),
+                "titles": titles,
+                "notes": [],
+            }));
+        }
+    }
+
+    if run_cursor && let Some(cur_t3) = cur_t3 {
+        let cur_titles = format_acp_direction_titles(cur_t3, dry_run);
+        directions.push(json!({
+            "direction": "Cursor ACP -> T3 Code sidebar",
+            "status": cur_t3.get("status").and_then(Value::as_str).unwrap_or("ok"),
+            "moved_count": cur_titles.len(),
+            "titles": cur_titles,
+            "notes": [],
+        }));
+    }
+
+    if run_ag && let Some(ag_sync) = ag_sync {
+        let mut moved_by_pair: HashMap<(String, String), Vec<String>> = HashMap::new();
+        let mut pair_order: Vec<(String, String)> = Vec::new();
+        if let Some(arr) = ag_sync.get("synced").and_then(Value::as_array) {
+            for item in arr {
+                let src = item.get("from").and_then(Value::as_str).unwrap_or("");
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(untitled)");
+                let cid_short: String = item
+                    .get("conversation_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .chars()
+                    .take(8)
+                    .collect();
+                let steps = item.get("step_count").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(tos) = item.get("to").and_then(Value::as_array) {
+                    for dst in tos.iter().filter_map(Value::as_str) {
+                        let key = (src.to_string(), dst.to_string());
+                        if !moved_by_pair.contains_key(&key) {
+                            pair_order.push(key.clone());
+                        }
+                        moved_by_pair
+                            .entry(key)
+                            .or_default()
+                            .push(format!("{title} [{cid_short}, {steps} steps]"));
+                    }
+                }
+            }
+        }
+        if let Some(arr) = ag_sync.get("forked").and_then(Value::as_array) {
+            for item in arr {
+                let src = item.get("from").and_then(Value::as_str).unwrap_or("");
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(untitled)");
+                let cid_short: String = item
+                    .get("new_conversation_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .chars()
+                    .take(8)
+                    .collect();
+                let steps = item.get("step_count").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(tos) = item.get("to").and_then(Value::as_array) {
+                    for dst in tos.iter().filter_map(Value::as_str) {
+                        if dst != src {
+                            let key = (src.to_string(), dst.to_string());
+                            if !moved_by_pair.contains_key(&key) {
+                                pair_order.push(key.clone());
+                            }
+                            moved_by_pair.entry(key).or_default().push(format!(
+                                "{title} [{cid_short}, {steps} steps, kept both diverged copies]"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        let stores = ag_sync
+            .get("stores")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut ide_labels = Vec::new();
+        let mut non_ide_labels = Vec::new();
+        for s in &stores {
+            let label = s
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let app = s.get("app_data_dir").and_then(Value::as_str).unwrap_or("");
+            if matches!(app, "antigravity" | "antigravity-ide") {
+                ide_labels.push(label);
+            } else {
+                non_ide_labels.push(label);
+            }
+        }
+        let mut expected_pairs: Vec<(String, String)> = Vec::new();
+        if matches!(direction, "two-way" | "to-t3") {
+            for src in &ide_labels {
+                for dst in &non_ide_labels {
+                    expected_pairs.push((src.clone(), dst.clone()));
+                }
+            }
+        }
+        if matches!(direction, "two-way" | "from-t3") {
+            for src in &non_ide_labels {
+                for dst in &ide_labels {
+                    expected_pairs.push((src.clone(), dst.clone()));
+                }
+            }
+        }
+        for pair in pair_order {
+            if !expected_pairs.contains(&pair) {
+                expected_pairs.push(pair);
+            }
+        }
+        for (src, dst) in expected_pairs {
+            let titles = moved_by_pair
+                .remove(&(src.clone(), dst.clone()))
+                .unwrap_or_default();
+            directions.push(json!({
+                "direction": format!("{src} -> {dst}"),
+                "status": ag_sync.get("status").and_then(Value::as_str).unwrap_or("ok"),
+                "moved_count": titles.len(),
+                "titles": titles,
+                "notes": [],
+            }));
+        }
+    }
+
+    if run_ag && let Some(ag_t3) = ag_t3 {
+        let titles = format_acp_direction_titles(ag_t3, dry_run);
+        directions.push(json!({
+            "direction": "Antigravity -> T3 Code sidebar",
+            "status": ag_t3.get("status").and_then(Value::as_str).unwrap_or("ok"),
+            "moved_count": titles.len(),
+            "titles": titles,
+            "notes": [],
+        }));
+    }
+
+    directions
+}
+
+fn format_acp_direction_titles(section: &Value, dry_run: bool) -> Vec<String> {
+    let mut titles = Vec::new();
+    if dry_run {
+        if let Some(arr) = section.get("candidates").and_then(Value::as_array) {
+            for c in arr {
+                let title = c
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(untitled)");
+                let proj = c.get("projectPath").and_then(Value::as_str).unwrap_or("");
+                let mut base = if proj.is_empty() {
+                    title.to_string()
+                } else {
+                    format!("{title} ({proj})")
+                };
+                if c.get("action").and_then(Value::as_str) == Some("refresh") {
+                    base.push_str(" [update]");
+                }
+                titles.push(base);
+            }
+        }
+    } else {
+        if let Some(arr) = section.get("imported_threads").and_then(Value::as_array) {
+            for t in arr {
+                let title = t
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(untitled)");
+                let proj = t.get("projectPath").and_then(Value::as_str).unwrap_or("");
+                titles.push(if proj.is_empty() {
+                    title.to_string()
+                } else {
+                    format!("{title} ({proj})")
+                });
+            }
+        }
+        if let Some(arr) = section.get("refreshed_threads").and_then(Value::as_array) {
+            for t in arr {
+                let title = t
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(untitled)");
+                let proj = t.get("projectPath").and_then(Value::as_str).unwrap_or("");
+                titles.push(if proj.is_empty() {
+                    format!("{title} [updated]")
+                } else {
+                    format!("{title} ({proj}) [updated]")
+                });
+            }
+        }
+    }
+    titles
+}
+
+fn print_acp_section(heading: &str, sec: &Value) {
+    let insts: Vec<&str> = sec
+        .get("instances")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let inst_list = if insts.is_empty() {
+        "none".to_string()
+    } else {
+        insts.join(", ")
+    };
+    let status = sec.get("status").and_then(Value::as_str).unwrap_or("");
+    println!("[{heading}] status={status}");
+    println!("  Instances: {inst_list}");
+    let out_of_date = sec.get("out_of_date").and_then(Value::as_u64).unwrap_or(0);
+    let already_imp = sec
+        .get("already_imported")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if status == "dry-run" {
+        let cands = sec
+            .get("candidates")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let ready_new = cands
+            .iter()
+            .filter(|c| c.get("action").and_then(Value::as_str) != Some("refresh"))
+            .count();
+        let ready_upd = cands
+            .iter()
+            .filter(|c| c.get("action").and_then(Value::as_str) == Some("refresh"))
+            .count();
+        println!(
+            "  Ready to import: {ready_new} | Ready to update: {ready_upd} | \
+             Out of date (kept): {out_of_date} | Already up to date in T3: {already_imp}"
+        );
+        for cand in &cands {
+            let tag = if cand.get("action").and_then(Value::as_str) == Some("refresh") {
+                " [update]"
+            } else {
+                ""
+            };
+            println!(
+                "    - {} ({}): {}{tag}",
+                cand.get("sessionId").and_then(Value::as_str).unwrap_or(""),
+                cand.get("projectPath")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                cand.get("title").and_then(Value::as_str).unwrap_or(""),
+            );
+        }
+    } else {
+        let imported = sec.get("imported").and_then(Value::as_u64).unwrap_or(0);
+        let refreshed = sec.get("refreshed").and_then(Value::as_u64).unwrap_or(0);
+        let failed = sec.get("failed").and_then(Value::as_u64).unwrap_or(0);
+        println!(
+            "  Imported: {imported} | Updated: {refreshed} | \
+             Out of date (kept): {out_of_date} | Already up to date in T3: {already_imp} | Failed: {failed}"
+        );
+        if let Some(arr) = sec.get("imported_threads").and_then(Value::as_array) {
+            for item in arr {
+                println!(
+                    "    + {} -> {} (session={})",
+                    item.get("title").and_then(Value::as_str).unwrap_or(""),
+                    item.get("threadId").and_then(Value::as_str).unwrap_or(""),
+                    item.get("sessionId").and_then(Value::as_str).unwrap_or(""),
+                );
+            }
+        }
+        if let Some(arr) = sec.get("refreshed_threads").and_then(Value::as_array) {
+            for item in arr {
+                println!(
+                    "    ~ {} -> {} (session={}) [updated]",
+                    item.get("title").and_then(Value::as_str).unwrap_or(""),
+                    item.get("threadId").and_then(Value::as_str).unwrap_or(""),
+                    item.get("sessionId").and_then(Value::as_str).unwrap_or(""),
+                );
+            }
+        }
+    }
+    if let Some(arr) = sec.get("out_of_date_threads").and_then(Value::as_array) {
+        for item in arr {
+            println!(
+                "    ! {} -> {} (session={}) [out of date; pass --refresh-acp-threads to replace]",
+                item.get("title").and_then(Value::as_str).unwrap_or(""),
+                item.get("threadId").and_then(Value::as_str).unwrap_or(""),
+                item.get("sessionId").and_then(Value::as_str).unwrap_or(""),
+            );
+        }
+    }
+    if let Some(arr) = sec.get("warnings").and_then(Value::as_array) {
+        for w in arr.iter().filter_map(Value::as_str) {
+            println!("  Note: {w}");
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    install_signal_handlers();
+
+    let args = match parse_args(std::env::args().skip(1))? {
+        ParseOutcome::Help(text) => {
+            print!("{text}");
+            return Ok(());
+        }
+        ParseOutcome::Parsed(a) => *a,
+    };
+
+    let state_file = args.state_file.clone().unwrap_or_else(|| {
+        args.base_dir
+            .join("userdata")
+            .join("super-projects-chat-sync-state.json")
+    });
+    let ag_stores =
+        discover_antigravity_stores(&args.base_dir, args.antigravity_stores.as_deref())?;
+
+    match args.command {
+        Command::Sync(sync_args) => {
+            let wanted: HashSet<String> = sync_args
+                .providers
+                .split(',')
+                .map(|p| p.trim().to_ascii_lowercase())
+                .filter(|p| !p.is_empty())
+                .collect();
+            let direction = sync_args.direction.as_str();
+            let mut t3_native_sources = HashSet::new();
+            if wanted.contains("all") || wanted.contains("t3-native") {
+                t3_native_sources.insert("claudeAgent".to_string());
+                t3_native_sources.insert("codex".to_string());
+            } else {
+                if wanted.contains("claude")
+                    || wanted.contains("claudeagent")
+                    || wanted.contains("claude_code")
+                {
+                    t3_native_sources.insert("claudeAgent".to_string());
+                }
+                if wanted.contains("codex") {
+                    t3_native_sources.insert("codex".to_string());
+                }
+            }
+            let run_cursor = [
+                "all",
+                "cursor",
+                "cursor-agent",
+                "cursor_cli",
+                "grok",
+                "grok-build",
+                "grok_build",
+                "grok_build_cli",
+                "grokbot",
+            ]
+            .iter()
+            .any(|k| wanted.contains(*k));
+            let run_ag = wanted.contains("all") || wanted.contains("antigravity");
+
+            let budget = TimeBudget::new(sync_args.time_budget);
+            let mut summary = Map::new();
+            summary.insert(
+                "direction".to_string(),
+                Value::String(direction.to_string()),
+            );
+
+            let lock_path = state_file
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(".t3-chat-sync.lock");
+            let _lock = FileLock::acquire(&lock_path, sync_args.dry_run, 30.0)?;
+            let mut shared_rpc = LazyT3Rpc::new(args.base_dir.clone(), Duration::from_secs(90));
+
+            if !t3_native_sources.is_empty() {
+                let res = if direction == "from-t3" {
+                    let mut provs: Vec<String> = t3_native_sources.iter().cloned().collect();
+                    provs.sort();
+                    json!({
+                        "status": "native-only",
+                        "providers": provs,
+                        "t3_to_provider_note": "T3 -> Claude Code / Codex is already native (T3 runs against ~/.claude and ~/.codex); no extra import step needed for --direction from-t3.",
+                        "candidates": [],
+                        "imported_threads": [],
+                        "refreshed_threads": [],
+                        "out_of_date_threads": [],
+                        "imported": 0,
+                        "refreshed": 0,
+                        "out_of_date": 0,
+                        "skipped": 0,
+                        "projects_added": [],
+                        "warnings": [],
+                    })
+                } else {
+                    t3_chat_sync::t3_native::sync_t3_native_providers(
+                        &args.base_dir,
+                        &mut shared_rpc,
+                        &budget,
+                        &t3_chat_sync::t3_native::NativeSyncOptions {
+                            claude_dir: &args.claude_dir,
+                            codex_dir: &args.codex_dir,
+                            enabled_sources: &t3_native_sources,
+                            allow_mixed_project_import: sync_args.allow_mixed_t3_import,
+                            create_projects: sync_args.create_projects,
+                            workspace_filter: sync_args.workspace.as_deref(),
+                            dry_run: sync_args.dry_run,
+                        },
+                    )
+                };
+                summary.insert("t3_native_import".to_string(), res);
+            }
+
+            if run_cursor {
+                let cur_sync = sync_cursor_stores(
+                    &args.cursor_dir,
+                    &args.base_dir,
+                    &state_file,
+                    &CursorSyncOptions {
+                        direction,
+                        workspace_filter: sync_args.workspace.as_deref(),
+                        include_empty: sync_args.include_empty,
+                        recent_write_window_s: 5.0,
+                        dry_run: sync_args.dry_run,
+                    },
+                )?;
+                let mut updated_acp_sids = HashSet::new();
+                if let Some(arr) = cur_sync.get("synced").and_then(Value::as_array) {
+                    for item in arr {
+                        if item
+                            .get("to")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some("cursor-acp")))
+                            && let Some(cid) = item.get("conversation_id").and_then(Value::as_str)
+                            && !cid.is_empty()
+                        {
+                            updated_acp_sids.insert(cid.to_string());
+                        }
+                    }
+                }
+                if let Some(arr) = cur_sync.get("forked").and_then(Value::as_array) {
+                    for item in arr {
+                        if item
+                            .get("to")
+                            .and_then(Value::as_array)
+                            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some("cursor-acp")))
+                            && let Some(cid) =
+                                item.get("new_conversation_id").and_then(Value::as_str)
+                            && !cid.is_empty()
+                        {
+                            updated_acp_sids.insert(cid.to_string());
+                        }
+                    }
+                }
+                summary.insert("cursor_sync".to_string(), cur_sync);
+
+                if matches!(direction, "two-way" | "to-t3") {
+                    let cur_t3 = sync_t3_cursor_acp_sessions(
+                        &args.base_dir,
+                        &args.cursor_dir,
+                        &state_file,
+                        &mut shared_rpc,
+                        &budget,
+                        &CursorT3ImportOptions {
+                            updated_acp_sids: &updated_acp_sids,
+                            refresh_acp_threads: sync_args.refresh_acp_threads,
+                            create_projects: sync_args.create_projects,
+                            include_empty: sync_args.include_empty,
+                            workspace_filter: sync_args.workspace.as_deref(),
+                            dry_run: sync_args.dry_run,
+                            limit: sync_args.acp_import_limit,
+                        },
+                    )?;
+                    summary.insert("cursor_t3_import".to_string(), cur_t3);
+                }
+            }
+
+            if run_ag {
+                let ag_sync = sync_antigravity_stores(
+                    &ag_stores,
+                    &state_file,
+                    &AntigravitySyncOptions {
+                        base_dir: Some(&args.base_dir),
+                        direction,
+                        workspace_filter: sync_args.workspace.as_deref(),
+                        include_empty: sync_args.include_empty,
+                        recent_write_window_s: 5.0,
+                        dry_run: sync_args.dry_run,
+                    },
+                )?;
+                let non_ide_labels: HashSet<&str> = ag_stores
+                    .iter()
+                    .filter(|s| !is_antigravity_ide_store(s))
+                    .map(|s| s.label.as_str())
+                    .collect();
+                let mut updated_cli_cids = HashSet::new();
+                if let Some(arr) = ag_sync.get("synced").and_then(Value::as_array) {
+                    for item in arr {
+                        if item.get("to").and_then(Value::as_array).is_some_and(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .any(|d| non_ide_labels.contains(d))
+                        }) && let Some(cid) = item.get("conversation_id").and_then(Value::as_str)
+                            && !cid.is_empty()
+                        {
+                            updated_cli_cids.insert(cid.to_string());
+                        }
+                    }
+                }
+                if let Some(arr) = ag_sync.get("forked").and_then(Value::as_array) {
+                    for item in arr {
+                        if item.get("to").and_then(Value::as_array).is_some_and(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .any(|d| non_ide_labels.contains(d))
+                        }) && let Some(cid) =
+                            item.get("cli_conversation_id").and_then(Value::as_str)
+                            && !cid.is_empty()
+                        {
+                            updated_cli_cids.insert(cid.to_string());
+                        }
+                    }
+                }
+                let ag_sync_touched: HashSet<String> = {
+                    let mut s = HashSet::new();
+                    if let Some(arr) = ag_sync.get("synced").and_then(Value::as_array) {
+                        for item in arr {
+                            if let Some(cid) = item.get("conversation_id").and_then(Value::as_str)
+                                && !cid.is_empty()
+                            {
+                                s.insert(cid.to_string());
+                            }
+                        }
+                    }
+                    if let Some(arr) = ag_sync.get("forked").and_then(Value::as_array) {
+                        for item in arr {
+                            if let Some(cid) =
+                                item.get("cli_conversation_id").and_then(Value::as_str)
+                                && !cid.is_empty()
+                            {
+                                s.insert(cid.to_string());
+                            }
+                        }
+                    }
+                    s
+                };
+                summary.insert("antigravity_sync".to_string(), ag_sync);
+
+                if args.antigravity_stores.is_none() && matches!(direction, "two-way" | "to-t3") {
+                    let ag_t3 = sync_t3_antigravity_acp_sessions(
+                        &args.base_dir,
+                        &ag_stores,
+                        &state_file,
+                        &mut shared_rpc,
+                        &budget,
+                        &AntigravityT3ImportOptions {
+                            updated_cli_cids: &updated_cli_cids,
+                            refresh_acp_threads: sync_args.refresh_acp_threads,
+                            create_projects: sync_args.create_projects,
+                            include_empty: sync_args.include_empty,
+                            workspace_filter: sync_args.workspace.as_deref(),
+                            dry_run: sync_args.dry_run,
+                            limit: sync_args.acp_import_limit,
+                        },
+                    )?;
+                    if !sync_args.dry_run {
+                        let mut touched = ag_sync_touched;
+                        for key in ["imported_threads", "refreshed_threads"] {
+                            if let Some(arr) = ag_t3.get(key).and_then(Value::as_array) {
+                                for item in arr {
+                                    if let Some(sid) = item.get("sessionId").and_then(Value::as_str)
+                                        && !sid.is_empty()
+                                    {
+                                        touched.insert(sid.to_string());
+                                    }
+                                }
+                            }
+                        }
+                        refresh_antigravity_watermarks_after_acp(&ag_stores, &state_file, &touched);
+                    }
+                    summary.insert("antigravity_t3_import".to_string(), ag_t3);
+                }
+            }
+
+            // Explicitly close & revoke the shared RPC session before releasing lock / printing output.
+            drop(shared_rpc);
+            drop(_lock);
+
+            let directions = build_direction_summary(
+                &summary,
+                direction,
+                &t3_native_sources,
+                run_cursor,
+                run_ag,
+                sync_args.dry_run,
+            );
+            summary.insert("directions".to_string(), Value::Array(directions));
+            summary.insert(
+                "scopes".to_string(),
+                collect_workspace_scope_info(&args.base_dir),
+            );
+
+            if sync_args.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&Value::Object(summary))
+                        .map_err(|e| e.to_string())?
+                );
+                return Ok(());
+            }
+
+            let t3_imp = summary.get("t3_native_import");
+            let cur_sync = summary.get("cursor_sync");
+            let cur_t3 = summary.get("cursor_t3_import");
+            let ag_sync = summary.get("antigravity_sync");
+            let ag_t3 = summary.get("antigravity_t3_import");
+
+            if sync_args.quiet {
+                let mut parts = vec![format!("direction={direction}")];
+                if let Some(s) = t3_imp {
+                    parts.push(format!(
+                        "t3-import(imported={}, updated={}, out_of_date={}, skipped={})",
+                        s.get("imported").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("refreshed").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("out_of_date").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("skipped").and_then(Value::as_u64).unwrap_or(0),
+                    ));
+                }
+                if let Some(s) = cur_sync {
+                    parts.push(format!(
+                        "cursor(synced={}, forked={}, up_to_date={}, skipped_active={})",
+                        s.get("synced")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len),
+                        s.get("forked")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len),
+                        s.get("up_to_date").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("skipped_active").and_then(Value::as_u64).unwrap_or(0),
+                    ));
+                }
+                if let Some(s) = cur_t3 {
+                    parts.push(format!(
+                        "cursor-t3(imported={}, updated={}, out_of_date={}, already_in_t3={}, failed={})",
+                        s.get("imported").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("refreshed").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("out_of_date").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("already_imported").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("failed").and_then(Value::as_u64).unwrap_or(0),
+                    ));
+                }
+                if let Some(s) = ag_sync {
+                    parts.push(format!(
+                        "antigravity(synced={}, forked={}, migrated={}, normalized={}, up_to_date={}, skipped_active={})",
+                        s.get("synced").and_then(Value::as_array).map_or(0, Vec::len),
+                        s.get("forked").and_then(Value::as_array).map_or(0, Vec::len),
+                        s.get("migrated_collisions").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("metadata_normalized").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("up_to_date").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("skipped_active").and_then(Value::as_u64).unwrap_or(0),
+                    ));
+                }
+                if let Some(s) = ag_t3 {
+                    parts.push(format!(
+                        "antigravity-t3(imported={}, updated={}, out_of_date={}, already_in_t3={}, failed={})",
+                        s.get("imported").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("refreshed").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("out_of_date").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("already_imported").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("failed").and_then(Value::as_u64).unwrap_or(0),
+                    ));
+                }
+                println!("t3-chat-sync: {}", parts.join(", "));
+                return Ok(());
+            }
+
+            if let Some(s) = t3_imp {
+                println!(
+                    "[T3 native import — Claude / Codex] status={} direction={direction}",
+                    s.get("status").and_then(Value::as_str).unwrap_or("")
+                );
+                println!(
+                    "  {}",
+                    s.get("t3_to_provider_note")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                );
+                let cands = s
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                println!(
+                    "  Candidates: {} | Imported: {} | Updated: {} | Out of date: {} | Skipped: {}",
+                    cands.len(),
+                    s.get("imported").and_then(Value::as_u64).unwrap_or(0),
+                    s.get("refreshed").and_then(Value::as_u64).unwrap_or(0),
+                    s.get("out_of_date").and_then(Value::as_u64).unwrap_or(0),
+                    s.get("skipped").and_then(Value::as_u64).unwrap_or(0),
+                );
+                for c in &cands {
+                    let srcs: Vec<&str> = c
+                        .get("sources")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default();
+                    println!(
+                        "    - {} (sources={}, threads={}, projectId={})",
+                        c.get("path").and_then(Value::as_str).unwrap_or(""),
+                        srcs.join(","),
+                        c.get("threadCount").and_then(Value::as_u64).unwrap_or(0),
+                        c.get("projectId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unregistered"),
+                    );
+                }
+                if let Some(arr) = s.get("imported_threads").and_then(Value::as_array) {
+                    for th in arr {
+                        println!(
+                            "    + [{}] {} ({}) -> {}",
+                            th.get("provider").and_then(Value::as_str).unwrap_or(""),
+                            th.get("title").and_then(Value::as_str).unwrap_or(""),
+                            th.get("projectPath").and_then(Value::as_str).unwrap_or(""),
+                            th.get("threadId").and_then(Value::as_str).unwrap_or(""),
+                        );
+                    }
+                }
+                if let Some(arr) = s.get("refreshed_threads").and_then(Value::as_array) {
+                    for th in arr {
+                        println!(
+                            "    ~ [{}] {} ({}) -> {} [updated]",
+                            th.get("provider").and_then(Value::as_str).unwrap_or(""),
+                            th.get("title").and_then(Value::as_str).unwrap_or(""),
+                            th.get("projectPath").and_then(Value::as_str).unwrap_or(""),
+                            th.get("threadId").and_then(Value::as_str).unwrap_or(""),
+                        );
+                    }
+                }
+                if let Some(arr) = s.get("out_of_date_threads").and_then(Value::as_array) {
+                    for th in arr {
+                        let reason = th
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .filter(|r| !r.is_empty())
+                            .map(|r| format!(" — {r}"))
+                            .unwrap_or_default();
+                        println!(
+                            "    ! [{}] {} ({}) -> {} [out of date]{reason}",
+                            th.get("provider").and_then(Value::as_str).unwrap_or(""),
+                            th.get("title").and_then(Value::as_str).unwrap_or(""),
+                            th.get("projectPath").and_then(Value::as_str).unwrap_or(""),
+                            th.get("threadId").and_then(Value::as_str).unwrap_or(""),
+                        );
+                    }
+                }
+                if let Some(arr) = s.get("warnings").and_then(Value::as_array) {
+                    for w in arr.iter().filter_map(Value::as_str) {
+                        println!("  Note: {w}");
+                    }
+                }
+            }
+
+            if let Some(s) = cur_sync {
+                let stores_str: Vec<String> = s
+                    .get("stores")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .map(|st| {
+                                format!(
+                                    "{} ({})",
+                                    st.get("label").and_then(Value::as_str).unwrap_or(""),
+                                    st.get("path").and_then(Value::as_str).unwrap_or("")
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                println!(
+                    "[Cursor store sync] status={} direction={direction}",
+                    s.get("status").and_then(Value::as_str).unwrap_or("")
+                );
+                println!(
+                    "  Stores: {}",
+                    if stores_str.is_empty() {
+                        "none".to_string()
+                    } else {
+                        stores_str.join(", ")
+                    }
+                );
+                let synced_arr = s
+                    .get("synced")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let forked_arr = s
+                    .get("forked")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                println!(
+                    "  Synced: {} | Forked (kept both): {} | Up to date: {} | Skipped active: {} | Skipped empty: {}",
+                    synced_arr.len(),
+                    forked_arr.len(),
+                    s.get("up_to_date").and_then(Value::as_u64).unwrap_or(0),
+                    s.get("skipped_active").and_then(Value::as_u64).unwrap_or(0),
+                    s.get("skipped_empty").and_then(Value::as_u64).unwrap_or(0),
+                );
+                for item in &synced_arr {
+                    let tos: Vec<&str> = item
+                        .get("to")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default();
+                    println!(
+                        "    - {} ({} turns): {} -> {} | {}",
+                        item.get("conversation_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                        item.get("turn_count").and_then(Value::as_u64).unwrap_or(0),
+                        item.get("from").and_then(Value::as_str).unwrap_or(""),
+                        tos.join(", "),
+                        item.get("title").and_then(Value::as_str).unwrap_or(""),
+                    );
+                }
+                for item in &forked_arr {
+                    let tos: Vec<&str> = item
+                        .get("to")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default();
+                    println!(
+                        "    + FORKED {} -> {} ({} turns, kept both): {} -> {} | {}",
+                        item.get("original_conversation_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                        item.get("new_conversation_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                        item.get("turn_count").and_then(Value::as_u64).unwrap_or(0),
+                        item.get("from").and_then(Value::as_str).unwrap_or(""),
+                        tos.join(", "),
+                        item.get("title").and_then(Value::as_str).unwrap_or(""),
+                    );
+                }
+                if let Some(arr) = s.get("warnings").and_then(Value::as_array) {
+                    for w in arr.iter().filter_map(Value::as_str) {
+                        println!("  Note: {w}");
+                    }
+                }
+            }
+
+            if let Some(s) = cur_t3 {
+                print_acp_section("T3 sidebar import — Cursor ACP", s);
+            }
+
+            if let Some(s) = ag_sync {
+                let stores_str: Vec<String> = s
+                    .get("stores")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .map(|st| {
+                                format!(
+                                    "{} ({})",
+                                    st.get("label").and_then(Value::as_str).unwrap_or(""),
+                                    st.get("path").and_then(Value::as_str).unwrap_or("")
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                println!(
+                    "[Antigravity store sync] status={} direction={direction}",
+                    s.get("status").and_then(Value::as_str).unwrap_or("")
+                );
+                println!(
+                    "  Stores: {}",
+                    if stores_str.is_empty() {
+                        "none".to_string()
+                    } else {
+                        stores_str.join(", ")
+                    }
+                );
+                let synced_arr = s
+                    .get("synced")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let forked_arr = s
+                    .get("forked")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                println!(
+                    "  Synced: {} | Forked (kept both): {} | Migrated ID collisions: {} | \
+                     Metadata normalized: {} | Up to date: {} | Skipped active: {} | Skipped empty: {}",
+                    synced_arr.len(),
+                    forked_arr.len(),
+                    s.get("migrated_collisions")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    s.get("metadata_normalized")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    s.get("up_to_date").and_then(Value::as_u64).unwrap_or(0),
+                    s.get("skipped_active").and_then(Value::as_u64).unwrap_or(0),
+                    s.get("skipped_empty").and_then(Value::as_u64).unwrap_or(0),
+                );
+                for item in &synced_arr {
+                    let tos: Vec<&str> = item
+                        .get("to")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default();
+                    println!(
+                        "    - {} ({} steps): {} -> {} | {}",
+                        item.get("conversation_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                        item.get("step_count").and_then(Value::as_u64).unwrap_or(0),
+                        item.get("from").and_then(Value::as_str).unwrap_or(""),
+                        tos.join(", "),
+                        item.get("title").and_then(Value::as_str).unwrap_or(""),
+                    );
+                }
+                for item in &forked_arr {
+                    let tos: Vec<&str> = item
+                        .get("to")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default();
+                    println!(
+                        "    + FORKED {} -> {} ({} steps, kept both): {} -> {} | {}",
+                        item.get("original_conversation_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                        item.get("new_conversation_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                        item.get("step_count").and_then(Value::as_u64).unwrap_or(0),
+                        item.get("from").and_then(Value::as_str).unwrap_or(""),
+                        tos.join(", "),
+                        item.get("title").and_then(Value::as_str).unwrap_or(""),
+                    );
+                }
+                if let Some(arr) = s.get("warnings").and_then(Value::as_array) {
+                    for w in arr.iter().filter_map(Value::as_str) {
+                        println!("  Note: {w}");
+                    }
+                }
+            }
+
+            if let Some(s) = ag_t3 {
+                print_acp_section("T3 sidebar import — Antigravity ACP", s);
+            }
+
+            println!("\n[Summary by direction]");
+            if let Some(dirs) = summary.get("directions").and_then(Value::as_array) {
+                let verb = if sync_args.dry_run { "ready" } else { "moved" };
+                for d in dirs {
+                    println!(
+                        "  - {} (status={}, {verb}={})",
+                        d.get("direction").and_then(Value::as_str).unwrap_or(""),
+                        d.get("status").and_then(Value::as_str).unwrap_or(""),
+                        d.get("moved_count").and_then(Value::as_u64).unwrap_or(0),
+                    );
+                    if let Some(titles) = d.get("titles").and_then(Value::as_array) {
+                        for t in titles.iter().filter_map(Value::as_str) {
+                            println!("      * {t}");
+                        }
+                    }
+                    if let Some(notes) = d.get("notes").and_then(Value::as_array) {
+                        for n in notes.iter().filter_map(Value::as_str) {
+                            println!("      note: {n}");
+                        }
+                    }
+                }
+            }
+
+            println!("\n[Reload & workspace/project scope]");
+            if let Some(scopes) = summary.get("scopes") {
+                if let Some(t3p) = scopes.get("t3_projects").and_then(Value::as_array)
+                    && !t3p.is_empty()
+                {
+                    let list: Vec<&str> = t3p.iter().filter_map(Value::as_str).collect();
+                    println!("  T3 Code projects: {}", list.join(", "));
+                    println!(
+                        "    (Imported Claude/Codex threads appear under the matching project's Settled section if collapsed; Antigravity ACP, Cursor Agent CLI (ACP), and built-in Grok Build threads appear in the project sidebar.)"
+                    );
+                }
+                if let Some(agp) = scopes.get("antigravity_projects").and_then(Value::as_array)
+                    && !agp.is_empty()
+                {
+                    let desc: Vec<String> = agp
+                        .iter()
+                        .map(|p| {
+                            let name = p.get("name").and_then(Value::as_str).unwrap_or("");
+                            let folders: Vec<&str> = p
+                                .get("folders")
+                                .and_then(Value::as_array)
+                                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                                .unwrap_or_default();
+                            if folders.is_empty() {
+                                format!("{name} (unmatched CLI chats)")
+                            } else {
+                                format!("{name} ({})", folders.join(", "))
+                            }
+                        })
+                        .collect();
+                    println!("  Antigravity IDE projects: {}", desc.join(", "));
+                }
+            }
+            if cur_sync.is_some() {
+                println!(
+                    "  Cursor Agent CLI: chats are scoped to the working directory where `agent` runs (run `agent ls` or `agent --resume` from that folder, for example `/workspaces`)."
+                );
+            }
+            let ag_needs_reload = ag_sync.is_some_and(|s| {
+                let wrote_ide = ["synced", "forked"].iter().any(|k| {
+                    s.get(*k).and_then(Value::as_array).is_some_and(|arr| {
+                        arr.iter().any(|item| {
+                            item.get("to").and_then(Value::as_array).is_some_and(|tos| {
+                                tos.iter().any(|d| {
+                                    matches!(
+                                        d.as_str(),
+                                        Some("antigravity-ide" | "antigravity-ide-alt")
+                                    )
+                                })
+                            })
+                        })
+                    })
+                });
+                wrote_ide
+                    || s.get("migrated_collisions")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        > 0
+                    || s.get("metadata_normalized")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        > 0
+            });
+            if ag_needs_reload {
+                println!(
+                    "  Reload needed: Antigravity IDE (run 'Developer: Reload Window' or reopen the window to refresh its sidebar)."
+                );
+            }
+            let t3_needs_reload = [t3_imp, cur_t3, ag_t3].into_iter().flatten().any(|s| {
+                s.get("imported").and_then(Value::as_u64).unwrap_or(0) > 0
+                    || s.get("refreshed").and_then(Value::as_u64).unwrap_or(0) > 0
+            });
+            if t3_needs_reload {
+                println!(
+                    "  Reload hint: refresh the T3 Code web/desktop UI if newly imported or updated threads do not appear immediately."
+                );
+            }
+            Ok(())
+        }
+
+        Command::List(list_args) => {
+            let mut chats = collect_all_chats(
+                &args.base_dir,
+                &args.claude_dir,
+                &args.codex_dir,
+                &args.cursor_dir,
+                &ag_stores,
+                &list_args.source,
+                list_args.include_empty,
+            );
+            if list_args.limit > 0 && chats.len() > list_args.limit {
+                chats.truncate(list_args.limit);
+            }
+            if list_args.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&chats).map_err(|e| e.to_string())?
+                );
+                return Ok(());
+            }
+            if chats.is_empty() {
+                println!("No local chats found.");
+                return Ok(());
+            }
+            println!(
+                "{:<18} {:>5}  {:<20}  {:<46}  TITLE",
+                "SOURCE", "COUNT", "UPDATED", "REF"
+            );
+            for c in &chats {
+                let updated: String = c
+                    .get("updated_at")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .chars()
+                    .take(19)
+                    .collect::<String>()
+                    .replace('T', " ");
+                let title =
+                    truncate_chars(c.get("title").and_then(Value::as_str).unwrap_or(""), 60);
+                println!(
+                    "{:<18} {:>5}  {:<20}  {:<46}  {}",
+                    c.get("source").and_then(Value::as_str).unwrap_or(""),
+                    c.get("count").and_then(Value::as_u64).unwrap_or(0),
+                    updated,
+                    c.get("ref").and_then(Value::as_str).unwrap_or(""),
+                    title,
+                );
+            }
+            Ok(())
+        }
+
+        Command::Search(search_args) => {
+            let matches = search_chats(
+                &search_args.query,
+                StoreRoots {
+                    base_dir: &args.base_dir,
+                    claude_dir: &args.claude_dir,
+                    codex_dir: &args.codex_dir,
+                    cursor_dir: &args.cursor_dir,
+                    ag_stores: &ag_stores,
+                },
+                &search_args.source,
+                search_args.limit,
+            );
+            if search_args.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&matches).map_err(|e| e.to_string())?
+                );
+                return Ok(());
+            }
+            if matches.is_empty() {
+                println!("No chats matching {:?}.", search_args.query);
+                return Ok(());
+            }
+            for m in &matches {
+                println!(
+                    "{}  [{}]  ({} msgs/steps)  {}",
+                    m.get("ref").and_then(Value::as_str).unwrap_or(""),
+                    m.get("matched_in").and_then(Value::as_str).unwrap_or(""),
+                    m.get("count").and_then(Value::as_u64).unwrap_or(0),
+                    m.get("title").and_then(Value::as_str).unwrap_or(""),
+                );
+            }
+            Ok(())
+        }
+
+        Command::Show(show_args) => {
+            let (meta, turns) = load_transcript_turns(
+                &show_args.chat_ref,
+                &args.base_dir,
+                &args.claude_dir,
+                &args.codex_dir,
+                &args.cursor_dir,
+                &ag_stores,
+            )?;
+            if show_args.json {
+                let turns_json: Vec<Value> = turns
+                    .into_iter()
+                    .map(|(r, t)| json!({"role": r, "text": t}))
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({"metadata": meta, "turns": turns_json}))
+                        .map_err(|e| e.to_string())?
+                );
+                return Ok(());
+            }
+            print!(
+                "{}",
+                format_transcript_markdown(&meta, &turns, show_args.max_turns, show_args.max_chars)
+            );
+            Ok(())
+        }
+
+        Command::Handoff(h_args) => {
+            let res = handoff_chat(
+                &args.base_dir,
+                &args.claude_dir,
+                &args.codex_dir,
+                &args.cursor_dir,
+                &ag_stores,
+                &HandoffOptions {
+                    from_ref: &h_args.from_ref,
+                    to_target: &h_args.to_target,
+                    project: &h_args.project,
+                    provider: h_args.provider.as_deref(),
+                    model: h_args.model.as_deref(),
+                    title_override: h_args.title.as_deref(),
+                    prompt_suffix: h_args.prompt.as_deref(),
+                    max_turns: h_args.max_turns,
+                    max_chars: h_args.max_chars,
+                    dry_run: h_args.dry_run,
+                },
+            )?;
+            if h_args.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?
+                );
+            } else if res.get("status").and_then(Value::as_str) == Some("dry-run") {
+                println!(
+                    "[dry-run] Target: {} | Title: {}",
+                    res.get("target").and_then(Value::as_str).unwrap_or(""),
+                    res.get("title").and_then(Value::as_str).unwrap_or(""),
+                );
+                if let Some(cmd) = res.get("command").and_then(Value::as_array) {
+                    let parts: Vec<&str> = cmd.iter().filter_map(Value::as_str).collect();
+                    println!("Command: {}", parts.join(" "));
+                }
+                if let Some(ep) = res.get("endpoint").and_then(Value::as_str) {
+                    println!("Endpoint: {ep}");
+                }
+                println!(
+                    "\n{}",
+                    res.get("message").and_then(Value::as_str).unwrap_or("")
+                );
+            } else {
+                println!(
+                    "Created {} handoff thread: {}",
+                    res.get("target").and_then(Value::as_str).unwrap_or(""),
+                    res.get("title").and_then(Value::as_str).unwrap_or(""),
+                );
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(res.get("result").unwrap_or(&Value::Null))
+                        .map_err(|e| e.to_string())?
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            eprintln!("t3-chat-sync error: {msg}");
+            ExitCode::FAILURE
+        }
+    }
+}

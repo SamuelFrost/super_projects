@@ -11,11 +11,34 @@ if ! command -v t3 >/dev/null 2>&1; then
 fi
 
 mode="start"
-if [ "${1:-}" = "--connect-status" ]; then
-  mode="connect-status"
-elif [ "${1:-}" = "--sync-chats" ]; then
-  mode="sync-chats"
-fi
+sync_time_budget=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --connect-status)
+      mode="connect-status"
+      shift
+      ;;
+    --sync-chats)
+      mode="sync-chats"
+      shift
+      ;;
+    --time-budget)
+      if [ "$#" -ge 2 ]; then
+        sync_time_budget="$2"
+        shift 2
+      else
+        shift
+      fi
+      ;;
+    --time-budget=*)
+      sync_time_budget="${1#--time-budget=}"
+      shift
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
 
 t3_host="${T3CODE_HOST:-0.0.0.0}"
 t3_port="${T3CODE_PORT:-3773}"
@@ -35,8 +58,8 @@ run_startup_chat_sync_inner() {
   if [ "$t3_auto_sync_chats" != "true" ]; then
     return 0
   fi
-  if ! command -v t3-chat-sync >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
-    echo "t3-chat-sync startup sync skipped: python3 or t3-chat-sync not available."
+  if ! command -v t3-chat-sync >/dev/null 2>&1; then
+    echo "t3-chat-sync startup sync skipped: t3-chat-sync not available."
     return 0
   fi
   local providers=""
@@ -48,10 +71,22 @@ run_startup_chat_sync_inner() {
     echo "t3-chat-sync startup sync skipped: all provider toggles are false."
     return 0
   fi
+  local budget="$sync_time_budget"
+  if [ -z "$budget" ]; then
+    if [ "$mode" = "sync-chats" ]; then
+      budget=45
+    else
+      budget=90
+    fi
+  fi
+  case "$budget" in
+    ''|*[!0-9]*) budget=45 ;;
+  esac
+  local hard_timeout=$((budget + 30))
   if command -v timeout >/dev/null 2>&1; then
-    timeout 45s t3-chat-sync sync --providers "$providers" --create-projects --quiet || true
+    timeout -k 15s "${hard_timeout}s" t3-chat-sync sync --providers "$providers" --create-projects --time-budget "$budget" --quiet || true
   else
-    t3-chat-sync sync --providers "$providers" --create-projects --quiet || true
+    t3-chat-sync sync --providers "$providers" --create-projects --time-budget "$budget" --quiet || true
   fi
 }
 

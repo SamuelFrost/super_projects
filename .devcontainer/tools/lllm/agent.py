@@ -45,7 +45,7 @@ from google.adk.tools.mcp_tool import McpToolset
 from google.adk.tools.mcp_tool.mcp_session_manager import StdioConnectionParams
 from mcp import StdioServerParameters
 
-workspace = Path(__file__).resolve().parents[2]
+workspace = Path(__file__).resolve().parents[3]
 chrome_devtools = (
     workspace / ".devcontainer" / "scripts" / "shell" / "chrome-devtools-mcp"
 )

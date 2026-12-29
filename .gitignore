@@ -100,9 +100,10 @@
 !.devcontainer/config/agents/packages/custom_packages/super_projects_default/**
 !.devcontainer/config/agents/packages/custom_packages/super_projects_meta_development/
 !.devcontainer/config/agents/packages/custom_packages/super_projects_meta_development/**
-.devcontainer/lllm/.adk/
+.devcontainer/tools/lllm/.adk/
 .devcontainer/**/__pycache__/
 .devcontainer/**/*.pyc
+.devcontainer/tools/**/target/
 
 # Persist shortcut dirs are Docker mount points on the host (often empty); keep README tracked
 .devcontainer/persist/*

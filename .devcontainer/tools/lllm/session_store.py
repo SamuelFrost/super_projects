@@ -1,6 +1,6 @@
 """Locate the shared ADK session database and the CLI output directory.
 
-`lllm` and `lllm web` both use `.devcontainer/lllm/.adk/session.db`. Rows are
+`lllm` and `lllm web` both use `.devcontainer/tools/lllm/.adk/session.db`. Rows are
 keyed by the prefixed app name (`lllm_default_agent`, `lllm_browser_agent`,
 `lllm_files_agent`) and the user id `user`. ADK's session service owns the
 events.

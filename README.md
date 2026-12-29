@@ -159,7 +159,7 @@ With the tracked [`feature_config.yaml`](.devcontainer/config/feature_config/fea
 - [mise](https://mise.jdx.dev) — universal version manager for Ruby, Node, Python, Go, and more (**lazy**: runtimes and tools install only on first invocation, not on container startup)
 - Desktop GUI (XFCE + VNC + noVNC) available in your browser at `http://localhost:6080/vnc.html`
 - Google Chrome with remote debugging on `CHROME_REMOTE_DEBUGGING_PORT` (default 9223), started on container boot by tracked `auto_start_chrome: true` (set `auto_start_chrome: false` in `feature_config.override.yaml` to launch Chrome lazily on first desktop or [`chrome-devtools-mcp`](https://github.com/ChromeDevTools/chrome-devtools-mcp) use)
-- Optional [Localhost Forward Proxy](.devcontainer/scripts/localhost_forward_proxy/.directory_information.md) sidecar (`localhost_forward_proxy: true`) to mirror published workspace stack ports onto container `localhost`
+- Optional [Localhost Forward Proxy](.devcontainer/tools/localhost_forward_proxy/.directory_information.md) sidecar (`localhost_forward_proxy: true`) to mirror published workspace stack ports onto container `localhost`
 - Optional [Caddy](.devcontainer/config/caddy/.directory_information.md) HTTPS reverse-proxy sidecar (`caddy: true`) sharing the devcontainer's network namespace (defaults to HTTPS port `3774` → T3 Code `127.0.0.1:3773`, exports public root CA to `.devcontainer/persist/caddy/root.crt`)
 - T3 Code web/CLI control plane (started automatically on container boot at `http://localhost:3773`, published on `127.0.0.1` only; set both `t3_code: false` and `auto_start_t3_code: false` in `feature_config.override.yaml` to disable it, or `auto_start_t3_code: false` to skip auto-start; port publishing, startup command, `remote_connect_hint`, and `extra_ca_certs` live in [`.devcontainer/config/t3-code/`](.devcontainer/config/t3-code/.directory_information.md); `t3_code_desktop` is opt-in; T3 Connect depends on `cloudflared`, which `t3_code: true` automatically enables)
 - Categorized agent packages under [`.devcontainer/config/agents/packages/`](.devcontainer/config/agents/packages/.directory_information.md) (`agent_profiles/`, `mcps/`, `skills/`, `agents/`, `custom_packages/`; `super_projects_default` and `default_super_projects_agent` enabled by default)
@@ -309,7 +309,7 @@ lllm
 
 The desktop includes **lllm CLI**, **lllm Browser Agent** (`lllm --agent=browser_agent`), **lllm Web Server**, and **lllm web GUI**. The server shortcut runs `lllm web` in a terminal; closing that terminal stops the server. The GUI shortcut opens Chrome at `http://127.0.0.1:8000` using the persisted browser profile. Start the server before opening the GUI.
 
-CLI and web conversations share `.devcontainer/lllm/.adk/session.db`; transcripts are stored under `.devcontainer/lllm/.local_only/local_llm_journal/`. Both are on the workspace bind mount and survive rebuilds.
+CLI and web conversations share `.devcontainer/tools/lllm/.adk/session.db`; transcripts are stored under `.devcontainer/tools/lllm/.local_only/local_llm_journal/`. Both are on the workspace bind mount and survive rebuilds.
 
 </details>
 

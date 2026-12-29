@@ -730,13 +730,13 @@ Enables the Ruby sidecar that mirrors published ports of workspace Docker Compos
 
 - Runtime-only flag (no devcontainer Dockerfile build argument; does not force the `devcontainer` build target on its own).
 - Emits `localhost_forward_proxy: { profiles: !reset [] }` in `compose.features.yaml` to activate the profiled sidecar defined in `.devcontainer/compose.yaml`.
-- Builds and runs `.devcontainer/scripts/localhost_forward_proxy/Dockerfile` sharing `network_mode: service:devcontainer` with `/var/run/docker.sock` mounted so Chrome and CLI tools inside `devcontainer` can reach nested stack ports on `127.0.0.1` / `::1`.
+- Builds and runs `.devcontainer/tools/localhost_forward_proxy/Dockerfile` sharing `network_mode: service:devcontainer` with `/var/run/docker.sock` mounted so Chrome and CLI tools inside `devcontainer` can reach nested stack ports on `127.0.0.1` / `::1`.
 - When `false`, the sidecar image is neither built nor started (can still be enabled ad-hoc with `COMPOSE_PROFILES=localhost-forward-proxy`).
 
 </details>
 
 <details>
-<summary>Files referencing <code>localhost_forward_proxy</code> (13)</summary>
+<summary>Files referencing <code>localhost_forward_proxy</code> (14)</summary>
 
 - [`.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv`](automated_configuration_processes/supported_features.tsv)
 - [`.devcontainer/config/feature_config/feature_config.yaml`](feature_config.yaml)
@@ -747,6 +747,7 @@ Enables the Ruby sidecar that mirrors published ports of workspace Docker Compos
 - [`.devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.example.yaml`](../miscellaneous_overrides/compose.miscellaneous.override.example.yaml)
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
+- [`.devcontainer/tools/.directory_information.md`](../../tools/.directory_information.md)
 - [`.devcontainer/config/feature_config/automated_configuration_processes/.directory_information.md`](automated_configuration_processes/.directory_information.md)
 - [`.devcontainer/scripts/.directory_information.md`](../../scripts/.directory_information.md)
 - [`.devcontainer/scripts/dockerfile/.directory_information.md`](../../scripts/dockerfile/.directory_information.md)
@@ -775,7 +776,7 @@ Enables the opt-in Ollama sidecar, `ollama` CLI, and Google ADK runtime for `lll
 </details>
 
 <details>
-<summary>Files referencing <code>local_llm</code> (16)</summary>
+<summary>Files referencing <code>local_llm</code> (17)</summary>
 
 - [`.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv`](automated_configuration_processes/supported_features.tsv)
 - [`.devcontainer/config/feature_config/feature_config.yaml`](feature_config.yaml)
@@ -789,6 +790,7 @@ Enables the opt-in Ollama sidecar, `ollama` CLI, and Google ADK runtime for `lll
 - [`.github/devcontainer-ci/startup-checks.sh`](../../../.github/devcontainer-ci/startup-checks.sh)
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
+- [`.devcontainer/tools/.directory_information.md`](../../tools/.directory_information.md)
 - [`.devcontainer/config/.directory_information.md`](../.directory_information.md)
 - [`.devcontainer/config/feature_config/automated_configuration_processes/.directory_information.md`](automated_configuration_processes/.directory_information.md)
 - [`.devcontainer/scripts/dockerfile/.directory_information.md`](../../scripts/dockerfile/.directory_information.md)
@@ -1306,7 +1308,7 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 
 | Feature key | Build arg / Source | Default | Auto-enables | Notes |
 |---|---|---|---|---|
-| `t3_code` | `INSTALL_T3_CODE` (`0.1.17`, pinned SHA-256 verified) | `true` | `curl`, `cloudflared` | T3 Code CLI/server control plane (`~/.t3` persisted in `t3-data`) plus `/usr/local/bin/t3-chat-sync` (requires `python: true`, enabled by default). T3 Connect depends on `cloudflared` (automatically enabled). Runtime settings, host port (`127.0.0.1:3773:3773` default), startup command, T3 Connect hint/auto-enrollment, `t3_auto_sync_agent_chat_histories_on_startup` (and per-provider startup sync toggles), and `NODE_EXTRA_CA_CERTS` live in [`../t3-code/t3-code.config.yaml`](../t3-code/t3-code.config.yaml). |
+| `t3_code` | `INSTALL_T3_CODE` (`0.1.17`, pinned SHA-256 verified) | `true` | `curl`, `cloudflared` | T3 Code CLI/server control plane (`~/.t3` persisted in `t3-data`) plus compiled Rust `/usr/local/bin/t3-chat-sync` (bundled SQLite; no Python dependency). T3 Connect depends on `cloudflared` (automatically enabled). Runtime settings, host port (`127.0.0.1:3773:3773` default), startup command, T3 Connect hint/auto-enrollment, `t3_auto_sync_agent_chat_histories_on_startup` (and per-provider startup sync toggles), and `NODE_EXTRA_CA_CERTS` live in [`../t3-code/t3-code.config.yaml`](../t3-code/t3-code.config.yaml). |
 | `auto_start_t3_code` | — | `true` | `t3_code` | Runs `T3CODE_START_COMMAND` from `../t3-code/t3-code.config.yaml` (default `t3 serve --host 0.0.0.0 --port 3773`) in the background on container boot. Because `false` flags are non-opt-in rather than explicit opt-outs, turning off T3 Code requires setting both `auto_start_t3_code: false` and `t3_code: false`. |
 | `t3_code_desktop` | `INSTALL_T3_CODE_DESKTOP` (`0.1.17`, SHA-512 verified) | `false` | `desktop_gui`, `t3_code` | Installs T3 Code Linux desktop `.deb` app (`t3code.desktop`, `~/.config/t3code-v2` persisted in `t3-desktop-state`; launches with `env -u T3CODE_PORT -u T3CODE_HOST T3CODE_HOME=/home/developer/.config/t3code-v2/t3-home` so it persists inside the same volume without colliding with `auto_start_t3_code`). |
 | `caddy` | None (runtime-only, `caddy:2.10.2-alpine`) | `false` | — | Opt-in Caddy HTTPS reverse-proxy sidecar (`network_mode: service:devcontainer`) configured in [`../caddy/`](../caddy/.directory_information.md). Defaults to proxying T3 Code on HTTPS port `3774` → `127.0.0.1:3773` and exports only the public root CA to `.devcontainer/persist/caddy/root.crt`. |

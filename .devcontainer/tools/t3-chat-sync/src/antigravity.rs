@@ -14,9 +14,9 @@ use uuid::Uuid;
 
 use crate::cli::default_home;
 use crate::protobuf::{
-    PbField, decode_fields, derive_cli_cid, derive_fork_cid, derive_ide_cid, derive_traj_id,
-    encode_fields, extract_file_uris_from_blob, rewrite_raw_summary,
-    set_trajectory_metadata_fields,
+    PbField, RawSummaryPatch, decode_fields, derive_cli_cid, derive_fork_cid, derive_ide_cid,
+    derive_traj_id, encode_fields, extract_file_uris_from_blob, extract_step_cascade_id,
+    extract_step_timestamp_secs, rewrite_raw_summary_patch, set_trajectory_metadata_fields,
 };
 use crate::signal::TimeBudget;
 use crate::state::{AntigravitySigCacheEntry, SyncState};
@@ -812,13 +812,14 @@ fn normalize_antigravity_conversation_db(
     Ok(())
 }
 
-fn copy_and_normalize_antigravity_db(
+fn copy_trimmed_and_normalize_antigravity_db(
     src_db: &Path,
     dst_db: &Path,
     cid: &str,
     project_id: Option<&str>,
     set_ide_source: bool,
     trajectory_id: Option<&str>,
+    max_step_count: Option<usize>,
 ) -> Result<(), String> {
     if let Some(parent) = dst_db.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -836,6 +837,55 @@ fn copy_and_normalize_antigravity_db(
         let src_con = open_sqlite_ro(src_db).map_err(|e| e.to_string())?;
         let mut tmp_con = open_sqlite_rw(&tmp_db, 10).map_err(|e| e.to_string())?;
         sqlite_backup_conn(&src_con, &mut tmp_con)?;
+        if let Some(keep_n) = max_step_count {
+            let step_cols: Vec<String> = tmp_con
+                .prepare("PRAGMA table_info(steps)")
+                .ok()
+                .and_then(|mut st| {
+                    st.query_map([], |r| r.get::<_, String>(1))
+                        .ok()
+                        .map(|rows| rows.flatten().collect())
+                })
+                .unwrap_or_default();
+            let has_idx = step_cols.iter().any(|c| c.eq_ignore_ascii_case("idx"));
+            if has_idx {
+                tmp_con
+                    .execute("DELETE FROM steps WHERE idx >= ?1", [keep_n as i64])
+                    .map_err(|e| e.to_string())?;
+            } else {
+                tmp_con
+                    .execute(
+                        "DELETE FROM steps WHERE rowid NOT IN (SELECT rowid FROM steps ORDER BY rowid LIMIT ?1)",
+                        [keep_n as i64],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            if step_cols.iter().any(|c| c.eq_ignore_ascii_case("status")) {
+                let _ = tmp_con.execute("UPDATE steps SET status = 3 WHERE status = 2", []);
+            }
+            for aux_table in [
+                "gen_metadata",
+                "executor_metadata",
+                "parent_references",
+                "battle_mode_infos",
+            ] {
+                let has_aux_idx: bool = tmp_con
+                    .prepare(&format!("PRAGMA table_info({aux_table})"))
+                    .ok()
+                    .and_then(|mut st| {
+                        st.query_map([], |r| r.get::<_, String>(1))
+                            .ok()
+                            .map(|rows| rows.flatten().any(|c| c.eq_ignore_ascii_case("idx")))
+                    })
+                    .unwrap_or(false);
+                if has_aux_idx {
+                    let _ = tmp_con.execute(
+                        &format!("DELETE FROM {aux_table} WHERE idx >= ?1"),
+                        [keep_n as i64],
+                    );
+                }
+            }
+        }
         let _ = normalize_antigravity_db_connection(
             &tmp_con,
             cid,
@@ -869,20 +919,130 @@ fn copy_and_normalize_antigravity_db(
     res
 }
 
-fn copy_annotation_file(
-    src_store: &AntigravityStore,
-    src_cid: &str,
+fn copy_and_normalize_antigravity_db(
+    src_db: &Path,
+    dst_db: &Path,
+    cid: &str,
+    project_id: Option<&str>,
+    set_ide_source: bool,
+    trajectory_id: Option<&str>,
+) -> Result<(), String> {
+    copy_trimmed_and_normalize_antigravity_db(
+        src_db,
+        dst_db,
+        cid,
+        project_id,
+        set_ide_source,
+        trajectory_id,
+        None,
+    )
+}
+
+fn escape_pbtxt_title(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    for ch in title.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' | '\r' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn rewrite_pbtxt_title(existing: &str, new_title: &str) -> String {
+    let escaped = escape_pbtxt_title(new_title);
+    let replacement = format!("title:\"{escaped}\"");
+    let bytes = existing.as_bytes();
+    let mut i = 0usize;
+    while i + 5 <= bytes.len() {
+        if &bytes[i..i + 5] == b"title" {
+            let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            if prev_ok {
+                let mut j = i + 5;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b':' {
+                    j += 1;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < bytes.len() && bytes[j] == b'"' {
+                        j += 1;
+                        let mut esc = false;
+                        while j < bytes.len() {
+                            let b = bytes[j];
+                            j += 1;
+                            if esc {
+                                esc = false;
+                            } else if b == b'\\' {
+                                esc = true;
+                            } else if b == b'"' {
+                                let mut out =
+                                    String::with_capacity(existing.len() + replacement.len());
+                                out.push_str(&existing[..i]);
+                                out.push_str(&replacement);
+                                out.push_str(&existing[j..]);
+                                return out;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    if existing.trim().is_empty() {
+        format!("{replacement}\n")
+    } else {
+        format!("{replacement}  {}", existing.trim_start())
+    }
+}
+
+fn write_annotation_file(
+    src: Option<(&AntigravityStore, &str)>,
     dst_store: &AntigravityStore,
     dst_cid: &str,
+    title_override: Option<&str>,
 ) -> bool {
-    let src_ann = src_store
-        .root
-        .join("annotations")
-        .join(format!("{src_cid}.pbtxt"));
     let dst_ann = dst_store
         .root
         .join("annotations")
         .join(format!("{dst_cid}.pbtxt"));
+    if is_symlink(&dst_ann) {
+        return false;
+    }
+    if let Some(new_title) = title_override.map(str::trim).filter(|s| !s.is_empty()) {
+        let base_text = if dst_ann.is_file() {
+            fs::read_to_string(&dst_ann).unwrap_or_default()
+        } else if let Some((s_store, s_cid)) = src {
+            let s_ann = s_store
+                .root
+                .join("annotations")
+                .join(format!("{s_cid}.pbtxt"));
+            if s_ann.is_file() && !is_symlink(&s_ann) {
+                fs::read_to_string(&s_ann).unwrap_or_default()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        let updated = rewrite_pbtxt_title(&base_text, new_title);
+        if atomic_write_file(&dst_ann, updated.as_bytes(), 0o600).is_ok() {
+            return true;
+        }
+        return false;
+    }
+    let Some((src_store, src_cid)) = src else {
+        return false;
+    };
+    let src_ann = src_store
+        .root
+        .join("annotations")
+        .join(format!("{src_cid}.pbtxt"));
     if !src_ann.is_file() || is_symlink(&src_ann) {
         return false;
     }
@@ -897,6 +1057,173 @@ fn copy_annotation_file(
         return true;
     }
     false
+}
+
+fn copy_annotation_file(
+    src_store: &AntigravityStore,
+    src_cid: &str,
+    dst_store: &AntigravityStore,
+    dst_cid: &str,
+) -> bool {
+    write_annotation_file(Some((src_store, src_cid)), dst_store, dst_cid, None)
+}
+
+#[derive(Debug, Clone)]
+struct FusedIdeDivergence {
+    /// Exclusive `idx` upper bound (when `steps` has an `idx` column) or row count limit.
+    trim_threshold: usize,
+    /// Actual number of steps in the extracted IDE branch prefix.
+    step_count: usize,
+    last_foreign_user_idx: usize,
+    prefix_sha: String,
+    last_step_mtime: Option<f64>,
+}
+
+/// Detect when a T3-backed Antigravity CLI `.db` already had diverged Antigravity IDE turns
+/// merged into it by an earlier sync (so T3's `statev2.sqlite` event log never recorded those
+/// IDE turns).
+///
+/// Detection requires:
+/// 1. At least one `USER_INPUT` step (`step_type == 14`) originating from `cli_cid` itself
+///    (`metadata.f20.f4 == cli_cid` — NEVER triggered by foreign CIDs so a recovered fork that
+///    later gets T3 turns never re-triggers as a duplicate-of-duplicate).
+/// 2. At least one subsequent `USER_INPUT` step originating from a DIFFERENT `cascade_id`
+///    without `<t3_code_instructions>`.
+///
+/// Returns the exact prefix `[0..ide_branch_end_idx)` ending right before the next `cli_cid`
+/// turn (or end of DB), together with its exact `steps_sha256` prefix hash for deterministic,
+/// state-reset-safe fork UUIDs.
+fn detect_fused_ide_divergence(db_path: &Path, cli_cid: &str) -> Option<FusedIdeDivergence> {
+    if !db_path.is_file() || cli_cid.is_empty() {
+        return None;
+    }
+    let con = open_sqlite_ro(db_path).ok()?;
+    let step_cols: Vec<String> = con
+        .prepare("PRAGMA table_info(steps)")
+        .ok()?
+        .query_map([], |r| r.get::<_, String>(1))
+        .ok()?
+        .flatten()
+        .collect();
+    let has_idx = step_cols.iter().any(|c| c.eq_ignore_ascii_case("idx"));
+    let has_meta = step_cols.iter().any(|c| c.eq_ignore_ascii_case("metadata"));
+    let has_payload = step_cols
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case("step_payload"));
+    if !has_meta && !has_payload {
+        return None;
+    }
+
+    let idx_expr = if has_idx { "idx" } else { "rowid" };
+    let meta_expr = if has_meta { "metadata" } else { "NULL" };
+    let payload_expr = if has_payload { "step_payload" } else { "NULL" };
+    let total_steps: usize = con
+        .query_row("SELECT COUNT(*) FROM steps", [], |r| r.get::<_, i64>(0))
+        .ok()?
+        .max(0) as usize;
+    if total_steps == 0 {
+        return None;
+    }
+
+    let user_sql = format!(
+        "SELECT {idx_expr}, {meta_expr}, {payload_expr} \
+         FROM steps WHERE step_type = 14 ORDER BY {idx_expr}"
+    );
+    let mut stmt = con.prepare(&user_sql).ok()?;
+    let mut rows = stmt.query([]).ok()?;
+
+    let mut seen_own_cli = false;
+    let mut last_foreign_user_idx: Option<usize> = None;
+    let mut ide_branch_end_idx: Option<usize> = None;
+
+    while let Some(row) = rows.next().ok()? {
+        let step_idx = row.get::<_, i64>(0).ok()?.max(0) as usize;
+        let meta_bytes: Vec<u8> = match row.get_ref(1).ok()? {
+            ValueRef::Blob(b) | ValueRef::Text(b) => b.to_vec(),
+            _ => Vec::new(),
+        };
+        let payload_bytes: Vec<u8> = match row.get_ref(2).ok()? {
+            ValueRef::Blob(b) | ValueRef::Text(b) => b.to_vec(),
+            _ => Vec::new(),
+        };
+        let step_cid = extract_step_cascade_id(&meta_bytes, &payload_bytes);
+        let has_t3_inst = payload_bytes
+            .windows(b"<t3_code_instructions>".len())
+            .any(|w| w == b"<t3_code_instructions>");
+        if step_cid.as_deref() == Some(cli_cid) {
+            if last_foreign_user_idx.is_some() && ide_branch_end_idx.is_none() {
+                ide_branch_end_idx = Some(step_idx);
+            }
+            seen_own_cli = true;
+        } else if seen_own_cli
+            && let Some(ref sc) = step_cid
+            && sc != cli_cid
+            && !has_t3_inst
+        {
+            last_foreign_user_idx = Some(step_idx);
+            ide_branch_end_idx = None;
+        }
+    }
+    drop(rows);
+    drop(stmt);
+
+    let last_foreign = last_foreign_user_idx?;
+    let trim_threshold = match ide_branch_end_idx {
+        Some(idx) => idx,
+        None if has_idx => con
+            .query_row("SELECT COALESCE(MAX(idx), -1) + 1 FROM steps", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .ok()?
+            .max(0) as usize,
+        None => total_steps,
+    };
+    if trim_threshold == 0 {
+        return None;
+    }
+
+    // Compute exact `steps_sha256` over the trimmed prefix matching
+    // `inspect_antigravity_db_uncached` byte-for-byte.
+    let hash_sql = if has_idx {
+        "SELECT * FROM steps WHERE idx < ?1 ORDER BY rowid"
+    } else {
+        "SELECT * FROM steps ORDER BY rowid LIMIT ?1"
+    };
+    let mut hstmt = con.prepare(hash_sql).ok()?;
+    let col_count = hstmt.column_count();
+    let meta_col_pos = hstmt
+        .column_names()
+        .iter()
+        .position(|c| c.eq_ignore_ascii_case("metadata"));
+    let mut hasher = Sha256::new();
+    let mut last_step_mtime: Option<f64> = None;
+    let mut hrows = hstmt.query([trim_threshold as i64]).ok()?;
+    let mut counted = 0usize;
+    while let Some(row) = hrows.next().ok()? {
+        counted += 1;
+        for c_idx in 0..col_count {
+            let vref = row.get_ref(c_idx).unwrap_or(ValueRef::Null);
+            hash_sqlite_value(&mut hasher, vref);
+            if Some(c_idx) == meta_col_pos
+                && let ValueRef::Blob(b) = vref
+                && let Some(ts) = extract_step_timestamp_secs(b)
+            {
+                last_step_mtime = Some(ts);
+            }
+        }
+    }
+    if counted == 0 {
+        return None;
+    }
+    let prefix_sha = hex_encode(&hasher.finalize())[..32].to_string();
+
+    Some(FusedIdeDivergence {
+        trim_threshold,
+        step_count: counted,
+        last_foreign_user_idx: last_foreign,
+        prefix_sha,
+        last_step_mtime,
+    })
 }
 
 fn remove_antigravity_conversation(store: &AntigravityStore, cid: &str) {
@@ -1039,7 +1366,14 @@ fn copy_brain_dir(src_brain: &Path, dst_brain: &Path) {
     walk_copy(src_brain, dst_brain);
 }
 
-fn upsert_antigravity_summary(
+#[derive(Debug, Default, Clone, Copy)]
+struct SummaryUpsertMeta {
+    last_user_step_idx: Option<usize>,
+    set_idle_status: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn upsert_antigravity_summary_with_meta(
     dst_store: &AntigravityStore,
     src_cols: &[String],
     src_schema: &[String],
@@ -1047,6 +1381,7 @@ fn upsert_antigravity_summary(
     target_cid: Option<&str>,
     project_id: Option<&str>,
     trajectory_id: Option<&str>,
+    meta: SummaryUpsertMeta,
 ) -> Result<Option<Vec<u8>>, String> {
     let db_path = dst_store.root.join("conversation_summaries.db");
     if let Some(parent) = db_path.parent() {
@@ -1112,22 +1447,51 @@ fn upsert_antigravity_summary(
     if is_ide && common_cols.iter().any(|c| c == "source") {
         out_record.insert("source".to_string(), SqlCell::Text(String::new()));
     }
+    if meta.set_idle_status {
+        if common_cols.iter().any(|c| c == "status") {
+            out_record.insert(
+                "status".to_string(),
+                SqlCell::Text("CASCADE_RUN_STATUS_IDLE".to_string()),
+            );
+        }
+        if common_cols.iter().any(|c| c == "not_fully_idle") {
+            out_record.insert("not_fully_idle".to_string(), SqlCell::Int(0));
+        }
+    }
+
+    let rec_title = out_record
+        .get("title")
+        .and_then(SqlCell::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let rec_step_count = out_record
+        .get("step_count")
+        .and_then(SqlCell::as_i64)
+        .filter(|&n| n >= 0)
+        .map(|n| n as usize);
 
     let mut new_raw: Option<Vec<u8>> = None;
     if common_cols.iter().any(|c| c == "raw_summary")
         && let Some(raw_bytes) = out_record.get("raw_summary").and_then(SqlCell::as_blob)
         && !raw_bytes.is_empty()
     {
-        let rewritten = rewrite_raw_summary(
+        let rewritten = rewrite_raw_summary_patch(
             raw_bytes,
-            project_id,
-            is_ide,
-            if effective_cid.is_empty() {
-                None
-            } else {
-                Some(effective_cid.as_str())
+            &RawSummaryPatch {
+                project_id,
+                clear_cli_source: is_ide,
+                root_conversation_id: if effective_cid.is_empty() {
+                    None
+                } else {
+                    Some(effective_cid.as_str())
+                },
+                trajectory_id,
+                title: rec_title.as_deref(),
+                step_count: rec_step_count,
+                last_user_step_idx: meta.last_user_step_idx,
+                set_idle_status: meta.set_idle_status,
             },
-            trajectory_id,
         )
         .unwrap_or_else(|_| raw_bytes.to_vec());
         new_raw = Some(rewritten.clone());
@@ -1153,6 +1517,27 @@ fn upsert_antigravity_summary(
     con.execute(&sql, param_refs.as_slice())
         .map_err(|e| e.to_string())?;
     Ok(new_raw)
+}
+
+fn upsert_antigravity_summary(
+    dst_store: &AntigravityStore,
+    src_cols: &[String],
+    src_schema: &[String],
+    record: &SummaryRecord,
+    target_cid: Option<&str>,
+    project_id: Option<&str>,
+    trajectory_id: Option<&str>,
+) -> Result<Option<Vec<u8>>, String> {
+    upsert_antigravity_summary_with_meta(
+        dst_store,
+        src_cols,
+        src_schema,
+        record,
+        target_cid,
+        project_id,
+        trajectory_id,
+        SummaryUpsertMeta::default(),
+    )
 }
 
 fn read_annotation_title(store: &AntigravityStore, cid: &str) -> String {
@@ -1816,15 +2201,20 @@ pub fn sync_antigravity_stores(
     let mut t3_run_backed_cids: HashSet<String> = HashSet::new();
     let mut t3_native_titles: HashMap<String, String> = HashMap::new();
     for ((_, native_id), info) in &t3_by_native {
-        if info.is_current_native {
-            if info.total_runs > 0 {
-                t3_run_backed_cids.insert(native_id.clone());
-            }
-            if !info.title.is_empty() && info.title != "(untitled)" {
-                t3_native_titles
-                    .entry(native_id.clone())
-                    .or_insert_with(|| info.title.clone());
-            }
+        if info.total_runs > 0 || !info.is_current_native {
+            t3_run_backed_cids.insert(native_id.clone());
+        }
+        if info.is_current_native && !info.title.is_empty() && info.title != "(untitled)" {
+            t3_native_titles
+                .entry(native_id.clone())
+                .or_insert_with(|| info.title.clone());
+        }
+    }
+    for ((_, native_id), info) in &t3_by_native {
+        if !info.is_current_native && !info.title.is_empty() && info.title != "(untitled)" {
+            t3_native_titles
+                .entry(native_id.clone())
+                .or_insert_with(|| info.title.clone());
         }
     }
 
@@ -1840,6 +2230,14 @@ pub fn sync_antigravity_stores(
         .unwrap_or_default();
     let mut ag_forked_cli: Map<String, Value> = state
         .object_section("antigravity_forked_cli_cids")
+        .cloned()
+        .unwrap_or_default();
+    let mut ag_recovered_forks: Map<String, Value> = state
+        .object_section("antigravity_recovered_forks")
+        .cloned()
+        .unwrap_or_default();
+    let mut ag_fused_checked: Map<String, Value> = state
+        .object_section("antigravity_fused_checked")
         .cloned()
         .unwrap_or_default();
 
@@ -2584,14 +2982,24 @@ pub fn sync_antigravity_stores(
                         &p.store.root.join("brain").join(&p.cid),
                         &p.store.root.join("brain").join(&pb.effective_src_cid),
                     );
-                    copy_annotation_file(&p.store, &p.cid, &p.store, &pb.effective_src_cid);
+                    write_annotation_file(
+                        Some((&p.store, &p.cid)),
+                        &p.store,
+                        &pb.effective_src_cid,
+                        if pb.is_legacy_evacuation {
+                            None
+                        } else {
+                            Some(&pb.fork_title)
+                        },
+                    );
                     if !pb.b_cols.is_empty() && !is_synthetic_summary(&pb.b_rec) {
                         let mut ev_rec = pb.b_rec.clone();
+                        ev_rec.insert("step_count".to_string(), SqlCell::Int(pb.sig.0 as i64));
                         if !pb.is_legacy_evacuation {
                             ev_rec
                                 .insert("title".to_string(), SqlCell::Text(pb.fork_title.clone()));
                         }
-                        if let Ok(Some(new_raw)) = upsert_antigravity_summary(
+                        if let Ok(Some(new_raw)) = upsert_antigravity_summary_with_meta(
                             &p.store,
                             &pb.b_cols,
                             &pb.b_schema,
@@ -2599,6 +3007,10 @@ pub fn sync_antigravity_stores(
                             Some(&pb.effective_src_cid),
                             target_project_id.as_deref(),
                             Some(&new_traj),
+                            SummaryUpsertMeta {
+                                last_user_step_idx: None,
+                                set_idle_status: true,
+                            },
                         ) && p_is_ide
                         {
                             hub_updates_by_store
@@ -2690,17 +3102,21 @@ pub fn sync_antigravity_stores(
                             &src.store.root.join("brain").join(&pb.effective_src_cid),
                             &dst_store.root.join("brain").join(&dst_fork_cid),
                         );
-                        copy_annotation_file(
-                            &src.store,
-                            &pb.effective_src_cid,
+                        write_annotation_file(
+                            Some((&src.store, &pb.effective_src_cid)),
                             dst_store,
                             &dst_fork_cid,
+                            Some(&pb.fork_title),
                         );
                         if !pb.b_cols.is_empty() && !is_synthetic_summary(&pb.b_rec) {
                             let mut fork_rec = pb.b_rec.clone();
                             fork_rec
                                 .insert("title".to_string(), SqlCell::Text(pb.fork_title.clone()));
-                            if let Ok(Some(new_raw)) = upsert_antigravity_summary(
+                            fork_rec.insert(
+                                "step_count".to_string(),
+                                SqlCell::Int(written_sig.0 as i64),
+                            );
+                            if let Ok(Some(new_raw)) = upsert_antigravity_summary_with_meta(
                                 dst_store,
                                 &pb.b_cols,
                                 &pb.b_schema,
@@ -2708,6 +3124,10 @@ pub fn sync_antigravity_stores(
                                 Some(&dst_fork_cid),
                                 target_project_id.as_deref(),
                                 Some(&dst_traj),
+                                SummaryUpsertMeta {
+                                    last_user_step_idx: None,
+                                    set_idle_status: true,
+                                },
                             ) && dst_is_ide
                             {
                                 hub_updates_by_store
@@ -2726,6 +3146,60 @@ pub fn sync_antigravity_stores(
 
                 if !fork_targets.is_empty() {
                     if !opts.dry_run {
+                        // Also label the surviving IDE-side source copy (SQL + raw_summary +
+                        // agyhub proto + annotation) so Antigravity IDE clearly distinguishes
+                        // both forked branches instead of showing generic T3 instruction titles.
+                        for &i in &pb.indices {
+                            if pb.evacuate_indices.contains(&i) {
+                                continue;
+                            }
+                            let p = &present[i];
+                            if !is_antigravity_ide_store(&p.store)
+                                || !dest_labels.contains(&p.store.label)
+                            {
+                                continue;
+                            }
+                            write_annotation_file(
+                                Some((&p.store, &p.cid)),
+                                &p.store,
+                                &p.cid,
+                                Some(&pb.fork_title),
+                            );
+                            if !pb.b_cols.is_empty() && !is_synthetic_summary(&pb.b_rec) {
+                                let mut src_fork_rec = pb.b_rec.clone();
+                                src_fork_rec.insert(
+                                    "title".to_string(),
+                                    SqlCell::Text(pb.fork_title.clone()),
+                                );
+                                src_fork_rec
+                                    .insert("step_count".to_string(), SqlCell::Int(p.sig.0 as i64));
+                                let p_traj = read_trajectory_meta(
+                                    &p.store
+                                        .root
+                                        .join("conversations")
+                                        .join(format!("{}.db", p.cid)),
+                                )
+                                .0;
+                                if let Ok(Some(new_raw)) = upsert_antigravity_summary_with_meta(
+                                    &p.store,
+                                    &pb.b_cols,
+                                    &pb.b_schema,
+                                    &src_fork_rec,
+                                    Some(&p.cid),
+                                    target_project_id.as_deref(),
+                                    p_traj.as_deref(),
+                                    SummaryUpsertMeta {
+                                        last_user_step_idx: None,
+                                        set_idle_status: true,
+                                    },
+                                ) {
+                                    hub_updates_by_store
+                                        .entry(p.store.label.clone())
+                                        .or_default()
+                                        .insert(p.cid.clone(), new_raw);
+                                }
+                            }
+                        }
                         if let (Some(ide_id), Some(cli_id)) =
                             (&pb.branch_ide_cid, &pb.branch_cli_cid)
                         {
@@ -2905,25 +3379,57 @@ pub fn sync_antigravity_stores(
                 let wsig = inspect_antigravity_db_uncached(&dst_db, None, false)
                     .map(|d| d.sig())
                     .unwrap_or_else(|_| win.sig.clone());
-                written_sigs.insert(dst_store.label.clone(), wsig);
+                written_sigs.insert(dst_store.label.clone(), wsig.clone());
                 copy_brain_dir(
                     &win.store.root.join("brain").join(&win.cid),
                     &dst_store.root.join("brain").join(&dst_target_cid),
                 );
-                if let Some((a_store, a_cid)) = ann_source {
-                    copy_annotation_file(a_store, a_cid, dst_store, &dst_target_cid);
+                let dst_is_ide = is_antigravity_ide_store(dst_store);
+                let preferred_t3_title = t3_native_titles
+                    .get(&lc.cli_cid)
+                    .filter(|t| !is_generic_t3_instruction_title(t))
+                    .map(String::as_str);
+                let sum_title = summary_rec
+                    .get("title")
+                    .and_then(SqlCell::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let ide_title_override = if dst_is_ide
+                    && (sum_title.is_empty() || is_generic_t3_instruction_title(sum_title))
+                {
+                    preferred_t3_title
+                } else {
+                    None
+                };
+                if ann_source.is_some() || ide_title_override.is_some() {
+                    write_annotation_file(
+                        ann_source,
+                        dst_store,
+                        &dst_target_cid,
+                        ide_title_override,
+                    );
                 }
                 if !summary_cols.is_empty() && !is_synthetic_summary(&summary_rec) {
-                    match upsert_antigravity_summary(
+                    let mut dst_summary_rec = summary_rec.clone();
+                    dst_summary_rec.insert("step_count".to_string(), SqlCell::Int(wsig.0 as i64));
+                    if let Some(t_ov) = ide_title_override {
+                        dst_summary_rec
+                            .insert("title".to_string(), SqlCell::Text(t_ov.to_string()));
+                    }
+                    match upsert_antigravity_summary_with_meta(
                         dst_store,
                         &summary_cols,
                         &summary_schema,
-                        &summary_rec,
+                        &dst_summary_rec,
                         Some(&dst_target_cid),
                         target_project_id.as_deref(),
                         dst_traj_id.as_deref(),
+                        SummaryUpsertMeta {
+                            last_user_step_idx: None,
+                            set_idle_status: true,
+                        },
                     ) {
-                        Ok(Some(new_raw)) if is_antigravity_ide_store(dst_store) => {
+                        Ok(Some(new_raw)) if dst_is_ide => {
                             hub_updates_by_store
                                 .entry(dst_store.label.clone())
                                 .or_default()
@@ -3025,6 +3531,26 @@ pub fn sync_antigravity_stores(
                         .map(str::trim)
                         .unwrap_or("")
                         != store.app_data_dir);
+            let preferred_t3_title = t3_native_titles
+                .get(&lc.cli_cid)
+                .filter(|t| !is_generic_t3_instruction_title(t))
+                .map(String::as_str);
+            let cur_title = cur_rec
+                .get("title")
+                .and_then(SqlCell::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let cur_ann_title = if is_ide {
+                read_annotation_title(store, &s_cid)
+            } else {
+                String::new()
+            };
+            let needs_title_fix = is_ide
+                && preferred_t3_title.is_some()
+                && (cur_title.is_empty()
+                    || is_generic_t3_instruction_title(cur_title)
+                    || (!cur_ann_title.is_empty()
+                        && is_generic_t3_instruction_title(&cur_ann_title)));
             let needs_annotation = ann_source.is_some_and(|(a_store, _)| {
                 a_store.label != store.label && {
                     let ann = store
@@ -3034,38 +3560,51 @@ pub fn sync_antigravity_stores(
                     !(ann.is_file() && fs::metadata(&ann).is_ok_and(|m| m.size() > 0))
                 }
             });
-            if !(needs_project_fix || needs_ide_source_fix || needs_annotation) {
+            if !(needs_project_fix || needs_ide_source_fix || needs_title_fix || needs_annotation) {
                 continue;
             }
             normalized_this_cid = true;
             if !opts.dry_run {
-                if needs_project_fix || needs_ide_source_fix {
+                if needs_project_fix || needs_ide_source_fix || needs_title_fix {
                     let pid_arg = if needs_project_fix {
                         target_project_id.as_deref()
                     } else {
                         None
                     };
-                    if let Err(e) = normalize_antigravity_conversation_db(
-                        &cur_db,
-                        &s_cid,
-                        pid_arg,
-                        needs_ide_source_fix,
-                        None,
-                    ) {
+                    if (needs_project_fix || needs_ide_source_fix)
+                        && let Err(e) = normalize_antigravity_conversation_db(
+                            &cur_db,
+                            &s_cid,
+                            pid_arg,
+                            needs_ide_source_fix,
+                            None,
+                        )
+                    {
                         warnings.push(format!(
                             "Failed normalizing metadata for {s_cid} in {}: {e}",
                             store.label
                         ));
                         continue;
                     }
-                    if let Ok(Some(new_raw)) = upsert_antigravity_summary(
+                    let mut norm_rec = cur_rec.clone();
+                    if let Some(p_sig) = present_sig_by_label.get(store.label.as_str()) {
+                        norm_rec.insert("step_count".to_string(), SqlCell::Int(p_sig.0 as i64));
+                    }
+                    if needs_title_fix && let Some(t3_t) = preferred_t3_title {
+                        norm_rec.insert("title".to_string(), SqlCell::Text(t3_t.to_string()));
+                    }
+                    if let Ok(Some(new_raw)) = upsert_antigravity_summary_with_meta(
                         store,
                         &cur_data.cols,
                         &cur_data.schema_sql,
-                        cur_rec,
+                        &norm_rec,
                         Some(&s_cid),
                         pid_arg,
                         None,
+                        SummaryUpsertMeta {
+                            last_user_step_idx: None,
+                            set_idle_status: true,
+                        },
                     ) && is_ide
                     {
                         hub_updates_by_store
@@ -3074,7 +3613,9 @@ pub fn sync_antigravity_stores(
                             .insert(s_cid.clone(), new_raw);
                     }
                 }
-                if needs_annotation && let Some((a_store, a_cid)) = ann_source {
+                if needs_title_fix {
+                    write_annotation_file(Some((store, &s_cid)), store, &s_cid, preferred_t3_title);
+                } else if needs_annotation && let Some((a_store, a_cid)) = ann_source {
                     copy_annotation_file(a_store, a_cid, store, &s_cid);
                 }
             }
@@ -3188,6 +3729,228 @@ pub fn sync_antigravity_stores(
                 }
             }
         }
+        // Recover already-fused IDE divergence inside a T3-backed CLI DB:
+        // If an earlier sync (before `winner_overwrites_t3_backed_cli`) merged Antigravity IDE
+        // turns into a T3-owned CLI session after T3 had already started running on it, T3 Code's
+        // `statev2.sqlite` event log never recorded those IDE turns. Extract the exact IDE branch
+        // prefix into a deterministic forked `(rec_ide_cid, rec_cli_cid)` pair so BOTH T3 Code
+        // and Antigravity IDE show the forked IDE branch without duplicating future syncs.
+        if let Some(cli_p) = present.iter().find(|p| !is_antigravity_ide_store(&p.store))
+            && t3_run_backed_cids.contains(&cli_p.cid)
+            && lc.ide_cid != lc.cli_cid
+        {
+            let already_checked_sha = ag_fused_checked.get(&cli_p.cid).and_then(Value::as_str);
+            if already_checked_sha != Some(cli_p.sig.1.as_str()) {
+                let cli_db = cli_p
+                    .store
+                    .root
+                    .join("conversations")
+                    .join(format!("{}.db", cli_p.cid));
+                if let Some(fused) = detect_fused_ide_divergence(&cli_db, &cli_p.cid) {
+                    let rec_cli_cid = derive_fork_cid("cli-fused", &cli_p.cid, &fused.prefix_sha);
+                    let rec_ide_cid = derive_ide_cid(&rec_cli_cid);
+                    let recovery_key = format!("{}::{}", cli_p.cid, fused.prefix_sha);
+                    let already_exists = ag_recovered_forks.contains_key(&recovery_key)
+                        || t3_by_native.keys().any(|(_, nid)| nid == &rec_cli_cid)
+                        || stores.iter().any(|s| {
+                            let c = if is_antigravity_ide_store(s) {
+                                &rec_ide_cid
+                            } else {
+                                &rec_cli_cid
+                            };
+                            s.root
+                                .join("conversations")
+                                .join(format!("{c}.db"))
+                                .is_file()
+                        });
+                    if already_exists {
+                        if !opts.dry_run {
+                            ag_recovered_forks.entry(recovery_key).or_insert_with(|| {
+                                json!({
+                                    "cli_cid": rec_cli_cid,
+                                    "ide_cid": rec_ide_cid,
+                                    "step_count": fused.step_count,
+                                })
+                            });
+                            ag_fused_checked
+                                .insert(cli_p.cid.clone(), Value::String(cli_p.sig.1.clone()));
+                        }
+                    } else {
+                        let base_title = t3_native_titles
+                            .get(&cli_p.cid)
+                            .filter(|t| !is_generic_t3_instruction_title(t))
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                if is_generic_t3_instruction_title(&display_title) {
+                                    "(untitled)".to_string()
+                                } else {
+                                    display_title.clone()
+                                }
+                            });
+                        let fork_title = if base_title.contains("(antigravity-ide)") {
+                            base_title
+                        } else {
+                            format!("{base_title} (antigravity-ide)")
+                        };
+                        let (r_cols, r_schema, mut rec_summary) = select_summary_payload(
+                            &cli_p.store,
+                            &cli_p.rec,
+                            &(fused.step_count, fused.prefix_sha.clone()),
+                            &present,
+                        );
+                        rec_summary.insert("title".to_string(), SqlCell::Text(fork_title.clone()));
+                        rec_summary.insert(
+                            "step_count".to_string(),
+                            SqlCell::Int(fused.step_count as i64),
+                        );
+                        if let Some(ts) = fused.last_step_mtime {
+                            rec_summary.insert(
+                                "last_modified_time".to_string(),
+                                SqlCell::Text(iso_from_mtime(ts)),
+                            );
+                        }
+                        let mut rec_targets: Vec<String> = Vec::new();
+                        let mut rec_saved_by_root: HashMap<String, (String, (usize, String))> =
+                            HashMap::new();
+                        for dst_store in &dest_stores {
+                            let dst_is_ide = is_antigravity_ide_store(dst_store);
+                            let dst_cid = if dst_is_ide {
+                                &rec_ide_cid
+                            } else {
+                                &rec_cli_cid
+                            };
+                            if !opts.dry_run {
+                                let dst_db = dst_store
+                                    .root
+                                    .join("conversations")
+                                    .join(format!("{dst_cid}.db"));
+                                let dst_traj = derive_traj_id(dst_cid);
+                                if let Err(e) = copy_trimmed_and_normalize_antigravity_db(
+                                    &cli_db,
+                                    &dst_db,
+                                    dst_cid,
+                                    target_project_id.as_deref(),
+                                    dst_is_ide,
+                                    Some(&dst_traj),
+                                    Some(fused.trim_threshold),
+                                ) {
+                                    warnings.push(format!(
+                                        "Failed recovering fused IDE fork {} -> {dst_cid} ({}): {e}",
+                                        cli_p.cid, dst_store.label
+                                    ));
+                                    continue;
+                                }
+                                let written_sig =
+                                    inspect_antigravity_db_uncached(&dst_db, None, false)
+                                        .map(|d| d.sig())
+                                        .unwrap_or_else(|_| {
+                                            (fused.step_count, fused.prefix_sha.clone())
+                                        });
+                                copy_brain_dir(
+                                    &cli_p.store.root.join("brain").join(&cli_p.cid),
+                                    &dst_store.root.join("brain").join(dst_cid),
+                                );
+                                write_annotation_file(
+                                    ann_source,
+                                    dst_store,
+                                    dst_cid,
+                                    Some(&fork_title),
+                                );
+                                if !r_cols.is_empty() && !is_synthetic_summary(&rec_summary) {
+                                    let mut dst_rec = rec_summary.clone();
+                                    dst_rec.insert(
+                                        "step_count".to_string(),
+                                        SqlCell::Int(written_sig.0 as i64),
+                                    );
+                                    if let Ok(Some(new_raw)) = upsert_antigravity_summary_with_meta(
+                                        dst_store,
+                                        &r_cols,
+                                        &r_schema,
+                                        &dst_rec,
+                                        Some(dst_cid),
+                                        target_project_id.as_deref(),
+                                        Some(&dst_traj),
+                                        SummaryUpsertMeta {
+                                            last_user_step_idx: Some(fused.last_foreign_user_idx),
+                                            set_idle_status: true,
+                                        },
+                                    ) && dst_is_ide
+                                    {
+                                        hub_updates_by_store
+                                            .entry(dst_store.label.clone())
+                                            .or_default()
+                                            .insert(dst_cid.clone(), new_raw);
+                                    }
+                                }
+                                rec_saved_by_root.insert(
+                                    dst_store.root.to_string_lossy().into_owned(),
+                                    (dst_cid.clone(), written_sig),
+                                );
+                            }
+                            rec_targets.push(dst_store.label.clone());
+                        }
+                        if !rec_targets.is_empty() {
+                            if !opts.dry_run {
+                                ag_links.insert(rec_ide_cid.clone(), rec_cli_cid.clone());
+                                ag_forked_cli.insert(
+                                    rec_cli_cid.clone(),
+                                    json!({
+                                        "origin_cid": lc.ide_cid,
+                                        "origin_cli_cid": cli_p.cid,
+                                        "title": fork_title,
+                                        "recovered_fused": true,
+                                    }),
+                                );
+                                ag_recovered_forks.insert(
+                                    recovery_key,
+                                    json!({
+                                        "cli_cid": rec_cli_cid,
+                                        "ide_cid": rec_ide_cid,
+                                        "step_count": fused.step_count,
+                                        "title": fork_title,
+                                    }),
+                                );
+                                let b_entry = ag_state
+                                    .entry(rec_cli_cid.clone())
+                                    .or_insert_with(|| Value::Object(Map::new()));
+                                if let Some(map) = b_entry.as_object_mut() {
+                                    let lm = rec_summary
+                                        .get("last_modified_time")
+                                        .and_then(SqlCell::as_str)
+                                        .unwrap_or("");
+                                    for (root_str, (saved_cid, saved_sig)) in &rec_saved_by_root {
+                                        map.insert(
+                                            root_str.clone(),
+                                            json!({
+                                                "cid": saved_cid,
+                                                "step_count": saved_sig.0,
+                                                "steps_sha256": saved_sig.1,
+                                                "last_modified_time": lm,
+                                            }),
+                                        );
+                                    }
+                                }
+                                ag_fused_checked
+                                    .insert(cli_p.cid.clone(), Value::String(cli_p.sig.1.clone()));
+                            }
+                            forked.push(json!({
+                                "original_conversation_id": cli_p.cid,
+                                "cli_conversation_id": rec_cli_cid,
+                                "ide_conversation_id": rec_ide_cid,
+                                "new_conversation_id": rec_cli_cid,
+                                "title": fork_title,
+                                "from": cli_p.store.label,
+                                "to": rec_targets,
+                                "step_count": fused.step_count,
+                                "recovered_fused_divergence": true,
+                            }));
+                        }
+                    }
+                } else if !opts.dry_run {
+                    ag_fused_checked.insert(cli_p.cid.clone(), Value::String(cli_p.sig.1.clone()));
+                }
+            }
+        }
     }
 
     // Flush hub summaries and sync state (including updated sig_cache!).
@@ -3218,6 +3981,19 @@ pub fn sync_antigravity_stores(
             state.root.insert(
                 "antigravity_forked_cli_cids".to_string(),
                 Value::Object(ag_forked_cli),
+            );
+        }
+        if !ag_recovered_forks.is_empty() || state.root.contains_key("antigravity_recovered_forks")
+        {
+            state.root.insert(
+                "antigravity_recovered_forks".to_string(),
+                Value::Object(ag_recovered_forks),
+            );
+        }
+        if !ag_fused_checked.is_empty() || state.root.contains_key("antigravity_fused_checked") {
+            state.root.insert(
+                "antigravity_fused_checked".to_string(),
+                Value::Object(ag_fused_checked),
             );
         }
         state.save_ag_sig_cache(&sig_cache);

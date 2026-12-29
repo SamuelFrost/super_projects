@@ -809,15 +809,20 @@ pub fn sync_cursor_stores(
     let mut t3_run_backed_sids: HashSet<String> = HashSet::new();
     let mut t3_native_titles: HashMap<String, String> = HashMap::new();
     for ((_, native_id), info) in &t3_by_native {
-        if info.is_current_native {
-            if info.total_runs > 0 {
-                t3_run_backed_sids.insert(native_id.clone());
-            }
-            if !info.title.is_empty() && info.title != "(untitled)" {
-                t3_native_titles
-                    .entry(native_id.clone())
-                    .or_insert_with(|| info.title.clone());
-            }
+        if info.total_runs > 0 || !info.is_current_native {
+            t3_run_backed_sids.insert(native_id.clone());
+        }
+        if info.is_current_native && !info.title.is_empty() && info.title != "(untitled)" {
+            t3_native_titles
+                .entry(native_id.clone())
+                .or_insert_with(|| info.title.clone());
+        }
+    }
+    for ((_, native_id), info) in &t3_by_native {
+        if !info.is_current_native && !info.title.is_empty() && info.title != "(untitled)" {
+            t3_native_titles
+                .entry(native_id.clone())
+                .or_insert_with(|| info.title.clone());
         }
     }
 

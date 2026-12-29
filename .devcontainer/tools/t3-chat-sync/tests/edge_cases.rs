@@ -25,7 +25,11 @@ use t3_chat_sync::antigravity::{
 use t3_chat_sync::cursor::{
     CursorSyncOptions, cursor_cwd_md5, decode_cursor_store_db, sync_cursor_stores,
 };
-use t3_chat_sync::protobuf::{PbField, derive_cli_cid, derive_ide_cid, encode_fields};
+use t3_chat_sync::protobuf::{
+    PbField, RawSummaryPatch, decode_fields, decode_varint, derive_cli_cid, derive_ide_cid,
+    encode_fields, encode_varint, extract_step_cascade_id, extract_step_timestamp_secs,
+    rewrite_raw_summary_patch,
+};
 use t3_chat_sync::t3_db::read_t3_provider_thread_info;
 use t3_chat_sync::util::{hex_encode, set_path_times_ns};
 
@@ -222,9 +226,32 @@ fn upsert_ag_summary(
     ]);
     let mut raw_fields = vec![
         PbField {
+            field_num: 1,
+            wire_type: 2,
+            raw: title.as_bytes().to_vec(),
+        },
+        PbField {
+            field_num: 2,
+            wire_type: 0,
+            raw: {
+                let mut v = Vec::new();
+                encode_varint(step_count.max(0) as u64, &mut v);
+                v
+            },
+        },
+        PbField {
             field_num: 4,
             wire_type: 2,
             raw: format!("traj-{cid}").into_bytes(),
+        },
+        PbField {
+            field_num: 15,
+            wire_type: 2,
+            raw: encode_fields(&[PbField {
+                field_num: 1,
+                wire_type: 2,
+                raw: title.as_bytes().to_vec(),
+            }]),
         },
         PbField {
             field_num: 17,
@@ -3734,6 +3761,883 @@ fn test_e2e_cursor_cli_continuation_of_t3_handoff_thread_forks_into_two_t3_threa
     let (iss, rev) = parse_auth_log(&auth_log);
     assert_eq!(iss.len(), 1);
     assert_eq!(iss, rev);
+
+    *stop_flag.lock().unwrap() = true;
+    let _ = srv_handle.join();
+}
+
+fn read_summary_title_and_pb_title(
+    store_root: &Path,
+    cid: &str,
+) -> (String, i64, Option<String>, Option<String>, Option<u64>) {
+    let con = Connection::open(store_root.join("conversation_summaries.db")).unwrap();
+    let (title, step_count, raw): (String, i64, Vec<u8>) = con
+        .query_row(
+            "SELECT title, step_count, raw_summary FROM conversation_summaries WHERE conversation_id = ?1",
+            [cid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    let fields = decode_fields(&raw).unwrap();
+    let pb_title = fields
+        .iter()
+        .find(|f| f.field_num == 1 && f.wire_type == 2)
+        .and_then(|f| std::str::from_utf8(&f.raw).ok())
+        .map(ToString::to_string);
+    let pb_f15_title = fields
+        .iter()
+        .find(|f| f.field_num == 15 && f.wire_type == 2)
+        .and_then(|f| decode_fields(&f.raw).ok())
+        .and_then(|subs| {
+            subs.into_iter()
+                .find(|sf| sf.field_num == 1 && sf.wire_type == 2)
+                .and_then(|sf| String::from_utf8(sf.raw).ok())
+        });
+    let pb_steps = fields
+        .iter()
+        .find(|f| f.field_num == 2 && f.wire_type == 0)
+        .and_then(|f| decode_varint(&f.raw));
+    (title, step_count, pb_title, pb_f15_title, pb_steps)
+}
+
+fn build_step_meta_blob(cascade_id: &str, epoch_secs: u64) -> Vec<u8> {
+    let mut sec_v = Vec::new();
+    encode_varint(epoch_secs, &mut sec_v);
+    let ts_blob = encode_fields(&[PbField {
+        field_num: 1,
+        wire_type: 0,
+        raw: sec_v,
+    }]);
+    let f20_blob = encode_fields(&[
+        PbField {
+            field_num: 1,
+            wire_type: 2,
+            raw: b"traj-step".to_vec(),
+        },
+        PbField {
+            field_num: 4,
+            wire_type: 2,
+            raw: cascade_id.as_bytes().to_vec(),
+        },
+    ]);
+    encode_fields(&[
+        PbField {
+            field_num: 1,
+            wire_type: 2,
+            raw: ts_blob,
+        },
+        PbField {
+            field_num: 20,
+            wire_type: 2,
+            raw: f20_blob,
+        },
+    ])
+}
+
+fn create_ag_db_with_step_meta(
+    store_root: &Path,
+    cid: &str,
+    steps: &[(i64, i64, &[u8], &[u8])],
+    source: i64,
+    project_id: &str,
+    workspace_uri: Option<&str>,
+    mtime: i64,
+) -> PathBuf {
+    let conv_dir = store_root.join("conversations");
+    fs::create_dir_all(&conv_dir).unwrap();
+    let db_path = conv_dir.join(format!("{cid}.db"));
+    let con = Connection::open(&db_path).unwrap();
+    con.execute_batch(
+        "CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT, trajectory_type INTEGER, source INTEGER, PRIMARY KEY (trajectory_id));
+         CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 0, metadata BLOB, step_payload BLOB);
+         CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+         CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);",
+    )
+    .unwrap();
+    con.execute(
+        "INSERT INTO trajectory_meta VALUES (?1, ?2, 4, ?3)",
+        rusqlite::params![format!("traj-{cid}"), cid, source],
+    )
+    .unwrap();
+    for (idx, (step_type, status, meta, payload)) in steps.iter().enumerate() {
+        con.execute(
+            "INSERT INTO steps VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![idx as i64, step_type, status, meta, payload],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO gen_metadata VALUES (?1, ?2)",
+            rusqlite::params![idx as i64, b"gen"],
+        )
+        .unwrap();
+    }
+    let mut meta_fields = vec![
+        PbField {
+            field_num: 6,
+            wire_type: 2,
+            raw: cid.as_bytes().to_vec(),
+        },
+        PbField {
+            field_num: 18,
+            wire_type: 2,
+            raw: project_id.as_bytes().to_vec(),
+        },
+    ];
+    if let Some(ws) = workspace_uri {
+        let nested = encode_fields(&[PbField {
+            field_num: 1,
+            wire_type: 2,
+            raw: ws.as_bytes().to_vec(),
+        }]);
+        meta_fields.push(PbField {
+            field_num: 9,
+            wire_type: 2,
+            raw: nested,
+        });
+    }
+    let meta_blob = encode_fields(&meta_fields);
+    con.execute(
+        "INSERT INTO trajectory_metadata_blob VALUES ('main', ?1)",
+        [&meta_blob],
+    )
+    .unwrap();
+    drop(con);
+    backdate(&db_path, mtime);
+    db_path
+}
+
+#[test]
+fn test_raw_summary_patch_title_step_count_idle_and_step_meta_extractors() {
+    let view_ts_raw = vec![0x08, 0x84, 0xf4, 0xcd, 0xd9, 0x06];
+    let orig_f15 = encode_fields(&[
+        PbField {
+            field_num: 1,
+            wire_type: 2,
+            raw: b"Configure T3 Code interaction mode".to_vec(),
+        },
+        PbField {
+            field_num: 7,
+            wire_type: 2,
+            raw: view_ts_raw.clone(),
+        },
+    ]);
+    let mut steps_900 = Vec::new();
+    encode_varint(900, &mut steps_900);
+    let mut lu_879 = Vec::new();
+    encode_varint(879, &mut lu_879);
+    let raw_sum = encode_fields(&[
+        PbField {
+            field_num: 1,
+            wire_type: 2,
+            raw: b"Configure T3 Code interaction mode".to_vec(),
+        },
+        PbField {
+            field_num: 2,
+            wire_type: 0,
+            raw: steps_900,
+        },
+        PbField {
+            field_num: 4,
+            wire_type: 2,
+            raw: b"old-traj".to_vec(),
+        },
+        PbField {
+            field_num: 5,
+            wire_type: 0,
+            raw: vec![2], // RUNNING
+        },
+        PbField {
+            field_num: 15,
+            wire_type: 2,
+            raw: orig_f15,
+        },
+        PbField {
+            field_num: 16,
+            wire_type: 0,
+            raw: lu_879,
+        },
+        PbField {
+            field_num: 20,
+            wire_type: 0,
+            raw: vec![17],
+        },
+        PbField {
+            field_num: 21,
+            wire_type: 0,
+            raw: vec![1],
+        },
+        PbField {
+            field_num: 26,
+            wire_type: 0,
+            raw: vec![1],
+        },
+    ]);
+
+    let patched = rewrite_raw_summary_patch(
+        &raw_sum,
+        &RawSummaryPatch {
+            project_id: Some("proj-ws"),
+            clear_cli_source: true,
+            root_conversation_id: Some("fork-cid"),
+            trajectory_id: Some("fork-traj"),
+            title: Some("pstack and t3 (antigravity-ide)"),
+            step_count: Some(764),
+            last_user_step_idx: Some(734),
+            set_idle_status: true,
+        },
+    )
+    .unwrap();
+    let fields = decode_fields(&patched).unwrap();
+    assert!(
+        fields
+            .iter()
+            .any(|f| f.field_num == 1 && f.raw == b"pstack and t3 (antigravity-ide)")
+    );
+    assert!(
+        fields
+            .iter()
+            .any(|f| f.field_num == 2 && decode_varint(&f.raw) == Some(764))
+    );
+    assert!(
+        fields
+            .iter()
+            .any(|f| f.field_num == 5 && decode_varint(&f.raw) == Some(1))
+    );
+    assert!(
+        fields
+            .iter()
+            .any(|f| f.field_num == 16 && decode_varint(&f.raw) == Some(734))
+    );
+    assert!(!fields.iter().any(|f| matches!(f.field_num, 20 | 21 | 26)));
+    let f15 = fields.iter().find(|f| f.field_num == 15).unwrap();
+    let sub15 = decode_fields(&f15.raw).unwrap();
+    assert!(
+        sub15
+            .iter()
+            .any(|sf| sf.field_num == 1 && sf.raw == b"pstack and t3 (antigravity-ide)")
+    );
+    assert!(
+        sub15
+            .iter()
+            .any(|sf| sf.field_num == 7 && sf.raw == view_ts_raw)
+    );
+
+    let step_meta = build_step_meta_blob("62dad856-e59d-5a9d-b303-473d17aac161", 1_798_530_069);
+    assert_eq!(
+        extract_step_cascade_id(&step_meta, &[]).as_deref(),
+        Some("62dad856-e59d-5a9d-b303-473d17aac161")
+    );
+    assert_eq!(
+        extract_step_timestamp_secs(&step_meta),
+        Some(1_798_530_069.0)
+    );
+    let payload_fallback = encode_fields(&[PbField {
+        field_num: 5,
+        wire_type: 2,
+        raw: step_meta,
+    }]);
+    assert_eq!(
+        extract_step_cascade_id(&[], &payload_fallback).as_deref(),
+        Some("62dad856-e59d-5a9d-b303-473d17aac161")
+    );
+}
+
+#[test]
+fn test_e2e_antigravity_fused_ide_divergence_recovery_and_no_duplicates_of_duplicates() {
+    let bin = env!("CARGO_BIN_EXE_t3-chat-sync");
+    let tmp = TempDir::new("e2e-ag-fused-recovery");
+    let fake_home = tmp.path().join("home");
+    let base_dir = fake_home.join(".t3");
+    let userdata = base_dir.join("userdata");
+    let ide_root = fake_home.join(".gemini").join("antigravity");
+    let cli_root = fake_home.join(".gemini").join("antigravity-cli");
+    let ws_dir = tmp.path().join("ws");
+    fs::create_dir_all(&userdata).unwrap();
+    fs::create_dir_all(ide_root.join("annotations")).unwrap();
+    fs::create_dir_all(cli_root.join("annotations")).unwrap();
+    fs::create_dir_all(&ws_dir).unwrap();
+    let ws_str = ws_dir.to_string_lossy().into_owned();
+    let ws_uri = format!("file://{ws_str}");
+    let ws_json = json!([ws_uri]).to_string();
+
+    let fake_bin = tmp.path().join("bin");
+    let auth_log = tmp.path().join("auth.log");
+    create_fake_t3_cli(&fake_bin, &auth_log);
+    fs::write(
+        userdata.join("settings.json"),
+        json!({
+            "providerInstances": {
+                "acpRegistry_antigravity_cli_acp": {
+                    "driver": "acpRegistry",
+                    "displayName": "Antigravity CLI (ACP)",
+                    "enabled": true,
+                    "config": { "commandPath": "agy", "agentId": "antigravity" }
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Thread 1 (pstack and t3): ALREADY fused — CLI/IDE both have T3 steps 0..1, injected IDE
+    // steps 2..3 (originating from `ide_cid`), then subsequent T3 steps 4..5 (`cli_cid`)!
+    let cli_cid = "9f699364-9c3a-48a7-9c5a-0b62d4cdc8a7";
+    let ide_cid = derive_ide_cid(cli_cid);
+    // Thread 2 (normal IDE -> T3 import): IDE steps 0..1 BEFORE T3 steps 2..3 -> MUST NOT trigger!
+    let norm_cli_cid = "0a86ab95-c94a-53fc-976c-d1ab51fedb5a";
+    let norm_ide_cid = derive_ide_cid(norm_cli_cid);
+
+    let t3_db = userdata.join("statev2.sqlite");
+    {
+        let con = Connection::open(&t3_db).unwrap();
+        con.execute_batch(
+            "CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT, updated_at TEXT, deleted_at TEXT);
+             CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT, active_provider_thread_id TEXT, updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, provider_instance_id TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_provider_turns (provider_turn_id TEXT PRIMARY KEY, thread_id TEXT);
+             CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT, completed_at TEXT);",
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO projection_projects VALUES ('p1', 'ws', ?1, '2026-12-28T00:00:00Z', NULL)",
+            [&ws_str],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('t-pstack', 'p1', 'pstack and t3', 'acpRegistry', 'pt-pstack', '2026-12-29T08:56:13Z', NULL, NULL, '{\"historyOrigin\":\"v1_import\"}')",
+            [],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt-pstack', 't-pstack', 'acpRegistry', 'acpRegistry_antigravity_cli_acp', ?1)",
+            [json!({"nativeThreadRef": {"nativeId": cli_cid}}).to_string()],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('run-20', 't-pstack', 'completed', '2026-12-29T08:56:13Z')",
+            [],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('t-norm', 'p1', 'Normal IDE Import', 'acpRegistry', 'pt-norm', '2026-12-28T16:27:39Z', NULL, NULL, '{\"historyOrigin\":\"v1_import\"}')",
+            [],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt-norm', 't-norm', 'acpRegistry', 'acpRegistry_antigravity_cli_acp', ?1)",
+            [json!({"nativeThreadRef": {"nativeId": norm_cli_cid}}).to_string()],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('run-n1', 't-norm', 'completed', '2026-12-28T16:27:39Z')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let m_cli_0 = build_step_meta_blob(cli_cid, 1_798_478_925);
+    let m_ide_2 = build_step_meta_blob(&ide_cid, 1_798_528_055);
+    let m_cli_4 = build_step_meta_blob(cli_cid, 1_798_531_291);
+    let handoff_p0 = b"<t3_code_instructions>Provider context handoff. Thread: t-pstack.";
+    let fused_steps: Vec<(i64, i64, &[u8], &[u8])> = vec![
+        (14, 3, &m_cli_0, handoff_p0),
+        (15, 3, &m_cli_0, b"rust rewrite complete"),
+        (14, 3, &m_ide_2, b"Add edge-case tests in IDE"),
+        (15, 3, &m_ide_2, b"Added edge-case tests"),
+        (14, 3, &m_cli_4, b"<t3_code_instructions>commit and push"),
+        (15, 3, &m_cli_4, b"committed and pushed"),
+    ];
+    for (root, cid, app_dir, src_num, src_str) in [
+        (
+            &cli_root,
+            cli_cid,
+            "antigravity-cli",
+            2,
+            "CORTEX_TRAJECTORY_SOURCE_CLI",
+        ),
+        (&ide_root, ide_cid.as_str(), "antigravity", 1, ""),
+    ] {
+        create_ag_db_with_step_meta(
+            root,
+            cid,
+            &fused_steps,
+            src_num,
+            "proj-ws",
+            Some(&ws_uri),
+            1_700_000_000,
+        );
+        upsert_ag_summary(
+            root,
+            app_dir,
+            cid,
+            "Configure T3 Code interaction mode",
+            6,
+            &ws_json,
+            "proj-ws",
+            src_str,
+            "CASCADE_RUN_STATUS_IDLE",
+            0,
+            "2026-12-29T08:56:13Z",
+        );
+        fs::write(
+            root.join("annotations").join(format!("{cid}.pbtxt")),
+            "title:\"Configure T3 Code interaction mode\"  last_user_view_time:{seconds:1798535022}\n",
+        )
+        .unwrap();
+    }
+
+    // Seed normal IDE-originated -> T3-continued chat (MUST NOT false-trigger).
+    let m_n_ide = build_step_meta_blob(&norm_ide_cid, 1_798_400_000);
+    let m_n_cli = build_step_meta_blob(norm_cli_cid, 1_798_450_000);
+    let norm_steps: Vec<(i64, i64, &[u8], &[u8])> = vec![
+        (14, 3, &m_n_ide, b"Initial IDE prompt"),
+        (15, 3, &m_n_ide, b"Initial IDE reply"),
+        (14, 3, &m_n_cli, b"<t3_code_instructions>Follow up in T3"),
+        (15, 3, &m_n_cli, b"Follow up reply"),
+    ];
+    for (root, cid, app_dir, src_num, src_str) in [
+        (
+            &cli_root,
+            norm_cli_cid,
+            "antigravity-cli",
+            2,
+            "CORTEX_TRAJECTORY_SOURCE_CLI",
+        ),
+        (&ide_root, norm_ide_cid.as_str(), "antigravity", 1, ""),
+    ] {
+        create_ag_db_with_step_meta(
+            root,
+            cid,
+            &norm_steps,
+            src_num,
+            "proj-ws",
+            Some(&ws_uri),
+            1_700_000_000,
+        );
+        upsert_ag_summary(
+            root,
+            app_dir,
+            cid,
+            "Normal IDE Import",
+            4,
+            &ws_json,
+            "proj-ws",
+            src_str,
+            "CASCADE_RUN_STATUS_IDLE",
+            0,
+            "2026-12-28T16:27:39Z",
+        );
+    }
+
+    let mock_state = MockT3State::new();
+    let stop_flag = Arc::new(Mutex::new(false));
+    let (port, srv_handle) =
+        spawn_mock_t3_server(t3_db.clone(), 0, mock_state.clone(), stop_flag.clone());
+    fs::write(
+        userdata.join("server-runtime.json"),
+        json!({ "origin": format!("http://127.0.0.1:{port}"), "port": port }).to_string(),
+    )
+    .unwrap();
+    let path_env = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let state_file = userdata.join("super-projects-chat-sync-state.json");
+
+    // Sync #1: MUST recover the exact 4-step IDE branch into BOTH IDE and CLI, normalize `ide_cid`
+    // title to `pstack and t3`, import the recovered fork into T3 Code, and NOT touch `norm_cli_cid`!
+    let out1 = hermetic_bin_cmd(bin, &fake_home, &path_env)
+        .args([
+            "--base-dir",
+            &base_dir.to_string_lossy(),
+            "sync",
+            "--providers",
+            "antigravity",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out1.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let rep1: Value = serde_json::from_slice(&out1.stdout).unwrap();
+    let forks1 = rep1["antigravity_sync"]["forked"].as_array().unwrap();
+    assert_eq!(forks1.len(), 1, "rep1={rep1}");
+    assert_eq!(forks1[0]["recovered_fused_divergence"], true);
+    assert_eq!(forks1[0]["step_count"], 4);
+    assert_eq!(forks1[0]["title"], "pstack and t3 (antigravity-ide)");
+    let rec_cli_cid = forks1[0]["cli_conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rec_ide_cid = forks1[0]["ide_conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(rec_ide_cid, derive_ide_cid(&rec_cli_cid));
+
+    // T3 Code imported the recovered fork (bypassing handoff_owner suppression)!
+    assert_eq!(rep1["antigravity_t3_import"]["imported"], 1);
+    assert_eq!(
+        rep1["antigravity_t3_import"]["imported_threads"][0]["sessionId"],
+        rec_cli_cid
+    );
+    assert_eq!(
+        rep1["antigravity_t3_import"]["imported_threads"][0]["title"],
+        "pstack and t3 (antigravity-ide)"
+    );
+
+    // Verify trimmed DB has exact 4 steps AND companion `gen_metadata` trimmed to 4 rows!
+    for (root, cid) in [(&cli_root, &rec_cli_cid), (&ide_root, &rec_ide_cid)] {
+        let dbp = root.join("conversations").join(format!("{cid}.db"));
+        let con = Connection::open(&dbp).unwrap();
+        let sc: i64 = con
+            .query_row("SELECT COUNT(*) FROM steps", [], |r| r.get(0))
+            .unwrap();
+        let gm: i64 = con
+            .query_row("SELECT COUNT(*) FROM gen_metadata", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sc, 4);
+        assert_eq!(gm, 4);
+        let (sql_t, sql_sc, pb_t, pb_f15_t, pb_sc) = read_summary_title_and_pb_title(root, cid);
+        assert_eq!(sql_t, "pstack and t3 (antigravity-ide)");
+        assert_eq!(sql_sc, 4);
+        assert_eq!(pb_t.as_deref(), Some("pstack and t3 (antigravity-ide)"));
+        assert_eq!(pb_f15_t.as_deref(), Some("pstack and t3 (antigravity-ide)"));
+        assert_eq!(pb_sc, Some(4));
+        let ann =
+            fs::read_to_string(root.join("annotations").join(format!("{cid}.pbtxt"))).unwrap();
+        assert!(
+            ann.contains("title:\"pstack and t3 (antigravity-ide)\""),
+            "ann={ann}"
+        );
+        assert!(
+            ann.contains("last_user_view_time:{seconds:1798535022}"),
+            "ann={ann}"
+        );
+    }
+
+    // Verify original IDE copy `ide_cid` was ALSO normalized from generic title -> `pstack and t3`!
+    let (orig_sql_t, _, orig_pb_t, orig_f15_t, _) =
+        read_summary_title_and_pb_title(&ide_root, &ide_cid);
+    assert_eq!(orig_sql_t, "pstack and t3");
+    assert_eq!(orig_pb_t.as_deref(), Some("pstack and t3"));
+    assert_eq!(orig_f15_t.as_deref(), Some("pstack and t3"));
+    let orig_ann = fs::read_to_string(
+        ide_root
+            .join("annotations")
+            .join(format!("{ide_cid}.pbtxt")),
+    )
+    .unwrap();
+    assert!(
+        orig_ann.contains("title:\"pstack and t3\""),
+        "orig_ann={orig_ann}"
+    );
+    // Verify `agyhub_summaries_proto.pb` contains BOTH `ide_cid` (`pstack and t3`) and `rec_ide_cid`!
+    let hub_pb = fs::read(ide_root.join("agyhub_summaries_proto.pb")).unwrap();
+    let hub_str = String::from_utf8_lossy(&hub_pb);
+    assert!(hub_str.contains(&rec_ide_cid));
+    assert!(hub_str.contains("pstack and t3 (antigravity-ide)"));
+    assert!(hub_str.contains(&ide_cid));
+
+    // Sync #2 (steady state): ZERO forks, ZERO syncs, ZERO imports!
+    let out2 = hermetic_bin_cmd(bin, &fake_home, &path_env)
+        .args([
+            "--base-dir",
+            &base_dir.to_string_lossy(),
+            "sync",
+            "--providers",
+            "antigravity",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(out2.status.success());
+    let rep2: Value = serde_json::from_slice(&out2.stdout).unwrap();
+    assert_eq!(
+        rep2["antigravity_sync"]["forked"].as_array().unwrap().len(),
+        0
+    );
+    assert_eq!(
+        rep2["antigravity_sync"]["synced"].as_array().unwrap().len(),
+        0
+    );
+    assert_eq!(rep2["antigravity_t3_import"]["imported"], 0);
+    assert_eq!(list_ag_db_stems(&ide_root).len(), 3);
+    assert_eq!(list_ag_db_stems(&cli_root).len(), 3);
+
+    // Adversarial test: delete state.json, add another T3 run to `cli_cid` AND add a T3 run +
+    // step (with `rec_cli_cid`) to the recovered fork `rec_cli_cid` itself -> MUST NOT re-fork!
+    fs::remove_file(&state_file).unwrap();
+    {
+        let m_cli_6 = build_step_meta_blob(cli_cid, 1_798_540_000);
+        let con =
+            Connection::open(cli_root.join("conversations").join(format!("{cli_cid}.db"))).unwrap();
+        con.execute(
+            "INSERT INTO steps VALUES (6, 14, 3, ?1, ?2)",
+            rusqlite::params![&m_cli_6, b"<t3_code_instructions>later T3 turn"],
+        )
+        .unwrap();
+        drop(con);
+        backdate(
+            &cli_root.join("conversations").join(format!("{cli_cid}.db")),
+            1_700_000_500,
+        );
+
+        let m_rec_4 = build_step_meta_blob(&rec_cli_cid, 1_798_541_000);
+        let rcon = Connection::open(
+            cli_root
+                .join("conversations")
+                .join(format!("{rec_cli_cid}.db")),
+        )
+        .unwrap();
+        rcon.execute(
+            "INSERT INTO steps VALUES (4, 14, 3, ?1, ?2)",
+            rusqlite::params![&m_rec_4, b"<t3_code_instructions>run on forked thread"],
+        )
+        .unwrap();
+        drop(rcon);
+        backdate(
+            &cli_root
+                .join("conversations")
+                .join(format!("{rec_cli_cid}.db")),
+            1_700_000_600,
+        );
+
+        let tcon = Connection::open(&t3_db).unwrap();
+        let fork_tid = format!("thread:imp:acpRegistry_antigravity_cli_acp:{rec_cli_cid}");
+        tcon.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('run-fork-1', ?1, 'completed', '2026-12-29T09:10:00Z')",
+            [&fork_tid],
+        )
+        .unwrap();
+    }
+    for _ in 0..2 {
+        let out = hermetic_bin_cmd(bin, &fake_home, &path_env)
+            .args([
+                "--base-dir",
+                &base_dir.to_string_lossy(),
+                "sync",
+                "--providers",
+                "antigravity",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let rep: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            rep["antigravity_sync"]["forked"].as_array().unwrap().len(),
+            0,
+            "rep={rep}"
+        );
+        assert_eq!(rep["antigravity_t3_import"]["imported"], 0);
+    }
+    assert_eq!(list_ag_db_stems(&ide_root).len(), 3);
+    assert_eq!(list_ag_db_stems(&cli_root).len(), 3);
+    assert_eq!(mock_state.imported_acp.lock().unwrap().len(), 1);
+
+    *stop_flag.lock().unwrap() = true;
+    let _ = srv_handle.join();
+}
+
+#[test]
+fn test_e2e_superseded_historical_t3_session_ide_continuation_forks_into_t3() {
+    let bin = env!("CARGO_BIN_EXE_t3-chat-sync");
+    let tmp = TempDir::new("e2e-ag-superseded-fork");
+    let fake_home = tmp.path().join("home");
+    let base_dir = fake_home.join(".t3");
+    let userdata = base_dir.join("userdata");
+    let ide_root = fake_home.join(".gemini").join("antigravity");
+    let cli_root = fake_home.join(".gemini").join("antigravity-cli");
+    let ws_dir = tmp.path().join("ws");
+    fs::create_dir_all(&userdata).unwrap();
+    fs::create_dir_all(&ide_root).unwrap();
+    fs::create_dir_all(&cli_root).unwrap();
+    fs::create_dir_all(&ws_dir).unwrap();
+    let ws_str = ws_dir.to_string_lossy().into_owned();
+    let ws_uri = format!("file://{ws_str}");
+    let ws_json = json!([ws_uri]).to_string();
+
+    let fake_bin = tmp.path().join("bin");
+    let auth_log = tmp.path().join("auth.log");
+    create_fake_t3_cli(&fake_bin, &auth_log);
+    fs::write(
+        userdata.join("settings.json"),
+        json!({
+            "providerInstances": {
+                "acpRegistry_antigravity_cli_acp": {
+                    "driver": "acpRegistry",
+                    "displayName": "Antigravity CLI (ACP)",
+                    "enabled": true,
+                    "config": { "commandPath": "agy", "agentId": "antigravity" }
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // `t-pstack` has active_provider_thread_id pointing to `cur_cli_cid`, while `old_cli_cid`
+    // is a superseded historical session (`is_current_native == false`) recorded in provider_turns.
+    let old_cli_cid = "0a86ab95-c94a-53fc-976c-d1ab51fedb5a";
+    let old_ide_cid = derive_ide_cid(old_cli_cid);
+    let cur_cli_cid = "9f699364-9c3a-48a7-9c5a-0b62d4cdc8a7";
+
+    let t3_db = userdata.join("statev2.sqlite");
+    {
+        let con = Connection::open(&t3_db).unwrap();
+        con.execute_batch(
+            "CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT, updated_at TEXT, deleted_at TEXT);
+             CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT, active_provider_thread_id TEXT, updated_at TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, driver TEXT, provider_instance_id TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_provider_turns (provider_turn_id TEXT PRIMARY KEY, thread_id TEXT);
+             CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT, completed_at TEXT);",
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO projection_projects VALUES ('p1', 'ws', ?1, '2026-12-28T00:00:00Z', NULL)",
+            [&ws_str],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('t-pstack', 'p1', 'pstack and t3', 'acpRegistry', 'pt-cur', '2026-12-29T06:00:00Z', NULL, NULL, '{\"historyOrigin\":\"v1_import\"}')",
+            [],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt-cur', 't-pstack', 'acpRegistry', 'acpRegistry_antigravity_cli_acp', ?1)",
+            [json!({"nativeThreadRef": {"nativeId": cur_cli_cid}}).to_string()],
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_provider_turns VALUES (?1, 't-pstack')",
+            [format!("provider-turn:provider:acpRegistry:native-turn:provider-instance%3AacpRegistry_antigravity_cli_acp%3A{old_cli_cid}%3Aturn%3A1")],
+        )
+        .unwrap();
+    }
+
+    // Seed old_cli_cid (2 steps) and old_ide_cid (progressed to 4 steps in IDE!).
+    create_ag_db(
+        &cli_root,
+        old_cli_cid,
+        &[(14, 3, b"old turn 1"), (15, 3, b"old reply 1")],
+        2,
+        "proj-ws",
+        Some(&ws_uri),
+        1_700_000_000,
+    );
+    upsert_ag_summary(
+        &cli_root,
+        "antigravity-cli",
+        old_cli_cid,
+        "pstack and t3",
+        2,
+        &ws_json,
+        "proj-ws",
+        "CORTEX_TRAJECTORY_SOURCE_CLI",
+        "CASCADE_RUN_STATUS_IDLE",
+        0,
+        "2026-12-28T16:27:39Z",
+    );
+    create_ag_db(
+        &ide_root,
+        &old_ide_cid,
+        &[
+            (14, 3, b"old turn 1"),
+            (15, 3, b"old reply 1"),
+            (14, 3, b"continued old IDE chat"),
+            (15, 3, b"continued old IDE reply"),
+        ],
+        1,
+        "proj-ws",
+        Some(&ws_uri),
+        1_700_000_200,
+    );
+    upsert_ag_summary(
+        &ide_root,
+        "antigravity",
+        &old_ide_cid,
+        "pstack and t3",
+        4,
+        &ws_json,
+        "proj-ws",
+        "",
+        "CASCADE_RUN_STATUS_IDLE",
+        0,
+        "2026-12-29T07:00:00Z",
+    );
+
+    let mock_state = MockT3State::new();
+    let stop_flag = Arc::new(Mutex::new(false));
+    let (port, srv_handle) =
+        spawn_mock_t3_server(t3_db.clone(), 0, mock_state.clone(), stop_flag.clone());
+    fs::write(
+        userdata.join("server-runtime.json"),
+        json!({ "origin": format!("http://127.0.0.1:{port}"), "port": port }).to_string(),
+    )
+    .unwrap();
+    let path_env = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    // Sync MUST protect superseded `old_cli_cid` (not overwrite it where T3 would ignore it!)
+    // and fork `old_ide_cid` into a fresh CLI UUID that imports into T3 Code!
+    let out = hermetic_bin_cmd(bin, &fake_home, &path_env)
+        .args([
+            "--base-dir",
+            &base_dir.to_string_lossy(),
+            "sync",
+            "--providers",
+            "antigravity",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rep: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        rep["antigravity_sync"]["forked"].as_array().unwrap().len(),
+        2,
+        "rep={rep}"
+    );
+    assert_eq!(rep["antigravity_t3_import"]["imported"], 1);
+    assert_eq!(
+        rep["antigravity_t3_import"]["imported_threads"][0]["title"],
+        "pstack and t3 (antigravity-ide)"
+    );
+    let old_cli_after = inspect_antigravity_db_uncached(
+        &cli_root
+            .join("conversations")
+            .join(format!("{old_cli_cid}.db")),
+        None,
+        false,
+    )
+    .unwrap();
+    assert_eq!(old_cli_after.step_count, 2);
+
+    // Verify BOTH IDE chats have distinct non-generic titles in SQL, raw_summary protobuf, and annotations!
+    let (ide_sql_t, ide_sql_sc, ide_pb_t, ide_f15_t, ide_pb_sc) =
+        read_summary_title_and_pb_title(&ide_root, &old_ide_cid);
+    assert_eq!(ide_sql_t, "pstack and t3 (antigravity-ide)");
+    assert_eq!(ide_sql_sc, 4);
+    assert_eq!(ide_pb_t.as_deref(), Some("pstack and t3 (antigravity-ide)"));
+    assert_eq!(
+        ide_f15_t.as_deref(),
+        Some("pstack and t3 (antigravity-ide)")
+    );
+    assert_eq!(ide_pb_sc, Some(4));
 
     *stop_flag.lock().unwrap() = true;
     let _ = srv_handle.join();

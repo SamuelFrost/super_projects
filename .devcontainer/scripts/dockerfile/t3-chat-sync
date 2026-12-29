@@ -408,12 +408,17 @@ def _read_active_t3_runs(base_dir: Path) -> tuple[set[str], set[str]]:
             if tid:
                 active_tids.add(str(tid))
         if active_tids:
-            for tid, native_id in con.execute(
-                "SELECT p.thread_id, json_extract(p.payload_json, '$.nativeThreadRef.nativeId') "
+            for tid, ptid, native_id in con.execute(
+                "SELECT p.thread_id, p.provider_thread_id, "
+                "  json_extract(p.payload_json, '$.nativeThreadRef.nativeId') "
                 "FROM orchestration_v2_projection_provider_threads p"
             ).fetchall():
-                if tid and str(tid) in active_tids and native_id:
-                    active_native_ids.add(str(native_id))
+                if tid and str(tid) in active_tids:
+                    if native_id:
+                        active_native_ids.add(str(native_id))
+                    hist_native = _extract_native_id_from_provider_thread_id(str(ptid or ""))
+                    if hist_native:
+                        active_native_ids.add(hist_native)
     except sqlite3.OperationalError:
         pass
     finally:
@@ -454,17 +459,160 @@ def _preserve_db_mtime(src_db: Path, dst_db: Path) -> None:
         pass
 
 
+_T3_HANDOFF_THREAD_RE = re.compile(
+    r"Provider context handoff\.\s*Thread:\s*([A-Za-z0-9:._-]+?)(?:\.(?:\s|$)|\s|$)"
+)
+_T3_EPHEMERAL_TEXTGEN_MARKERS = ("/tmp/t3-acp-text-", "file:///tmp/t3-acp-text-")
+_T3_TITLE_GEN_MARKER = "Regenerate the title for an existing T3 Code thread"
+
+
+def _extract_native_id_from_provider_thread_id(provider_thread_id: str) -> str | None:
+    """Extract the native session ID embedded in a T3 `provider_thread_id` (including reimport wrappers)."""
+    if not provider_thread_id or "native-thread" not in provider_thread_id:
+        return None
+    unquoted = provider_thread_id
+    for _ in range(2):
+        nxt = urllib.parse.unquote(unquoted)
+        if nxt == unquoted:
+            break
+        unquoted = nxt
+    if ":native-thread:" not in unquoted:
+        return None
+    native_id = unquoted.rsplit(":native-thread:", 1)[1].strip()
+    return native_id or None
+
+
+def _extract_acp_turn_native_ref(provider_turn_id: str) -> tuple[str, str] | None:
+    """Extract `(provider_instance_id, native_session_id)` from a T3 ACP `provider_turn_id`."""
+    prefix = "provider-turn:provider:acpRegistry:native-turn:"
+    if not provider_turn_id.startswith(prefix):
+        return None
+    rest = urllib.parse.unquote(provider_turn_id[len(prefix) :])
+    inst_prefix = "provider-instance:"
+    if not rest.startswith(inst_prefix):
+        return None
+    rest = rest[len(inst_prefix) :]
+    if ":turn:" in rest:
+        rest = rest.rsplit(":turn:", 1)[0]
+    if ":" not in rest:
+        return None
+    inst_id, native_id = rest.split(":", 1)
+    inst_id = inst_id.strip()
+    native_id = native_id.strip()
+    if not inst_id or not native_id:
+        return None
+    return inst_id, native_id
+
+
+def _extract_t3_handoff_thread_id_from_text(text: str) -> str | None:
+    if not text:
+        return None
+    m = _T3_HANDOFF_THREAD_RE.search(text)
+    if not m:
+        return None
+    return m.group(1).strip() or None
+
+
+def _is_t3_ephemeral_workspace_uris(workspace_uris: Any) -> bool:
+    if not workspace_uris:
+        return False
+    text = str(workspace_uris)
+    return any(marker in text for marker in _T3_EPHEMERAL_TEXTGEN_MARKERS)
+
+
+def _inspect_antigravity_t3_session_meta(db_path: Path, workspace_uris: Any = None) -> dict[str, Any]:
+    """Inspect step 0 and planner-response presence of an Antigravity DB for T3-internal markers."""
+    meta: dict[str, Any] = {
+        "is_ephemeral_t3": _is_t3_ephemeral_workspace_uris(workspace_uris),
+        "handoff_thread_id": None,
+        "is_aborted_handoff": False,
+        "has_planner_response": False,
+        "step_count": 0,
+    }
+    if not db_path.is_file():
+        return meta
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+    except sqlite3.Error:
+        return meta
+    try:
+        row = con.execute(
+            "SELECT count(*), "
+            "  sum(CASE WHEN step_type = 15 THEN 1 ELSE 0 END), "
+            "  (SELECT step_payload FROM steps ORDER BY idx LIMIT 1) "
+            "FROM steps"
+        ).fetchone()
+    except sqlite3.Error:
+        return meta
+    finally:
+        con.close()
+    if not row:
+        return meta
+    step_count = int(row[0] or 0)
+    planner_count = int(row[1] or 0)
+    first_payload = row[2]
+    meta["step_count"] = step_count
+    meta["has_planner_response"] = planner_count > 0
+    if isinstance(first_payload, (bytes, bytearray)):
+        first_text = first_payload.decode("utf-8", errors="ignore")
+    elif isinstance(first_payload, str):
+        first_text = first_payload
+    else:
+        first_text = ""
+    if _T3_TITLE_GEN_MARKER in first_text:
+        meta["is_ephemeral_t3"] = True
+    handoff_tid = _extract_t3_handoff_thread_id_from_text(first_text)
+    if handoff_tid:
+        meta["handoff_thread_id"] = handoff_tid
+        if planner_count == 0 and step_count <= 2:
+            meta["is_aborted_handoff"] = True
+    return meta
+
+
+def _t3_owner_rank(info: dict[str, Any]) -> tuple[int, int, int, int, int, float]:
+    """Rank candidate T3 thread owners so active/populated threads always beat empty reimport shells."""
+    ptid = str(info.get("providerThreadId") or "")
+    is_reimport = 1 if ":reimport:" in ptid else 0
+    runs = int(info.get("totalRuns") or 0)
+    msgs = int(info.get("msgCount") or 0)
+    updated = float(info.get("updatedEpoch") or 0.0)
+    return (1 if runs > 0 else 0, 1 if msgs > 0 else 0, 1 - is_reimport, runs, msgs, updated)
+
+
 def _read_t3_provider_thread_info(base_dir: Path) -> tuple[dict[str, dict[str, Any]], dict[tuple[str, str], dict[str, Any]]]:
-    """Read active T3 threads with native provider refs, message counts, and active run counts."""
+    """Read active T3 threads with active + historical native provider refs, message counts, and active run counts."""
     by_tid: dict[str, dict[str, Any]] = {}
+    by_tid_inst: dict[tuple[str, str], dict[str, Any]] = {}
     by_native: dict[tuple[str, str], dict[str, Any]] = {}
     t3_db = base_dir / "userdata" / "statev2.sqlite"
     if not t3_db.is_file():
         return by_tid, by_native
     con = sqlite3.connect(f"file:{t3_db}?mode=ro", uri=True, timeout=5.0)
     try:
+        def _register_native(
+            inst_id: str,
+            native_id: str,
+            candidate: dict[str, Any],
+            *,
+            is_current: bool,
+        ) -> None:
+            if not inst_id or not native_id:
+                return
+            key = (inst_id, native_id)
+            entry = dict(candidate)
+            entry["isCurrentNative"] = is_current
+            prev = by_native.get(key)
+            if prev is None or (
+                _t3_owner_rank(entry),
+                1 if is_current else 0,
+            ) > (
+                _t3_owner_rank(prev),
+                1 if prev.get("isCurrentNative") else 0,
+            ):
+                by_native[key] = entry
+
         rows = con.execute(
-            "SELECT p.thread_id, p.driver, p.provider_instance_id, "
+            "SELECT p.thread_id, p.provider_thread_id, p.driver, p.provider_instance_id, "
             "  json_extract(p.payload_json, '$.nativeThreadRef.nativeId'), "
             "  t.project_id, pr.workspace_root, t.title, t.updated_at, t.archived_at, "
             "  (SELECT count(*) FROM orchestration_v2_projection_messages m WHERE m.thread_id = p.thread_id), "
@@ -478,6 +626,7 @@ def _read_t3_provider_thread_info(base_dir: Path) -> tuple[dict[str, dict[str, A
         ).fetchall()
         for (
             tid,
+            ptid,
             driver,
             inst_id,
             native_id,
@@ -494,6 +643,7 @@ def _read_t3_provider_thread_info(base_dir: Path) -> tuple[dict[str, dict[str, A
                 continue
             info = {
                 "threadId": str(tid),
+                "providerThreadId": str(ptid or ""),
                 "driver": str(driver or ""),
                 "providerInstanceId": str(inst_id or ""),
                 "nativeId": str(native_id or ""),
@@ -508,8 +658,42 @@ def _read_t3_provider_thread_info(base_dir: Path) -> tuple[dict[str, dict[str, A
                 "totalRuns": int(total_runs or 0),
             }
             by_tid.setdefault(info["threadId"], info)
+            if info["providerInstanceId"]:
+                prev_ti = by_tid_inst.get((info["threadId"], info["providerInstanceId"]))
+                if prev_ti is None or _t3_owner_rank(info) > _t3_owner_rank(prev_ti):
+                    by_tid_inst[(info["threadId"], info["providerInstanceId"])] = info
             if info["nativeId"]:
-                by_native.setdefault((info["providerInstanceId"], info["nativeId"]), info)
+                _register_native(info["providerInstanceId"], info["nativeId"], info, is_current=True)
+            # Also index the original native session ID embedded in `provider_thread_id`
+            # (survives in-place `nativeThreadRef.nativeId` replacement after context handoffs).
+            ptid_native = _extract_native_id_from_provider_thread_id(info["providerThreadId"])
+            if ptid_native and ptid_native != info["nativeId"]:
+                _register_native(info["providerInstanceId"], ptid_native, info, is_current=False)
+
+        # Also index every historical / rolled-back ACP native session recorded in provider_turns
+        # so neither superseded sessions nor rolled-back resume-fallback attempts are re-imported.
+        try:
+            turn_rows = con.execute(
+                "SELECT DISTINCT pt.thread_id, pt.provider_turn_id "
+                "FROM orchestration_v2_projection_provider_turns pt "
+                "JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id "
+                "WHERE t.deleted_at IS NULL "
+                "  AND pt.provider_turn_id LIKE 'provider-turn:provider:acpRegistry:native-turn:%'"
+            ).fetchall()
+            for tid, pturn_id in turn_rows:
+                ref = _extract_acp_turn_native_ref(str(pturn_id or ""))
+                if not ref:
+                    continue
+                inst_key, native_key = ref
+                t_info = by_tid_inst.get((str(tid or ""), inst_key)) or by_tid.get(str(tid or ""))
+                if t_info is not None:
+                    is_cur = (
+                        t_info.get("providerInstanceId") == inst_key
+                        and t_info.get("nativeId") == native_key
+                    )
+                    _register_native(inst_key, native_key, t_info, is_current=is_cur)
+        except sqlite3.OperationalError:
+            pass
     except sqlite3.OperationalError:
         pass
     finally:
@@ -1915,6 +2099,7 @@ def sync_antigravity_stores(
         "metadata_normalized": 0,
         "up_to_date": 0,
         "skipped_empty": 0,
+        "skipped_internal": 0,
         "skipped_active": 0,
         "warnings": [],
     }
@@ -2092,6 +2277,22 @@ def sync_antigravity_stores(
                 any_title = any(bool((rec.get("title") or "").strip()) for _, _, rec, _ in present)
                 if not include_empty and max_steps <= 0 and not any_title:
                     report["skipped_empty"] += 1
+                    continue
+
+                # Skip T3-internal ephemeral utility sessions (e.g. /tmp/t3-acp-text-* title generation)
+                # and aborted/rolled-back T3 context-handoff retry sessions (no planner response) so
+                # they never pollute Antigravity IDE or cross-store history.
+                is_t3_internal = False
+                for s, s_cid, r, _ in present:
+                    t3_meta = _inspect_antigravity_t3_session_meta(
+                        s.root / "conversations" / f"{s_cid}.db",
+                        r.get("workspace_uris"),
+                    )
+                    if t3_meta["is_ephemeral_t3"] or t3_meta["is_aborted_handoff"]:
+                        is_t3_internal = True
+                        break
+                if is_t3_internal:
+                    report["skipped_internal"] += 1
                     continue
 
                 cid_by_store = {s.label: s_cid for s, s_cid, _, _ in present}
@@ -2827,13 +3028,15 @@ def sync_t3_antigravity_acp_sessions(
     # Read current non-IDE Antigravity signatures + existing T3 thread metadata to detect progressed sessions.
     cli_stores = [s for s in ag_stores if not _is_antigravity_ide_store(s)]
     cli_info_by_cid: dict[str, tuple[int, str, float | None, str]] = {}
+    cli_t3_meta_by_cid: dict[str, dict[str, Any]] = {}
     for s in cli_stores:
         try:
             _, _, s_rows = read_antigravity_summaries(s)
         except sqlite3.Error:
             continue
         for cid, rec in s_rows.items():
-            if not (s.root / "conversations" / f"{cid}.db").is_file():
+            db_p = s.root / "conversations" / f"{cid}.db"
+            if not db_p.is_file():
                 continue
             try:
                 sig = _antigravity_conversation_sig(s, cid, rec)
@@ -2844,8 +3047,9 @@ def sync_t3_antigravity_acp_sessions(
             prev = cli_info_by_cid.get(cid)
             if prev is None or sig[0] > prev[0]:
                 cli_info_by_cid[cid] = (sig[0], sig[1], mtime_epoch, resolved_t)
+                cli_t3_meta_by_cid[cid] = _inspect_antigravity_t3_session_meta(db_p, rec.get("workspace_uris"))
 
-    t3_by_tid, _ = _read_t3_provider_thread_info(base_dir)
+    t3_by_tid, t3_by_native = _read_t3_provider_thread_info(base_dir)
     state = load_sync_state(state_file)
     t3_acp_state: dict[str, dict[str, Any]] = state.setdefault("t3_acp", {})
     state_dirty = False
@@ -2956,10 +3160,50 @@ def sync_t3_antigravity_acp_sessions(
                     sid = str(sess.get("sessionId") or "").strip()
                     if not sid:
                         continue
-                    existing_tid = str(sess.get("importedThreadId") or "").strip() or None
+                    sess_cwd = str(sess.get("cwd") or "")
+                    ag_t3_meta = cli_t3_meta_by_cid.get(sid) or {}
+                    if _is_t3_ephemeral_workspace_uris(sess_cwd) or ag_t3_meta.get("is_ephemeral_t3"):
+                        continue
+
+                    rpc_tid = str(sess.get("importedThreadId") or "").strip() or None
                     pending_history = bool(sess.get("nativeHistoryPending"))
                     cli_meta = cli_info_by_cid.get(sid)
+                    db_owner = t3_by_native.get((inst_id, sid))
+                    wm_existing = t3_acp_state.get(sid)
+                    wm_tid = (
+                        str(wm_existing.get("thread_id") or "").strip()
+                        if isinstance(wm_existing, dict)
+                        else ""
+                    )
+                    wm_owner = t3_by_tid.get(wm_tid) if wm_tid else None
+                    handoff_tid = ag_t3_meta.get("handoff_thread_id")
+                    handoff_owner = t3_by_tid.get(handoff_tid) if handoff_tid else None
+
+                    # 1. If a live T3 thread already owns `sid` as a superseded/historical or rolled-back
+                    # session (its active `nativeThreadRef.nativeId` moved on after provider switching or
+                    # resume fallback), never re-import `sid` as a duplicate thread.
+                    if db_owner is not None and not db_owner.get("isCurrentNative", db_owner["nativeId"] == sid):
+                        report["already_imported"] += 1
+                        continue
+                    # 2. If `sid` is a T3 context-handoff session targeting a live T3 thread (or an
+                    # aborted/failed handoff with no planner response), never import it as a new thread.
+                    if handoff_tid:
+                        if handoff_owner is not None and handoff_owner["threadId"] != rpc_tid:
+                            report["already_imported"] += 1
+                            continue
+                        if rpc_tid is None and ag_t3_meta.get("is_aborted_handoff"):
+                            continue
+                    # 3. If T3's `findOwner` returned None (e.g., `nativeThreadRef.nativeId` was updated
+                    # in place), fall back to DB ownership or our saved watermark pointing to a live thread.
+                    if rpc_tid is None and (db_owner is not None or wm_owner is not None):
+                        report["already_imported"] += 1
+                        continue
+
+                    existing_tid = rpc_tid
                     t3_info = t3_by_tid.get(existing_tid) if existing_tid else None
+                    # Avoid re-running importNativeHistory when T3 already has runs/messages on this thread.
+                    if existing_tid and pending_history and t3_info and (t3_info["msgCount"] > 0 or t3_info["totalRuns"] > 0):
+                        pending_history = False
 
                     needs_refresh = False
                     if existing_tid and not pending_history:
@@ -3293,6 +3537,7 @@ def _decode_cursor_store_db(db_path: Path, *, include_turns: bool = False) -> di
 
         turns: list[tuple[str, str]] = []
         all_steps: list[dict[str, Any]] = []
+        first_user_prompt = ""
         last_user_prompt = ""
         turn_blob_ids: list[str] = []
         turn_count = 0
@@ -3341,6 +3586,8 @@ def _decode_cursor_store_db(db_path: Path, *, include_turns: bool = False) -> di
                         cleaned_um = _clean_cursor_user_text(um_text)
                         if cleaned_um:
                             step_count += 1
+                            if not first_user_prompt:
+                                first_user_prompt = cleaned_um
                             last_user_prompt = cleaned_um
                             if include_turns:
                                 turns.append(("user", cleaned_um))
@@ -3452,6 +3699,7 @@ def _decode_cursor_store_db(db_path: Path, *, include_turns: bool = False) -> di
             "created_at": created_iso,
             "last_used_model": str(meta.get("lastUsedModel") or ""),
             "turns": turns,
+            "first_user_prompt": first_user_prompt,
             "last_user_prompt": _summarize_one_line(last_user_prompt, max_len=200) if last_user_prompt else "",
             "last_steps": all_steps[-3:],
         }
@@ -3651,6 +3899,7 @@ def sync_cursor_stores(
         "forked": [],
         "up_to_date": 0,
         "skipped_empty": 0,
+        "skipped_internal": 0,
         "skipped_active": 0,
         "warnings": [],
     }
@@ -4122,7 +4371,7 @@ def sync_t3_cursor_acp_sessions(
                     info["title"] = meta_title
                 acp_info_by_sid[info["id"]] = info
 
-    t3_by_tid, _ = _read_t3_provider_thread_info(base_dir)
+    t3_by_tid, t3_by_native = _read_t3_provider_thread_info(base_dir)
     state = load_sync_state(state_file)
     t3_cursor_state: dict[str, dict[str, Any]] = state.setdefault("t3_cursor_acp", {})
     state_dirty = False
@@ -4251,10 +4500,41 @@ def sync_t3_cursor_acp_sessions(
                     sid = str(sess.get("sessionId") or "").strip()
                     if not sid:
                         continue
-                    existing_tid = str(sess.get("importedThreadId") or "").strip() or None
+                    sess_cwd = str(sess.get("cwd") or "")
+                    if _is_t3_ephemeral_workspace_uris(sess_cwd):
+                        continue
+
+                    rpc_tid = str(sess.get("importedThreadId") or "").strip() or None
                     pending_history = bool(sess.get("nativeHistoryPending"))
                     local_info = acp_info_by_sid.get(sid)
+                    first_prompt = str((local_info or {}).get("first_user_prompt") or "")
+                    if _T3_TITLE_GEN_MARKER in first_prompt:
+                        continue
+                    handoff_tid = _extract_t3_handoff_thread_id_from_text(first_prompt)
+                    handoff_owner = t3_by_tid.get(handoff_tid) if handoff_tid else None
+                    db_owner = t3_by_native.get((inst_id, sid))
+                    wm_existing = t3_cursor_state.get(sid)
+                    wm_tid = (
+                        str(wm_existing.get("thread_id") or "").strip()
+                        if isinstance(wm_existing, dict)
+                        else ""
+                    )
+                    wm_owner = t3_by_tid.get(wm_tid) if wm_tid else None
+
+                    if db_owner is not None and not db_owner.get("isCurrentNative", db_owner["nativeId"] == sid):
+                        report["already_imported"] += 1
+                        continue
+                    if handoff_tid and handoff_owner is not None and handoff_owner["threadId"] != rpc_tid:
+                        report["already_imported"] += 1
+                        continue
+                    if rpc_tid is None and (db_owner is not None or wm_owner is not None):
+                        report["already_imported"] += 1
+                        continue
+
+                    existing_tid = rpc_tid
                     t3_info = t3_by_tid.get(existing_tid) if existing_tid else None
+                    if existing_tid and pending_history and t3_info and (t3_info["msgCount"] > 0 or t3_info["totalRuns"] > 0):
+                        pending_history = False
 
                     needs_refresh = False
                     if existing_tid and not pending_history:

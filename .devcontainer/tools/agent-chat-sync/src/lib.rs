@@ -1,6 +1,9 @@
 pub mod antigravity;
 pub mod cli;
+pub mod cross_product;
 pub mod cursor;
+pub mod grok;
+pub mod hub_db;
 pub mod inspect;
 pub mod protobuf;
 pub mod signal;

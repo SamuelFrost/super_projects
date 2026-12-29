@@ -14,6 +14,8 @@ use crate::cursor::{
     build_cursor_cwd_md5_map, build_cursor_project_slug_map, decode_cursor_store_db,
     read_cursor_acp_meta, read_cursor_jsonl_transcript,
 };
+use crate::grok::{discover_grok_sessions, find_grok_session_by_id};
+use crate::protobuf::{extract_step_planner_text, extract_step_user_text};
 use crate::util::{
     clean_antigravity_user_text, extract_text_blocks, file_mtime_secs, iso_from_mtime,
     open_sqlite_ro, parallel_map, truncate_chars,
@@ -24,7 +26,10 @@ fn want_source(source_filter: &str, name: &str) -> bool {
     match source_filter {
         "all" => true,
         "antigravity" => name.starts_with("antigravity"),
-        "cursor" | "grok" | "grok-build" | "grok_build" => name.starts_with("cursor"),
+        "cursor" | "cursor-agent" => name.starts_with("cursor"),
+        "grok" | "grok-build" | "grok_build" | "grok-cli" => {
+            name == "grok" || name.starts_with("cursor")
+        }
         other => name == other,
     }
 }
@@ -45,14 +50,16 @@ fn collect_jsonl_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 pub fn collect_all_chats(
-    base_dir: &Path,
-    claude_dir: &Path,
-    codex_dir: &Path,
-    cursor_dir: &Path,
-    ag_stores: &[AntigravityStore],
+    roots: StoreRoots<'_>,
     source_filter: &str,
     include_empty: bool,
 ) -> Vec<Value> {
+    let base_dir = roots.base_dir;
+    let claude_dir = roots.claude_dir;
+    let codex_dir = roots.codex_dir;
+    let cursor_dir = roots.cursor_dir;
+    let grok_dir = roots.grok_dir;
+    let ag_stores = roots.ag_stores;
     let mut items: Vec<Value> = Vec::new();
 
     // 1. T3 Code threads (read-only statev2.sqlite)
@@ -329,7 +336,27 @@ pub fn collect_all_chats(
         }
     }
 
-    // 5. Cursor stores (CLI, ACP, SDK, transcripts)
+    // 5. Grok Build CLI (~/.grok/sessions/*/*/)
+    if want_source(source_filter, "grok") {
+        for rec in discover_grok_sessions(grok_dir, 0.0) {
+            if !include_empty && rec.turns.is_empty() && rec.title == "(untitled)" {
+                continue;
+            }
+            items.push(json!({
+                "source": "grok",
+                "ref": format!("grok:{}", rec.session_id),
+                "id": rec.session_id,
+                "title": rec.title,
+                "provider": "grok",
+                "workspace": rec.cwd,
+                "updated_at": rec.updated_at,
+                "count": rec.turns.len(),
+                "file_path": rec.session_dir.to_string_lossy(),
+            }));
+        }
+    }
+
+    // 6. Cursor stores (CLI, ACP, SDK, transcripts)
     let mut cursor_slug_map: Option<HashMap<String, String>> = None;
 
     if want_source(source_filter, "cursor-cli") && cursor_dir.join("chats").is_dir() {
@@ -545,6 +572,7 @@ pub fn parse_chat_ref(
         "t3".to_string(),
         "claude".to_string(),
         "codex".to_string(),
+        "grok".to_string(),
         "cursor-cli".to_string(),
         "cursor-acp".to_string(),
         "cursor-sdk".to_string(),
@@ -575,13 +603,36 @@ pub fn parse_chat_ref(
 
 pub fn load_transcript_turns(
     chat_ref: &str,
-    base_dir: &Path,
-    claude_dir: &Path,
-    codex_dir: &Path,
-    cursor_dir: &Path,
-    ag_stores: &[AntigravityStore],
+    roots: StoreRoots<'_>,
 ) -> Result<(Value, Vec<(String, String)>), String> {
+    let base_dir = roots.base_dir;
+    let claude_dir = roots.claude_dir;
+    let codex_dir = roots.codex_dir;
+    let cursor_dir = roots.cursor_dir;
+    let grok_dir = roots.grok_dir;
+    let ag_stores = roots.ag_stores;
     let (source, chat_id) = parse_chat_ref(chat_ref, ag_stores)?;
+
+    if source == "grok" {
+        let rec = find_grok_session_by_id(grok_dir, &chat_id)
+            .ok_or_else(|| format!("Grok Build session not found: {chat_id}"))?;
+        let turns = rec
+            .turns
+            .into_iter()
+            .map(|t| (t.role, t.text))
+            .collect::<Vec<_>>();
+        return Ok((
+            json!({
+                "source": "grok",
+                "id": rec.session_id,
+                "title": rec.title,
+                "provider": "grok",
+                "workspace": rec.cwd,
+                "updated_at": rec.updated_at,
+            }),
+            turns,
+        ));
+    }
 
     if source == "t3" {
         let t3_db = base_dir.join("userdata").join("statev2.sqlite");
@@ -695,6 +746,39 @@ pub fn load_transcript_turns(
                     }
                 } else if step_type == "PLANNER_RESPONSE" && !content.is_empty() {
                     turns.push(("assistant".to_string(), content.to_string()));
+                }
+            }
+        }
+        if turns.is_empty() {
+            let db_path = store
+                .root
+                .join("conversations")
+                .join(format!("{chat_id}.db"));
+            if db_path.is_file()
+                && let Ok(con) = open_sqlite_ro(&db_path)
+                && let Ok(mut stmt) =
+                    con.prepare("SELECT step_type, step_payload FROM steps ORDER BY idx ASC")
+                && let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, Option<Vec<u8>>>(1)?))
+                })
+            {
+                for (st, pl) in rows.flatten() {
+                    let payload = pl.unwrap_or_default();
+                    if st == 14
+                        && let Some(raw) = extract_step_user_text(&payload)
+                    {
+                        let cleaned = clean_antigravity_user_text(&raw);
+                        if !cleaned.is_empty() {
+                            turns.push(("user".to_string(), cleaned));
+                        }
+                    } else if st == 15
+                        && let Some(raw) = extract_step_planner_text(&payload)
+                    {
+                        let trimmed = raw.trim().to_string();
+                        if !trimmed.is_empty() {
+                            turns.push(("assistant".to_string(), trimmed));
+                        }
+                    }
                 }
             }
         }
@@ -935,6 +1019,7 @@ pub struct StoreRoots<'a> {
     pub claude_dir: &'a Path,
     pub codex_dir: &'a Path,
     pub cursor_dir: &'a Path,
+    pub grok_dir: &'a Path,
     pub ag_stores: &'a [AntigravityStore],
 }
 
@@ -945,15 +1030,7 @@ pub fn search_chats(
     limit: usize,
 ) -> Vec<Value> {
     let needle = query.to_lowercase();
-    let chats = collect_all_chats(
-        roots.base_dir,
-        roots.claude_dir,
-        roots.codex_dir,
-        roots.cursor_dir,
-        roots.ag_stores,
-        source_filter,
-        false,
-    );
+    let chats = collect_all_chats(roots, source_filter, false);
 
     // Parallel transcript matching across chats so searching large transcripts stays snappy!
     let checked = parallel_map(chats, |c| {
@@ -965,14 +1042,7 @@ pub fn search_chats(
             Some("metadata")
         } else {
             let chat_ref = c.get("ref").and_then(Value::as_str).unwrap_or("");
-            match load_transcript_turns(
-                chat_ref,
-                roots.base_dir,
-                roots.claude_dir,
-                roots.codex_dir,
-                roots.cursor_dir,
-                roots.ag_stores,
-            ) {
+            match load_transcript_turns(chat_ref, roots) {
                 Ok((_, turns))
                     if turns
                         .iter()
@@ -1080,22 +1150,9 @@ pub struct HandoffOptions<'a> {
     pub dry_run: bool,
 }
 
-pub fn handoff_chat(
-    base_dir: &Path,
-    claude_dir: &Path,
-    codex_dir: &Path,
-    cursor_dir: &Path,
-    ag_stores: &[AntigravityStore],
-    opts: &HandoffOptions<'_>,
-) -> Result<Value, String> {
-    let (meta, turns) = load_transcript_turns(
-        opts.from_ref,
-        base_dir,
-        claude_dir,
-        codex_dir,
-        cursor_dir,
-        ag_stores,
-    )?;
+pub fn handoff_chat(roots: StoreRoots<'_>, opts: &HandoffOptions<'_>) -> Result<Value, String> {
+    let base_dir = roots.base_dir;
+    let (meta, turns) = load_transcript_turns(opts.from_ref, roots)?;
     let transcript_md = format_transcript_markdown(&meta, &turns, opts.max_turns, opts.max_chars);
     let fallback_title = meta
         .get("title")
@@ -1189,7 +1246,7 @@ pub fn handoff_chat(
             .to_string();
         let mut payload = Map::new();
         payload.insert("title".to_string(), Value::String(title.clone()));
-        payload.insert("tags".to_string(), json!(["t3-chat-sync"]));
+        payload.insert("tags".to_string(), json!(["agent-chat-sync"]));
         payload.insert("prompt".to_string(), json!([{ "text": message }]));
         if let Some(m) = opts.model {
             payload.insert("model".to_string(), Value::String(m.to_string()));
@@ -1217,8 +1274,8 @@ pub fn handoff_chat(
         if ls_addr.is_empty() || csrf.is_empty() {
             return Err(
                 "ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN are not set in this shell. \
-                 Run `t3-chat-sync handoff --to antigravity` from inside an Antigravity session, \
-                 or use `--dry-run` / `t3-chat-sync show` to copy the Markdown handoff."
+                 Run `agent-chat-sync handoff --to antigravity` from inside an Antigravity session, \
+                 or use `--dry-run` / `agent-chat-sync show` to copy the Markdown handoff."
                     .to_string(),
             );
         }

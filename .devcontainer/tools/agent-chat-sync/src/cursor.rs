@@ -2216,9 +2216,22 @@ pub fn sync_t3_cursor_acp_sessions(
     let mut imported_so_far = 0usize;
     let mut deferred_count = 0usize;
     let mut stop_msg: Option<String> = None;
+    let hub_db_path = crate::hub_db::resolve_hub_db_path(state_file);
+    let hub_ro = if hub_db_path.is_file() {
+        crate::hub_db::HubDb::open_readonly(&hub_db_path).ok()
+    } else {
+        None
+    };
 
     for (idx, item) in work_queue.iter().enumerate() {
         if !usable_instances.contains(&item.inst_id) {
+            continue;
+        }
+        if let Some(ref hub) = hub_ro
+            && (hub.should_skip_t3_import_for_copy("cursor-acp", &item.session_id)
+                || hub.should_skip_t3_import_for_copy("cursor-cli", &item.session_id))
+        {
+            already_imported += 1;
             continue;
         }
         let mut cand = json!({

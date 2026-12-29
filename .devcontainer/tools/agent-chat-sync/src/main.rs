@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -6,23 +6,30 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use t3_chat_sync::antigravity::{
+use agent_chat_sync::antigravity::{
     AntigravitySyncOptions, AntigravityT3ImportOptions, discover_antigravity_stores,
     is_antigravity_ide_store, refresh_antigravity_watermarks_after_acp, sync_antigravity_stores,
     sync_t3_antigravity_acp_sessions,
 };
-use t3_chat_sync::cli::{Command, ParseOutcome, default_home, parse_args};
-use t3_chat_sync::cursor::{
+use agent_chat_sync::cli::{Command, ParseOutcome, default_home, parse_args};
+use agent_chat_sync::cross_product::{
+    CrossProductOptions, LocalStoreRoots, detect_installed_stores, expand_store_selector,
+    run_cross_product_sync, store_family,
+};
+use agent_chat_sync::cursor::{
     CursorSyncOptions, CursorT3ImportOptions, sync_cursor_stores, sync_t3_cursor_acp_sessions,
 };
-use t3_chat_sync::inspect::{
+use agent_chat_sync::hub_db::{HubDb, is_sqlite_path, resolve_hub_db_path};
+use agent_chat_sync::inspect::{
     HandoffOptions, StoreRoots, collect_all_chats, format_transcript_markdown, handoff_chat,
     load_transcript_turns, search_chats,
 };
-use t3_chat_sync::signal::{TimeBudget, install_signal_handlers};
-use t3_chat_sync::t3_db::read_t3_projects;
-use t3_chat_sync::util::{FileLock, extract_folder_uris, file_uri_to_path, truncate_chars};
-use t3_chat_sync::ws_rpc::LazyT3Rpc;
+use agent_chat_sync::signal::{TimeBudget, install_signal_handlers};
+use agent_chat_sync::state::SyncState;
+use agent_chat_sync::t3_db::read_t3_projects;
+use agent_chat_sync::t3_native::{NativeSyncOptions, sync_t3_native_providers};
+use agent_chat_sync::util::{FileLock, extract_folder_uris, file_uri_to_path, truncate_chars};
+use agent_chat_sync::ws_rpc::LazyT3Rpc;
 
 fn collect_workspace_scope_info(base_dir: &Path) -> Value {
     let t3_projects: Vec<String> = read_t3_projects(base_dir)
@@ -96,6 +103,7 @@ fn build_direction_summary(
     let cur_t3 = summary.get("cursor_t3_import");
     let ag_sync = summary.get("antigravity_sync");
     let ag_t3 = summary.get("antigravity_t3_import");
+    let cross = summary.get("cross_product_sync");
 
     let provider_label = |prov: &str| -> String {
         match prov {
@@ -431,6 +439,46 @@ fn build_direction_summary(
         }));
     }
 
+    if let Some(cross) = cross {
+        let mut moved_cross: HashMap<(String, String), Vec<String>> = HashMap::new();
+        let mut order: Vec<(String, String)> = Vec::new();
+        if let Some(arr) = cross.get("converted").and_then(Value::as_array) {
+            for item in arr {
+                let src = item.get("from").and_then(Value::as_str).unwrap_or("");
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("(untitled)");
+                let turns_n = item.get("turn_count").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(tos) = item.get("to").and_then(Value::as_array) {
+                    for dst in tos.iter().filter_map(Value::as_str) {
+                        let key = (src.to_string(), dst.to_string());
+                        if !moved_cross.contains_key(&key) {
+                            order.push(key.clone());
+                        }
+                        moved_cross
+                            .entry(key)
+                            .or_default()
+                            .push(format!("{title} [{turns_n} turns, converted]"));
+                    }
+                }
+            }
+        }
+        for (src, dst) in order {
+            let titles = moved_cross
+                .remove(&(src.clone(), dst.clone()))
+                .unwrap_or_default();
+            directions.push(json!({
+                "direction": format!("{src} -> {dst} (cross-product)"),
+                "status": cross.get("status").and_then(Value::as_str).unwrap_or("ok"),
+                "moved_count": titles.len(),
+                "titles": titles,
+                "notes": [],
+            }));
+        }
+    }
+
     directions
 }
 
@@ -600,52 +648,126 @@ fn run() -> Result<(), String> {
         ParseOutcome::Parsed(a) => *a,
     };
 
-    let state_file = args.state_file.clone().unwrap_or_else(|| {
-        args.base_dir
-            .join("userdata")
-            .join("super-projects-chat-sync-state.json")
-    });
+    let state_file = args.effective_state_path();
+    let hub_db_path = resolve_hub_db_path(&state_file);
     let ag_stores =
         discover_antigravity_stores(&args.base_dir, args.antigravity_stores.as_deref())?;
 
     match args.command {
         Command::Sync(sync_args) => {
-            let wanted: HashSet<String> = sync_args
-                .providers
-                .split(',')
-                .map(|p| p.trim().to_ascii_lowercase())
-                .filter(|p| !p.is_empty())
-                .collect();
-            let direction = sync_args.direction.as_str();
-            let mut t3_native_sources = HashSet::new();
-            if wanted.contains("all") || wanted.contains("t3-native") {
-                t3_native_sources.insert("claudeAgent".to_string());
-                t3_native_sources.insert("codex".to_string());
-            } else {
-                if wanted.contains("claude")
-                    || wanted.contains("claudeagent")
-                    || wanted.contains("claude_code")
+            let roots = LocalStoreRoots {
+                base_dir: &args.base_dir,
+                claude_dir: &args.claude_dir,
+                codex_dir: &args.codex_dir,
+                cursor_dir: &args.cursor_dir,
+                grok_dir: &args.grok_dir,
+                ag_stores: &ag_stores,
+            };
+            let installed = detect_installed_stores(&roots);
+            let t3_installed_early = installed.contains("t3");
+
+            // Resolve --from / --to / --mode alongside backward-compatible --providers / --direction.
+            let explicit_from_to = sync_args.from.is_some() || sync_args.to.is_some();
+            let (from_stores, to_stores, effective_mode, effective_direction) = if explicit_from_to
+            {
+                let mut f = expand_store_selector(
+                    sync_args.from.as_deref().unwrap_or("all"),
+                    &roots,
+                    &installed,
+                )?;
+                let mut t = expand_store_selector(
+                    sync_args.to.as_deref().unwrap_or("all"),
+                    &roots,
+                    &installed,
+                )?;
+                let mode = sync_args.mode.clone().unwrap_or_else(|| {
+                    if sync_args.from.is_some() && sync_args.to.is_some() && f != t {
+                        "one-way".to_string()
+                    } else {
+                        "two-way".to_string()
+                    }
+                });
+                if mode == "two-way" {
+                    let union: BTreeSet<String> = f.union(&t).cloned().collect();
+                    f = union.clone();
+                    t = union;
+                }
+                let legacy_dir = if mode == "two-way" {
+                    "two-way"
+                } else if t.contains("t3") && !f.contains("t3") {
+                    "to-t3"
+                } else if (f.contains("t3") && !t.contains("t3"))
+                    || (t.iter().any(|s| s == "antigravity-ide")
+                        && !f.iter().any(|s| s == "antigravity-ide"))
                 {
+                    "from-t3"
+                } else {
+                    "to-t3"
+                };
+                (f, t, mode, legacy_dir.to_string())
+            } else {
+                let expanded = expand_store_selector(&sync_args.providers, &roots, &installed)?;
+                let mode = sync_args.mode.clone().unwrap_or_else(|| {
+                    if sync_args.direction == "two-way" {
+                        "two-way".to_string()
+                    } else {
+                        "one-way".to_string()
+                    }
+                });
+                let (mut f, mut t) = (expanded.clone(), expanded);
+                if t3_installed_early {
+                    if sync_args.direction != "from-t3" {
+                        t.insert("t3".to_string());
+                    }
+                    if sync_args.direction != "to-t3" {
+                        f.insert("t3".to_string());
+                    }
+                }
+                if sync_args.direction == "to-t3" {
+                    f.remove("t3");
+                } else if sync_args.direction == "from-t3" {
+                    t.remove("t3");
+                }
+                (f, t, mode, sync_args.direction.clone())
+            };
+
+            let all_selected: BTreeSet<String> = from_stores.union(&to_stores).cloned().collect();
+            let direction = effective_direction.as_str();
+
+            let t3_installed = installed.contains("t3");
+            let t3_targeted = to_stores.contains("t3") && t3_installed;
+
+            let mut t3_native_sources = HashSet::new();
+            if t3_targeted {
+                if all_selected.contains("claude") {
                     t3_native_sources.insert("claudeAgent".to_string());
                 }
-                if wanted.contains("codex") {
+                if all_selected.contains("codex") {
                     t3_native_sources.insert("codex".to_string());
                 }
             }
-            let run_cursor = [
-                "all",
-                "cursor",
-                "cursor-agent",
-                "cursor_cli",
-                "grok",
-                "grok-build",
-                "grok_build",
-                "grok_build_cli",
-                "grokbot",
-            ]
-            .iter()
-            .any(|k| wanted.contains(*k));
-            let run_ag = wanted.contains("all") || wanted.contains("antigravity");
+            let run_cursor_same_family = all_selected.iter().any(|s| store_family(s) == "cursor");
+            let run_ag_same_family = all_selected
+                .iter()
+                .any(|s| store_family(s) == "antigravity");
+
+            // Check whether cross-product conversion spans >= 2 distinct non-T3 families (or explicit T3 -> local).
+            let from_families: BTreeSet<&str> =
+                from_stores.iter().map(|s| store_family(s)).collect();
+            let to_non_t3_families: BTreeSet<&str> = to_stores
+                .iter()
+                .filter(|s| s.as_str() != "t3")
+                .map(|s| store_family(s))
+                .collect();
+            let has_cross_pair = from_families
+                .iter()
+                .any(|ff| to_non_t3_families.iter().any(|tf| tf != ff));
+            let run_cross_product = !sync_args.same_family_only
+                && has_cross_pair
+                && !matches!(
+                    (!explicit_from_to, sync_args.direction.as_str()),
+                    (true, "to-t3")
+                );
 
             let budget = TimeBudget::new(sync_args.time_budget);
             let mut summary = Map::new();
@@ -653,53 +775,47 @@ fn run() -> Result<(), String> {
                 "direction".to_string(),
                 Value::String(direction.to_string()),
             );
+            summary.insert("mode".to_string(), Value::String(effective_mode));
+            summary.insert(
+                "hub_db".to_string(),
+                Value::String(hub_db_path.to_string_lossy().into_owned()),
+            );
+            summary.insert(
+                "installed_stores".to_string(),
+                json!(installed.iter().cloned().collect::<Vec<_>>()),
+            );
 
+            // Acquire advisory lock next to hub DB (never forces ~/.t3 to exist!).
             let lock_path = state_file
                 .parent()
                 .unwrap_or_else(|| Path::new("."))
-                .join(".t3-chat-sync.lock");
+                .join(".agent-chat-sync.lock");
             let _lock = FileLock::acquire(&lock_path, sync_args.dry_run, 30.0)?;
-            let mut shared_rpc = LazyT3Rpc::new(args.base_dir.clone(), Duration::from_secs(90));
 
-            if !t3_native_sources.is_empty() {
-                let res = if direction == "from-t3" {
-                    let mut provs: Vec<String> = t3_native_sources.iter().cloned().collect();
-                    provs.sort();
-                    json!({
-                        "status": "native-only",
-                        "providers": provs,
-                        "t3_to_provider_note": "T3 -> Claude Code / Codex is already native (T3 runs against ~/.claude and ~/.codex); no extra import step needed for --direction from-t3.",
-                        "candidates": [],
-                        "imported_threads": [],
-                        "refreshed_threads": [],
-                        "out_of_date_threads": [],
-                        "imported": 0,
-                        "refreshed": 0,
-                        "out_of_date": 0,
-                        "skipped": 0,
-                        "projects_added": [],
-                        "warnings": [],
-                    })
-                } else {
-                    t3_chat_sync::t3_native::sync_t3_native_providers(
-                        &args.base_dir,
-                        &mut shared_rpc,
-                        &budget,
-                        &t3_chat_sync::t3_native::NativeSyncOptions {
-                            claude_dir: &args.claude_dir,
-                            codex_dir: &args.codex_dir,
-                            enabled_sources: &t3_native_sources,
-                            allow_mixed_project_import: sync_args.allow_mixed_t3_import,
-                            create_projects: sync_args.create_projects,
-                            workspace_filter: sync_args.workspace.as_deref(),
-                            dry_run: sync_args.dry_run,
-                        },
-                    )
-                };
-                summary.insert("t3_native_import".to_string(), res);
+            // Validate legacy JSON state up front if explicitly passed, or migrate default legacy JSON once into SQLite hub.
+            if !is_sqlite_path(&state_file) && state_file.exists() {
+                let _ = SyncState::load(&state_file)?;
+            }
+            if !sync_args.dry_run && is_sqlite_path(&state_file) {
+                let legacy_json = args
+                    .base_dir
+                    .join("userdata")
+                    .join("super-projects-chat-sync-state.json");
+                let mut hub_init = HubDb::open(&hub_db_path)?;
+                let migrated = hub_init.migrate_legacy_json_if_needed(&legacy_json)?;
+                if migrated {
+                    summary.insert("migrated_legacy_state_json".to_string(), Value::Bool(true));
+                }
             }
 
-            if run_cursor {
+            let mut shared_rpc = LazyT3Rpc::new(args.base_dir.clone(), Duration::from_secs(90));
+
+            // ================================================================
+            // Phase 1: Same-family lossless sync (Cursor CLI <-> ACP, Antigravity stores)
+            // ================================================================
+            let mut updated_acp_sids = HashSet::new();
+            let mut forked_acp_sids = HashSet::new();
+            if run_cursor_same_family {
                 let cur_sync = sync_cursor_stores(
                     &args.cursor_dir,
                     &args.base_dir,
@@ -712,8 +828,6 @@ fn run() -> Result<(), String> {
                         dry_run: sync_args.dry_run,
                     },
                 )?;
-                let mut updated_acp_sids = HashSet::new();
-                let mut forked_acp_sids = HashSet::new();
                 if let Some(arr) = cur_sync.get("synced").and_then(Value::as_array) {
                     for item in arr {
                         if item
@@ -743,30 +857,12 @@ fn run() -> Result<(), String> {
                     }
                 }
                 summary.insert("cursor_sync".to_string(), cur_sync);
-
-                if matches!(direction, "two-way" | "to-t3") {
-                    let cur_t3 = sync_t3_cursor_acp_sessions(
-                        &args.base_dir,
-                        &args.cursor_dir,
-                        &state_file,
-                        &mut shared_rpc,
-                        &budget,
-                        &CursorT3ImportOptions {
-                            updated_acp_sids: &updated_acp_sids,
-                            forked_acp_sids: &forked_acp_sids,
-                            refresh_acp_threads: sync_args.refresh_acp_threads,
-                            create_projects: sync_args.create_projects,
-                            include_empty: sync_args.include_empty,
-                            workspace_filter: sync_args.workspace.as_deref(),
-                            dry_run: sync_args.dry_run,
-                            limit: sync_args.acp_import_limit,
-                        },
-                    )?;
-                    summary.insert("cursor_t3_import".to_string(), cur_t3);
-                }
             }
 
-            if run_ag {
+            let mut updated_cli_cids = HashSet::new();
+            let mut forked_cli_cids = HashSet::new();
+            let mut ag_sync_touched = HashSet::new();
+            if run_ag_same_family {
                 let ag_sync = sync_antigravity_stores(
                     &ag_stores,
                     &state_file,
@@ -784,96 +880,224 @@ fn run() -> Result<(), String> {
                     .filter(|s| !is_antigravity_ide_store(s))
                     .map(|s| s.label.as_str())
                     .collect();
-                let mut updated_cli_cids = HashSet::new();
-                let mut forked_cli_cids = HashSet::new();
                 if let Some(arr) = ag_sync.get("synced").and_then(Value::as_array) {
                     for item in arr {
-                        if item.get("to").and_then(Value::as_array).is_some_and(|a| {
-                            a.iter()
-                                .filter_map(Value::as_str)
-                                .any(|d| non_ide_labels.contains(d))
-                        }) && let Some(cid) = item.get("conversation_id").and_then(Value::as_str)
+                        if let Some(cid) = item.get("conversation_id").and_then(Value::as_str)
                             && !cid.is_empty()
                         {
-                            updated_cli_cids.insert(cid.to_string());
+                            ag_sync_touched.insert(cid.to_string());
+                            if item.get("to").and_then(Value::as_array).is_some_and(|a| {
+                                a.iter()
+                                    .filter_map(Value::as_str)
+                                    .any(|d| non_ide_labels.contains(d))
+                            }) {
+                                updated_cli_cids.insert(cid.to_string());
+                            }
                         }
                     }
                 }
                 if let Some(arr) = ag_sync.get("forked").and_then(Value::as_array) {
                     for item in arr {
-                        if item.get("to").and_then(Value::as_array).is_some_and(|a| {
-                            a.iter()
-                                .filter_map(Value::as_str)
-                                .any(|d| non_ide_labels.contains(d))
-                        }) && let Some(cid) =
-                            item.get("cli_conversation_id").and_then(Value::as_str)
+                        if let Some(cid) = item.get("cli_conversation_id").and_then(Value::as_str)
                             && !cid.is_empty()
                         {
-                            updated_cli_cids.insert(cid.to_string());
-                            forked_cli_cids.insert(cid.to_string());
+                            ag_sync_touched.insert(cid.to_string());
+                            if item.get("to").and_then(Value::as_array).is_some_and(|a| {
+                                a.iter()
+                                    .filter_map(Value::as_str)
+                                    .any(|d| non_ide_labels.contains(d))
+                            }) {
+                                updated_cli_cids.insert(cid.to_string());
+                                forked_cli_cids.insert(cid.to_string());
+                            }
                         }
                     }
                 }
-                let ag_sync_touched: HashSet<String> = {
-                    let mut s = HashSet::new();
-                    if let Some(arr) = ag_sync.get("synced").and_then(Value::as_array) {
-                        for item in arr {
-                            if let Some(cid) = item.get("conversation_id").and_then(Value::as_str)
-                                && !cid.is_empty()
-                            {
-                                s.insert(cid.to_string());
-                            }
-                        }
-                    }
-                    if let Some(arr) = ag_sync.get("forked").and_then(Value::as_array) {
-                        for item in arr {
-                            if let Some(cid) =
-                                item.get("cli_conversation_id").and_then(Value::as_str)
-                                && !cid.is_empty()
-                            {
-                                s.insert(cid.to_string());
-                            }
-                        }
-                    }
-                    s
-                };
                 summary.insert("antigravity_sync".to_string(), ag_sync);
+            }
 
-                if args.antigravity_stores.is_none() && matches!(direction, "two-way" | "to-t3") {
-                    let ag_t3 = sync_t3_antigravity_acp_sessions(
-                        &args.base_dir,
+            // ================================================================
+            // Phase 2: Option A SQLite Hub Cross-Product Sync (Zero LLM calls!)
+            // ================================================================
+            if run_cross_product {
+                let mut hub = if sync_args.dry_run {
+                    if hub_db_path.is_file() {
+                        HubDb::open_readonly(&hub_db_path)?
+                    } else {
+                        HubDb::open_in_memory()?
+                    }
+                } else {
+                    HubDb::open(&hub_db_path)?
+                };
+                let cross_res = run_cross_product_sync(
+                    &mut hub,
+                    &roots,
+                    &CrossProductOptions {
+                        from_stores: &from_stores,
+                        to_stores: &to_stores,
+                        workspace_filter: sync_args.workspace.as_deref(),
+                        include_empty: sync_args.include_empty,
+                        recent_write_window_s: 5.0,
+                        dry_run: sync_args.dry_run,
+                    },
+                )?;
+                summary.insert("cross_product_sync".to_string(), cross_res.summary);
+                drop(hub);
+
+                // If cross-product wrote new sessions into Antigravity CLI (or Cursor CLI) and sibling
+                // stores in the same family are also in `to_stores`, mirror cleanly via lossless same-family sync!
+                if !sync_args.dry_run
+                    && cross_res.wrote_antigravity
+                    && to_stores.iter().any(|s| s == "antigravity-ide")
+                    && ag_stores.len() >= 2
+                {
+                    let _ = sync_antigravity_stores(
                         &ag_stores,
                         &state_file,
+                        &AntigravitySyncOptions {
+                            base_dir: Some(&args.base_dir),
+                            direction: "from-t3",
+                            workspace_filter: sync_args.workspace.as_deref(),
+                            include_empty: sync_args.include_empty,
+                            recent_write_window_s: 0.0,
+                            dry_run: false,
+                        },
+                    );
+                }
+                if !sync_args.dry_run && cross_res.wrote_cursor && to_stores.contains("cursor-acp")
+                {
+                    let _ = sync_cursor_stores(
+                        &args.cursor_dir,
+                        &args.base_dir,
+                        &state_file,
+                        &CursorSyncOptions {
+                            direction: "to-t3",
+                            workspace_filter: sync_args.workspace.as_deref(),
+                            include_empty: sync_args.include_empty,
+                            recent_write_window_s: 0.0,
+                            dry_run: false,
+                        },
+                    );
+                }
+            }
+
+            // ================================================================
+            // Phase 3: Optional T3 Code Spoke (skipped cleanly when T3 is absent or stopped!)
+            // ================================================================
+            let hub_path_for_t3 = if hub_db_path.is_file() {
+                Some(hub_db_path.as_path())
+            } else {
+                None
+            };
+
+            if !t3_native_sources.is_empty() {
+                let res = if direction == "from-t3" {
+                    let mut provs: Vec<String> = t3_native_sources.iter().cloned().collect();
+                    provs.sort();
+                    json!({
+                        "status": "native-only",
+                        "providers": provs,
+                        "t3_to_provider_note": "T3 -> Claude Code / Codex is already native (T3 runs against ~/.claude and ~/.codex); no extra import step needed for --direction from-t3.",
+                        "candidates": [],
+                        "imported_threads": [],
+                        "refreshed_threads": [],
+                        "out_of_date_threads": [],
+                        "imported": 0,
+                        "refreshed": 0,
+                        "out_of_date": 0,
+                        "skipped": 0,
+                        "projects_added": [],
+                        "warnings": [],
+                    })
+                } else {
+                    sync_t3_native_providers(
+                        &args.base_dir,
                         &mut shared_rpc,
                         &budget,
-                        &AntigravityT3ImportOptions {
-                            updated_cli_cids: &updated_cli_cids,
-                            forked_cli_cids: &forked_cli_cids,
-                            refresh_acp_threads: sync_args.refresh_acp_threads,
+                        &NativeSyncOptions {
+                            claude_dir: &args.claude_dir,
+                            codex_dir: &args.codex_dir,
+                            enabled_sources: &t3_native_sources,
+                            allow_mixed_project_import: sync_args.allow_mixed_t3_import,
                             create_projects: sync_args.create_projects,
-                            include_empty: sync_args.include_empty,
                             workspace_filter: sync_args.workspace.as_deref(),
                             dry_run: sync_args.dry_run,
-                            limit: sync_args.acp_import_limit,
+                            hub_db_path: hub_path_for_t3,
                         },
-                    )?;
-                    if !sync_args.dry_run {
-                        let mut touched = ag_sync_touched;
-                        for key in ["imported_threads", "refreshed_threads"] {
-                            if let Some(arr) = ag_t3.get(key).and_then(Value::as_array) {
-                                for item in arr {
-                                    if let Some(sid) = item.get("sessionId").and_then(Value::as_str)
-                                        && !sid.is_empty()
-                                    {
-                                        touched.insert(sid.to_string());
-                                    }
+                    )
+                };
+                summary.insert("t3_native_import".to_string(), res);
+            }
+
+            if t3_targeted && run_cursor_same_family && matches!(direction, "two-way" | "to-t3") {
+                let cur_t3 = sync_t3_cursor_acp_sessions(
+                    &args.base_dir,
+                    &args.cursor_dir,
+                    &state_file,
+                    &mut shared_rpc,
+                    &budget,
+                    &CursorT3ImportOptions {
+                        updated_acp_sids: &updated_acp_sids,
+                        forked_acp_sids: &forked_acp_sids,
+                        refresh_acp_threads: sync_args.refresh_acp_threads,
+                        create_projects: sync_args.create_projects,
+                        include_empty: sync_args.include_empty,
+                        workspace_filter: sync_args.workspace.as_deref(),
+                        dry_run: sync_args.dry_run,
+                        limit: sync_args.acp_import_limit,
+                    },
+                )?;
+                summary.insert("cursor_t3_import".to_string(), cur_t3);
+            }
+
+            if t3_targeted
+                && run_ag_same_family
+                && args.antigravity_stores.is_none()
+                && matches!(direction, "two-way" | "to-t3")
+            {
+                let ag_t3 = sync_t3_antigravity_acp_sessions(
+                    &args.base_dir,
+                    &ag_stores,
+                    &state_file,
+                    &mut shared_rpc,
+                    &budget,
+                    &AntigravityT3ImportOptions {
+                        updated_cli_cids: &updated_cli_cids,
+                        forked_cli_cids: &forked_cli_cids,
+                        refresh_acp_threads: sync_args.refresh_acp_threads,
+                        create_projects: sync_args.create_projects,
+                        include_empty: sync_args.include_empty,
+                        workspace_filter: sync_args.workspace.as_deref(),
+                        dry_run: sync_args.dry_run,
+                        limit: sync_args.acp_import_limit,
+                    },
+                )?;
+                if !sync_args.dry_run {
+                    let mut touched = ag_sync_touched;
+                    for key in ["imported_threads", "refreshed_threads"] {
+                        if let Some(arr) = ag_t3.get(key).and_then(Value::as_array) {
+                            for item in arr {
+                                if let Some(sid) = item.get("sessionId").and_then(Value::as_str)
+                                    && !sid.is_empty()
+                                {
+                                    touched.insert(sid.to_string());
                                 }
                             }
                         }
-                        refresh_antigravity_watermarks_after_acp(&ag_stores, &state_file, &touched);
                     }
-                    summary.insert("antigravity_t3_import".to_string(), ag_t3);
+                    refresh_antigravity_watermarks_after_acp(&ag_stores, &state_file, &touched);
                 }
+                summary.insert("antigravity_t3_import".to_string(), ag_t3);
+            }
+
+            if !t3_installed && to_stores.contains("t3") {
+                summary.insert(
+                    "t3_status".to_string(),
+                    json!({
+                        "status": "unavailable",
+                        "note": "T3 Code is not installed locally; synced local agent products without T3 Code."
+                    }),
+                );
             }
 
             // Explicitly close & revoke the shared RPC session before releasing lock / printing output.
@@ -884,8 +1108,8 @@ fn run() -> Result<(), String> {
                 &summary,
                 direction,
                 &t3_native_sources,
-                run_cursor,
-                run_ag,
+                run_cursor_same_family,
+                run_ag_same_family,
                 sync_args.dry_run,
             );
             summary.insert("directions".to_string(), Value::Array(directions));
@@ -908,9 +1132,23 @@ fn run() -> Result<(), String> {
             let cur_t3 = summary.get("cursor_t3_import");
             let ag_sync = summary.get("antigravity_sync");
             let ag_t3 = summary.get("antigravity_t3_import");
+            let cross = summary.get("cross_product_sync");
 
             if sync_args.quiet {
                 let mut parts = vec![format!("direction={direction}")];
+                if let Some(s) = cross {
+                    parts.push(format!(
+                        "cross-product(converted={}, forked={}, up_to_date={}, skipped_active={})",
+                        s.get("converted")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len),
+                        s.get("forked")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len),
+                        s.get("up_to_date").and_then(Value::as_u64).unwrap_or(0),
+                        s.get("skipped_active").and_then(Value::as_u64).unwrap_or(0),
+                    ));
+                }
                 if let Some(s) = t3_imp {
                     parts.push(format!(
                         "t3-import(imported={}, updated={}, out_of_date={}, skipped={})",
@@ -964,8 +1202,67 @@ fn run() -> Result<(), String> {
                         s.get("failed").and_then(Value::as_u64).unwrap_or(0),
                     ));
                 }
-                println!("t3-chat-sync: {}", parts.join(", "));
+                println!("agent-chat-sync: {}", parts.join(", "));
                 return Ok(());
+            }
+
+            if let Some(s) = cross {
+                let conv_arr = s
+                    .get("converted")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let fork_arr = s
+                    .get("forked")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                println!(
+                    "[Cross-product hub sync] status={}",
+                    s.get("status").and_then(Value::as_str).unwrap_or("")
+                );
+                println!(
+                    "  Converted: {} | Forked (continued copies): {} | Up to date: {} | Skipped active: {} | Skipped empty: {}",
+                    conv_arr.len(),
+                    fork_arr.len(),
+                    s.get("up_to_date").and_then(Value::as_u64).unwrap_or(0),
+                    s.get("skipped_active").and_then(Value::as_u64).unwrap_or(0),
+                    s.get("skipped_empty").and_then(Value::as_u64).unwrap_or(0),
+                );
+                for item in &conv_arr {
+                    let tos: Vec<&str> = item
+                        .get("to")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default();
+                    println!(
+                        "    - {} ({} turns): {} -> {} | {}",
+                        item.get("source_id").and_then(Value::as_str).unwrap_or(""),
+                        item.get("turn_count").and_then(Value::as_u64).unwrap_or(0),
+                        item.get("from").and_then(Value::as_str).unwrap_or(""),
+                        tos.join(", "),
+                        item.get("title").and_then(Value::as_str).unwrap_or(""),
+                    );
+                }
+                for item in &fork_arr {
+                    println!(
+                        "    + FORKED {} -> {} ({} turns, kept original intact): {} | {}",
+                        item.get("parent_logical_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                        item.get("new_logical_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                        item.get("turn_count").and_then(Value::as_u64).unwrap_or(0),
+                        item.get("from").and_then(Value::as_str).unwrap_or(""),
+                        item.get("title").and_then(Value::as_str).unwrap_or(""),
+                    );
+                }
+                if let Some(arr) = s.get("warnings").and_then(Value::as_array) {
+                    for w in arr.iter().filter_map(Value::as_str) {
+                        println!("  Note: {w}");
+                    }
+                }
             }
 
             if let Some(s) = t3_imp {
@@ -1279,9 +1576,6 @@ fn run() -> Result<(), String> {
                 {
                     let list: Vec<&str> = t3p.iter().filter_map(Value::as_str).collect();
                     println!("  T3 Code projects: {}", list.join(", "));
-                    println!(
-                        "    (Imported Claude/Codex threads appear under the matching project's Settled section if collapsed; Antigravity ACP, Cursor Agent CLI (ACP), and built-in Grok Build threads appear in the project sidebar.)"
-                    );
                 }
                 if let Some(agp) = scopes.get("antigravity_projects").and_then(Value::as_array)
                     && !agp.is_empty()
@@ -1304,11 +1598,6 @@ fn run() -> Result<(), String> {
                         .collect();
                     println!("  Antigravity IDE projects: {}", desc.join(", "));
                 }
-            }
-            if cur_sync.is_some() {
-                println!(
-                    "  Cursor Agent CLI: chats are scoped to the working directory where `agent` runs (run `agent ls` or `agent --resume` from that folder, for example `/workspaces`)."
-                );
             }
             let ag_needs_reload = ag_sync.is_some_and(|s| {
                 let wrote_ide = ["synced", "forked"].iter().any(|k| {
@@ -1354,11 +1643,14 @@ fn run() -> Result<(), String> {
 
         Command::List(list_args) => {
             let mut chats = collect_all_chats(
-                &args.base_dir,
-                &args.claude_dir,
-                &args.codex_dir,
-                &args.cursor_dir,
-                &ag_stores,
+                StoreRoots {
+                    base_dir: &args.base_dir,
+                    claude_dir: &args.claude_dir,
+                    codex_dir: &args.codex_dir,
+                    cursor_dir: &args.cursor_dir,
+                    grok_dir: &args.grok_dir,
+                    ag_stores: &ag_stores,
+                },
                 &list_args.source,
                 list_args.include_empty,
             );
@@ -1411,6 +1703,7 @@ fn run() -> Result<(), String> {
                     claude_dir: &args.claude_dir,
                     codex_dir: &args.codex_dir,
                     cursor_dir: &args.cursor_dir,
+                    grok_dir: &args.grok_dir,
                     ag_stores: &ag_stores,
                 },
                 &search_args.source,
@@ -1442,11 +1735,14 @@ fn run() -> Result<(), String> {
         Command::Show(show_args) => {
             let (meta, turns) = load_transcript_turns(
                 &show_args.chat_ref,
-                &args.base_dir,
-                &args.claude_dir,
-                &args.codex_dir,
-                &args.cursor_dir,
-                &ag_stores,
+                StoreRoots {
+                    base_dir: &args.base_dir,
+                    claude_dir: &args.claude_dir,
+                    codex_dir: &args.codex_dir,
+                    cursor_dir: &args.cursor_dir,
+                    grok_dir: &args.grok_dir,
+                    ag_stores: &ag_stores,
+                },
             )?;
             if show_args.json {
                 let turns_json: Vec<Value> = turns
@@ -1469,11 +1765,14 @@ fn run() -> Result<(), String> {
 
         Command::Handoff(h_args) => {
             let res = handoff_chat(
-                &args.base_dir,
-                &args.claude_dir,
-                &args.codex_dir,
-                &args.cursor_dir,
-                &ag_stores,
+                StoreRoots {
+                    base_dir: &args.base_dir,
+                    claude_dir: &args.claude_dir,
+                    codex_dir: &args.codex_dir,
+                    cursor_dir: &args.cursor_dir,
+                    grok_dir: &args.grok_dir,
+                    ag_stores: &ag_stores,
+                },
                 &HandoffOptions {
                     from_ref: &h_args.from_ref,
                     to_target: &h_args.to_target,
@@ -1530,7 +1829,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("t3-chat-sync error: {msg}");
+            eprintln!("agent-chat-sync error: {msg}");
             ExitCode::FAILURE
         }
     }

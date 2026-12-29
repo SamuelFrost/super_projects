@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use crate::grok::default_grok_dir;
+use crate::hub_db::default_hub_db_path;
 use crate::util::expand_tilde;
 
 #[derive(Debug, Clone)]
@@ -8,9 +10,24 @@ pub struct GlobalArgs {
     pub claude_dir: PathBuf,
     pub codex_dir: PathBuf,
     pub cursor_dir: PathBuf,
+    pub grok_dir: PathBuf,
     pub antigravity_stores: Option<Vec<String>>,
+    pub db_path: Option<PathBuf>,
     pub state_file: Option<PathBuf>,
     pub command: Command,
+}
+
+impl GlobalArgs {
+    /// Effective persistence path: explicit `--db` > explicit `--state-file` > default SQLite hub DB.
+    pub fn effective_state_path(&self) -> PathBuf {
+        if let Some(ref db) = self.db_path {
+            return db.clone();
+        }
+        if let Some(ref sf) = self.state_file {
+            return sf.clone();
+        }
+        default_hub_db_path()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -26,6 +43,10 @@ pub enum Command {
 pub struct SyncArgs {
     pub providers: String,
     pub direction: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub mode: Option<String>,
+    pub same_family_only: bool,
     pub workspace: Option<String>,
     pub create_projects: bool,
     pub allow_mixed_t3_import: bool,
@@ -118,61 +139,72 @@ pub fn default_cursor_dir() -> PathBuf {
 }
 
 fn root_help() -> String {
-    r#"usage: t3-chat-sync [-h] [--base-dir BASE_DIR] [--claude-dir CLAUDE_DIR]
-                    [--codex-dir CODEX_DIR] [--cursor-dir CURSOR_DIR]
-                    [--antigravity-store ANTIGRAVITY_STORE]
-                    [--state-file STATE_FILE]
-                    {sync,list,search,show,handoff} ...
+    r#"usage: agent-chat-sync [-h] [--db DB_PATH] [--base-dir BASE_DIR]
+                       [--claude-dir CLAUDE_DIR] [--codex-dir CODEX_DIR]
+                       [--cursor-dir CURSOR_DIR] [--grok-dir GROK_DIR]
+                       [--antigravity-store ANTIGRAVITY_STORE]
+                       [--state-file STATE_FILE]
+                       {sync,list,search,show,handoff} ...
 
-Same-provider two-way chat sync and cross-provider context handoff for T3 Code and agent providers.
+Cross-product and same-provider local agent chat synchronization, SQLite lineage/search hub, and handoff CLI.
+Works independently of T3 Code; T3 Code is an optional spoke synced automatically when installed and running.
 
 positional arguments:
   {sync,list,search,show,handoff}
-    sync                Run same-provider chat sync (two-way, to-t3, or from-t3)
-    list                List chats across T3 Code, Antigravity stores, Cursor, Claude Code, and Codex
+    sync                Synchronize chats across installed local agent products (same-family lossless + cross-product conversion)
+    list                List chats across Claude Code, Codex, Grok Build, Cursor, Antigravity stores, and T3 Code
     search              Search titles, workspaces, and transcripts across all local providers
     show                Render a readable transcript for `<source>:<id>`
     handoff             Seed a new thread in T3 Code or Antigravity from any provider's chat
 
 options:
   -h, --help            show this help message and exit
-  --base-dir BASE_DIR   T3 Code base dir (default: ~/.t3)
+  --db DB_PATH          SQLite sync hub DB path (default: ~/.local/share/agent-chat-sync/sync.sqlite)
+  --base-dir BASE_DIR   Optional T3 Code base dir (default: ~/.t3)
   --claude-dir CLAUDE_DIR
                         Claude Code dir (default: ~/.claude)
   --codex-dir CODEX_DIR
                         Codex dir (default: ~/.codex)
   --cursor-dir CURSOR_DIR
                         Cursor config/data dir (default: ~/.cursor)
+  --grok-dir GROK_DIR   Grok Build CLI dir (default: $GROK_HOME or ~/.grok)
   --antigravity-store ANTIGRAVITY_STORE
                         Explicit Antigravity store in label=path format (repeatable; overrides auto-discovery)
   --state-file STATE_FILE
-                        Watermark state JSON path
+                        Legacy alias for --db (supports .sqlite/.db or legacy .json state paths)
 "#
     .to_string()
 }
 
 fn subcommand_help(cmd: &str) -> String {
     match cmd {
-        "sync" => r#"usage: t3-chat-sync sync [-h] [--providers PROVIDERS]
-                         [--direction {two-way,to-t3,from-t3}]
-                         [--workspace WORKSPACE] [--create-projects]
-                         [--allow-mixed-t3-import] [--include-empty]
-                         [--refresh-acp-threads]
-                         [--acp-import-limit ACP_IMPORT_LIMIT]
-                         [--time-budget TIME_BUDGET]
-                         [--dry-run] [--quiet] [--json]
+        "sync" => r#"usage: agent-chat-sync sync [-h] [--from STORES] [--to STORES]
+                            [--mode {two-way,one-way}] [--same-family-only]
+                            [--providers PROVIDERS]
+                            [--direction {two-way,to-t3,from-t3}]
+                            [--workspace WORKSPACE] [--create-projects]
+                            [--allow-mixed-t3-import] [--include-empty]
+                            [--refresh-acp-threads]
+                            [--acp-import-limit ACP_IMPORT_LIMIT]
+                            [--time-budget TIME_BUDGET]
+                            [--dry-run] [--quiet] [--json]
 
 options:
   -h, --help            show this help message and exit
-  --providers PROVIDERS Comma-separated: all, t3-native, claude, codex, cursor, antigravity
+  --from STORES         Comma-separated source stores/products (all, claude, codex, grok, cursor, cursor-cli, cursor-acp, antigravity, antigravity-ide, antigravity-cli, t3)
+  --to STORES           Comma-separated destination stores/products (defaults to all installed products)
+  --mode {two-way,one-way}
+                        Sync mode (defaults to two-way when --from/--to match or are omitted; one-way when explicit distinct --from and --to are given)
+  --same-family-only    Only run same-family lossless sync (Antigravity stores, Cursor CLI/ACP, T3 imports) without cross-product conversion
+  --providers PROVIDERS Legacy alias scoping stores/providers (all, t3-native, claude, codex, grok, cursor, antigravity, t3)
   --direction {two-way,to-t3,from-t3}
-                        Sync direction: two-way (default), to-t3, or from-t3
+                        Legacy T3 direction filter: two-way (default), to-t3, or from-t3
   --workspace WORKSPACE Optional workspace path filter (for example /workspaces)
-  --create-projects     Register scanned projects in T3 via `t3 project add`
+  --create-projects     Register scanned projects in T3 via `t3 project add` (when T3 is running)
   --allow-mixed-t3-import
                         Allow T3 agentSessions.import on mixed-provider projects
   --include-empty       Include 0-step/0-turn untitled stub conversations
-  --refresh-acp-threads Opt in to deleting and re-importing idle out-of-date ACP threads
+  --refresh-acp-threads Opt in to deleting and re-importing idle out-of-date ACP threads in T3
   --acp-import-limit N  Optional cap on ACP sessions imported per provider per run (0 for all)
   --time-budget SECONDS Optional soft time budget in seconds; stops cleanly before starting new imports (0 for unlimited)
   --dry-run             Preview sync actions without writing changes
@@ -180,21 +212,21 @@ options:
   --json                Emit JSON output
 "#
         .to_string(),
-        "list" => r#"usage: t3-chat-sync list [-h] [--source SOURCE] [--limit LIMIT]
-                         [--include-empty] [--json]
+        "list" => r#"usage: agent-chat-sync list [-h] [--source SOURCE] [--limit LIMIT]
+                            [--include-empty] [--json]
 
 options:
   -h, --help            show this help message and exit
-  --source SOURCE       Filter: all, t3, antigravity, antigravity-ide, antigravity-cli, cursor, cursor-cli, cursor-acp, cursor-sdk, cursor-transcripts, claude, codex
+  --source SOURCE       Filter: all, grok, claude, codex, antigravity, antigravity-ide, antigravity-cli, cursor, cursor-cli, cursor-acp, cursor-sdk, cursor-transcripts, t3
   --limit LIMIT         Max items to show (0 for all, default: 25)
   --include-empty       Include 0-step untitled conversations
   --json                Emit JSON output
 "#
         .to_string(),
-        "search" => r#"usage: t3-chat-sync search [-h] [--source SOURCE] [--limit LIMIT] [--json] query
+        "search" => r#"usage: agent-chat-sync search [-h] [--source SOURCE] [--limit LIMIT] [--json] query
 
 positional arguments:
-  query                 Case-insensitive substring to search for
+  query                 Case-insensitive substring or full-text query to search for
 
 options:
   -h, --help            show this help message and exit
@@ -203,10 +235,10 @@ options:
   --json                Emit JSON output
 "#
         .to_string(),
-        "show" => r#"usage: t3-chat-sync show [-h] [--max-turns MAX_TURNS] [--max-chars MAX_CHARS] [--json] ref
+        "show" => r#"usage: agent-chat-sync show [-h] [--max-turns MAX_TURNS] [--max-chars MAX_CHARS] [--json] ref
 
 positional arguments:
-  ref                   Chat reference from `t3-chat-sync list`, e.g. antigravity-ide:<uuid> or t3:<id>
+  ref                   Chat reference from `agent-chat-sync list`, e.g. grok:<uuid>, antigravity-ide:<uuid>, claude:<uuid>, codex:<uuid>, or t3:<id>
 
 options:
   -h, --help            show this help message and exit
@@ -215,11 +247,11 @@ options:
   --json                Emit JSON output
 "#
         .to_string(),
-        "handoff" => r#"usage: t3-chat-sync handoff [-h] --from FROM_REF --to {t3,antigravity}
-                            [--project PROJECT] [--provider PROVIDER] [--model MODEL]
-                            [--title TITLE] [--prompt PROMPT]
-                            [--max-turns MAX_TURNS] [--max-chars MAX_CHARS]
-                            [--dry-run] [--json]
+        "handoff" => r#"usage: agent-chat-sync handoff [-h] --from FROM_REF --to {t3,antigravity}
+                               [--project PROJECT] [--provider PROVIDER] [--model MODEL]
+                               [--title TITLE] [--prompt PROMPT]
+                               [--max-turns MAX_TURNS] [--max-chars MAX_CHARS]
+                               [--dry-run] [--json]
 
 options:
   -h, --help            show this help message and exit
@@ -282,64 +314,57 @@ where
     let mut claude_dir = default_claude_dir();
     let mut codex_dir = default_codex_dir();
     let mut cursor_dir = default_cursor_dir();
+    let mut grok_dir = default_grok_dir();
     let mut ag_stores: Vec<String> = Vec::new();
+    let mut db_path: Option<PathBuf> = None;
     let mut state_file: Option<PathBuf> = None;
 
     let mut i = 0usize;
     let mut subcmd: Option<String> = None;
     let mut sub_args: Vec<String> = Vec::new();
 
-    while i < args.len() {
-        let a = args[i].as_str();
-        if subcmd.is_none() {
-            match a {
-                "-h" | "--help" => return Ok(ParseOutcome::Help(root_help())),
-                "--base-dir"
+    let is_global_flag = |name: &str| -> bool {
+        matches!(
+            name,
+            "--db"
+                | "--base-dir"
                 | "--claude-dir"
                 | "--codex-dir"
                 | "--cursor-dir"
+                | "--grok-dir"
                 | "--antigravity-store"
-                | "--state-file" => {
-                    let (flag, val) = split_flag_value(a, &args, &mut i)?;
-                    match flag {
-                        "--base-dir" => base_dir = expand_tilde(&val),
-                        "--claude-dir" => claude_dir = expand_tilde(&val),
-                        "--codex-dir" => codex_dir = expand_tilde(&val),
-                        "--cursor-dir" => cursor_dir = expand_tilde(&val),
-                        "--antigravity-store" => ag_stores.push(val),
-                        "--state-file" => state_file = Some(expand_tilde(&val)),
-                        _ => unreachable!(),
-                    }
+                | "--state-file"
+        )
+    };
+
+    while i < args.len() {
+        let a = args[i].as_str();
+        if subcmd.is_none() {
+            let name = a.split('=').next().unwrap_or("");
+            if a == "-h" || a == "--help" {
+                return Ok(ParseOutcome::Help(root_help()));
+            }
+            if is_global_flag(name) {
+                let (flag, val) = split_flag_value(a, &args, &mut i)?;
+                match flag {
+                    "--db" => db_path = Some(expand_tilde(&val)),
+                    "--base-dir" => base_dir = expand_tilde(&val),
+                    "--claude-dir" => claude_dir = expand_tilde(&val),
+                    "--codex-dir" => codex_dir = expand_tilde(&val),
+                    "--cursor-dir" => cursor_dir = expand_tilde(&val),
+                    "--grok-dir" => grok_dir = expand_tilde(&val),
+                    "--antigravity-store" => ag_stores.push(val),
+                    "--state-file" => state_file = Some(expand_tilde(&val)),
+                    _ => unreachable!(),
                 }
-                _ if a.starts_with("--base-dir=")
-                    || a.starts_with("--claude-dir=")
-                    || a.starts_with("--codex-dir=")
-                    || a.starts_with("--cursor-dir=")
-                    || a.starts_with("--antigravity-store=")
-                    || a.starts_with("--state-file=") =>
-                {
-                    let (flag, val) = split_flag_value(a, &args, &mut i)?;
-                    match flag {
-                        "--base-dir" => base_dir = expand_tilde(&val),
-                        "--claude-dir" => claude_dir = expand_tilde(&val),
-                        "--codex-dir" => codex_dir = expand_tilde(&val),
-                        "--cursor-dir" => cursor_dir = expand_tilde(&val),
-                        "--antigravity-store" => ag_stores.push(val),
-                        "--state-file" => state_file = Some(expand_tilde(&val)),
-                        _ => unreachable!(),
-                    }
-                }
-                _ if a.starts_with('-') => {
-                    return Err(format!("unrecognized argument: {a}"));
-                }
-                "sync" | "list" | "search" | "show" | "handoff" => {
-                    subcmd = Some(a.to_string());
-                }
-                other => {
-                    return Err(format!(
-                        "invalid command {other:?} (choose from 'sync', 'list', 'search', 'show', 'handoff')"
-                    ));
-                }
+            } else if a.starts_with('-') {
+                return Err(format!("unrecognized argument: {a}"));
+            } else if matches!(a, "sync" | "list" | "search" | "show" | "handoff") {
+                subcmd = Some(a.to_string());
+            } else {
+                return Err(format!(
+                    "invalid command {a:?} (choose from 'sync', 'list', 'search', 'show', 'handoff')"
+                ));
             }
         } else {
             sub_args.push(args[i].clone());
@@ -354,7 +379,6 @@ where
         );
     };
 
-    // Allow global options after subcommand as a convenience too, while preserving strict validation.
     let mut parsed_sub_args: Vec<String> = Vec::new();
     let mut j = 0usize;
     while j < sub_args.len() {
@@ -362,22 +386,16 @@ where
         if a == "-h" || a == "--help" {
             return Ok(ParseOutcome::Help(subcommand_help(&cmd_name)));
         }
-        let is_global = matches!(
-            a.split('=').next().unwrap_or(""),
-            "--base-dir"
-                | "--claude-dir"
-                | "--codex-dir"
-                | "--cursor-dir"
-                | "--antigravity-store"
-                | "--state-file"
-        );
-        if is_global {
+        let name = a.split('=').next().unwrap_or("");
+        if is_global_flag(name) {
             let (flag, val) = split_flag_value(a, &sub_args, &mut j)?;
             match flag {
+                "--db" => db_path = Some(expand_tilde(&val)),
                 "--base-dir" => base_dir = expand_tilde(&val),
                 "--claude-dir" => claude_dir = expand_tilde(&val),
                 "--codex-dir" => codex_dir = expand_tilde(&val),
                 "--cursor-dir" => cursor_dir = expand_tilde(&val),
+                "--grok-dir" => grok_dir = expand_tilde(&val),
                 "--antigravity-store" => ag_stores.push(val),
                 "--state-file" => state_file = Some(expand_tilde(&val)),
                 _ => unreachable!(),
@@ -402,11 +420,13 @@ where
         claude_dir,
         codex_dir,
         cursor_dir,
+        grok_dir,
         antigravity_stores: if ag_stores.is_empty() {
             None
         } else {
             Some(ag_stores)
         },
+        db_path,
         state_file,
         command,
     })))
@@ -416,6 +436,10 @@ fn parse_sync_args(args: &[String]) -> Result<Command, String> {
     let mut out = SyncArgs {
         providers: "all".to_string(),
         direction: "two-way".to_string(),
+        from: None,
+        to: None,
+        mode: None,
+        same_family_only: false,
         workspace: None,
         create_projects: false,
         allow_mixed_t3_import: false,
@@ -432,6 +456,24 @@ fn parse_sync_args(args: &[String]) -> Result<Command, String> {
         let a = args[i].as_str();
         let name = a.split('=').next().unwrap_or("");
         match name {
+            "--from" => {
+                let (_, v) = split_flag_value(a, args, &mut i)?;
+                out.from = Some(v);
+            }
+            "--to" => {
+                let (_, v) = split_flag_value(a, args, &mut i)?;
+                out.to = Some(v);
+            }
+            "--mode" => {
+                let (_, v) = split_flag_value(a, args, &mut i)?;
+                if !matches!(v.as_str(), "two-way" | "one-way") {
+                    return Err(format!(
+                        "invalid choice for --mode: {v:?} (choose from 'two-way', 'one-way')"
+                    ));
+                }
+                out.mode = Some(v);
+            }
+            "--same-family-only" => out.same_family_only = true,
             "--providers" => {
                 let (_, v) = split_flag_value(a, args, &mut i)?;
                 out.providers = v;

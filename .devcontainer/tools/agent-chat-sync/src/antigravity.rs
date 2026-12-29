@@ -1059,6 +1059,15 @@ fn write_annotation_file(
     false
 }
 
+pub fn write_antigravity_annotation(
+    dst_store: &AntigravityStore,
+    dst_cid: &str,
+    title: &str,
+    _updated_iso: &str,
+) -> bool {
+    write_annotation_file(None, dst_store, dst_cid, Some(title))
+}
+
 fn copy_annotation_file(
     src_store: &AntigravityStore,
     src_cid: &str,
@@ -1251,6 +1260,13 @@ fn remove_antigravity_conversation(store: &AntigravityStore, cid: &str) {
             [cid],
         );
     }
+}
+
+pub fn update_agyhub_summaries_pb(
+    store: &AntigravityStore,
+    updated_raw_by_cid: &HashMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    update_agyhub_summaries_proto(store, updated_raw_by_cid, None)
 }
 
 fn update_agyhub_summaries_proto(
@@ -5064,9 +5080,26 @@ pub fn sync_t3_antigravity_acp_sessions(
     let mut imported_so_far = 0usize;
     let mut deferred_count = 0usize;
     let mut stop_msg: Option<String> = None;
+    let hub_db_path = crate::hub_db::resolve_hub_db_path(state_file);
+    let hub_ro = if hub_db_path.is_file() {
+        crate::hub_db::HubDb::open_readonly(&hub_db_path).ok()
+    } else {
+        None
+    };
 
     for (idx, item) in work_queue.iter().enumerate() {
         if !usable_instances.contains(&item.inst_id) {
+            continue;
+        }
+        // Single-T3-thread dedupe: skip converted Antigravity copies whose logical conversation
+        // already has a native T3-importable copy or T3 thread.
+        if let Some(ref hub) = hub_ro
+            && (ag_stores
+                .iter()
+                .any(|s| hub.should_skip_t3_import_for_copy(&s.label, &item.session_id))
+                || hub.should_skip_t3_import_for_copy("antigravity-cli", &item.session_id))
+        {
+            already_imported += 1;
             continue;
         }
         let mut cand = json!({

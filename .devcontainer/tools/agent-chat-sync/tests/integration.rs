@@ -14,34 +14,34 @@ use sha1::{Digest as Sha1Digest, Sha1};
 use sha2::Sha256;
 use uuid::Uuid;
 
-use t3_chat_sync::antigravity::{
+use agent_chat_sync::antigravity::{
     AntigravityStore, AntigravitySyncOptions, inspect_antigravity_dbs_batch,
     read_antigravity_summaries, sync_antigravity_stores,
 };
-use t3_chat_sync::cli::{Command, ParseOutcome, parse_args};
-use t3_chat_sync::cursor::{
+use agent_chat_sync::cli::{Command, ParseOutcome, parse_args};
+use agent_chat_sync::cursor::{
     CursorSyncOptions, cursor_cwd_md5, decode_cursor_store_db, sync_cursor_stores,
 };
-use t3_chat_sync::inspect::{
+use agent_chat_sync::inspect::{
     HandoffOptions, StoreRoots, collect_all_chats, format_transcript_markdown, handoff_chat,
     load_transcript_turns, parse_chat_ref, search_chats,
 };
-use t3_chat_sync::protobuf::{
+use agent_chat_sync::protobuf::{
     PbField, decode_fields, derive_cli_cid, derive_fork_cid, derive_ide_cid, derive_traj_id,
     encode_fields, extract_file_uris_from_blob, rewrite_raw_summary,
     set_trajectory_metadata_fields,
 };
-use t3_chat_sync::signal::TimeBudget;
-use t3_chat_sync::state::SyncState;
-use t3_chat_sync::t3_db::{
+use agent_chat_sync::signal::TimeBudget;
+use agent_chat_sync::state::SyncState;
+use agent_chat_sync::t3_db::{
     extract_acp_turn_native_ref, extract_native_id_from_provider_thread_id,
     extract_t3_handoff_thread_id_from_text, read_t3_provider_thread_info,
 };
-use t3_chat_sync::util::{
+use agent_chat_sync::util::{
     clean_antigravity_user_text, clean_cursor_user_text, find_unique_prefix_superset, hex_encode,
     iso_from_mtime, parse_iso_epoch, set_path_times_ns,
 };
-use t3_chat_sync::ws_rpc::LocalWebSocketClient;
+use agent_chat_sync::ws_rpc::LocalWebSocketClient;
 
 struct TempDir {
     path: PathBuf,
@@ -50,7 +50,7 @@ struct TempDir {
 impl TempDir {
     fn new(prefix: &str) -> Self {
         let dir =
-            std::env::temp_dir().join(format!("t3-chat-sync-test-{prefix}-{}", Uuid::new_v4()));
+            std::env::temp_dir().join(format!("agent-chat-sync-test-{prefix}-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         Self { path: dir }
     }
@@ -828,50 +828,27 @@ fn test_cursor_decode_sync_and_inspect() {
     );
 
     // Inspect: list, search, show, handoff --dry-run
-    let all = collect_all_chats(
-        &base_dir,
-        tmp.path(),
-        tmp.path(),
-        &cursor_dir,
-        &[],
-        "cursor",
-        false,
-    );
+    let roots = StoreRoots {
+        base_dir: &base_dir,
+        claude_dir: tmp.path(),
+        codex_dir: tmp.path(),
+        cursor_dir: &cursor_dir,
+        grok_dir: tmp.path(),
+        ag_stores: &[],
+    };
+    let all = collect_all_chats(roots, "cursor", false);
     assert_eq!(all.len(), 2);
 
-    let hits = search_chats(
-        "fast rust cli",
-        StoreRoots {
-            base_dir: &base_dir,
-            claude_dir: tmp.path(),
-            codex_dir: tmp.path(),
-            cursor_dir: &cursor_dir,
-            ag_stores: &[],
-        },
-        "cursor-cli",
-        10,
-    );
+    let hits = search_chats("fast rust cli", roots, "cursor-cli", 10);
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0]["matched_in"], "transcript");
 
-    let (meta, turns) = load_transcript_turns(
-        &format!("cursor-cli:{sid}"),
-        &base_dir,
-        tmp.path(),
-        tmp.path(),
-        &cursor_dir,
-        &[],
-    )
-    .unwrap();
+    let (meta, turns) = load_transcript_turns(&format!("cursor-cli:{sid}"), roots).unwrap();
     let md = format_transcript_markdown(&meta, &turns, 12, 12000);
     assert!(md.contains("Build a fast Rust CLI"));
 
     let ho = handoff_chat(
-        &base_dir,
-        tmp.path(),
-        tmp.path(),
-        &cursor_dir,
-        &[],
+        roots,
         &HandoffOptions {
             from_ref: &format!("cursor-cli:{sid}"),
             to_target: "t3",
@@ -1175,19 +1152,19 @@ fn test_antigravity_t3_dry_run_skips_zero_step_and_prioritizes_pending_and_missi
         app_data_dir: "antigravity-cli".to_string(),
     }];
     let state_file = tmp.path().join("state.json");
-    let mut rpc = t3_chat_sync::ws_rpc::LazyT3Rpc::new(base_dir.clone(), Duration::from_secs(5));
+    let mut rpc = agent_chat_sync::ws_rpc::LazyT3Rpc::new(base_dir.clone(), Duration::from_secs(5));
     let budget = TimeBudget::unlimited();
     let updated_empty = std::collections::HashSet::new();
 
     // Only assert RPC-reachable path when `t3` binary is on PATH (it is in this devcontainer).
-    if t3_chat_sync::util::which("t3") {
-        let rep = t3_chat_sync::antigravity::sync_t3_antigravity_acp_sessions(
+    if agent_chat_sync::util::which("t3") {
+        let rep = agent_chat_sync::antigravity::sync_t3_antigravity_acp_sessions(
             &base_dir,
             &stores,
             &state_file,
             &mut rpc,
             &budget,
-            &t3_chat_sync::antigravity::AntigravityT3ImportOptions {
+            &agent_chat_sync::antigravity::AntigravityT3ImportOptions {
                 updated_cli_cids: &updated_empty,
                 forked_cli_cids: &updated_empty,
                 refresh_acp_threads: false,

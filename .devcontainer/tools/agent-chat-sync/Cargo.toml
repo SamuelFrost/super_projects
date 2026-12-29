@@ -1,8 +1,8 @@
 [package]
-name = "t3-chat-sync"
-version = "0.1.0"
+name = "agent-chat-sync"
+version = "0.2.0"
 edition = "2024"
-description = "Same-provider two-way chat sync and cross-provider context handoff for T3 Code and agent providers."
+description = "Cross-product and same-provider local agent chat synchronization, SQLite lineage/search hub, and handoff CLI."
 
 [dependencies]
 base64 = "0.22"

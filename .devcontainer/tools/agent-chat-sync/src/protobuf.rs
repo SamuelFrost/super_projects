@@ -6,6 +6,8 @@ const SYNC_NS_IDE: Uuid = Uuid::from_u128(0xc2c44d8f_8b42_4c9d_9e77_2b4d9a3e1001
 const SYNC_NS_CLI: Uuid = Uuid::from_u128(0xc2c44d8f_8b42_4c9d_9e77_2b4d9a3e1002);
 const SYNC_NS_TRAJ: Uuid = Uuid::from_u128(0xc2c44d8f_8b42_4c9d_9e77_2b4d9a3e1003);
 const SYNC_NS_FORK: Uuid = Uuid::from_u128(0xc2c44d8f_8b42_4c9d_9e77_2b4d9a3e1004);
+const SYNC_NS_CONVERT: Uuid = Uuid::from_u128(0xc2c44d8f_8b42_4c9d_9e77_2b4d9a3e1005);
+const SYNC_NS_LOGICAL: Uuid = Uuid::from_u128(0xc2c44d8f_8b42_4c9d_9e77_2b4d9a3e1006);
 
 pub fn derive_ide_cid(cli_cid: &str) -> String {
     Uuid::new_v5(&SYNC_NS_IDE, cli_cid.as_bytes()).to_string()
@@ -22,6 +24,16 @@ pub fn derive_traj_id(cid: &str) -> String {
 pub fn derive_fork_cid(kind: &str, base_id: &str, sig: &str) -> String {
     let input = format!("{kind}:{base_id}:{sig}");
     Uuid::new_v5(&SYNC_NS_FORK, input.as_bytes()).to_string()
+}
+
+pub fn derive_logical_id(origin_family: &str, origin_native_id: &str) -> String {
+    let input = format!("{origin_family}:{origin_native_id}");
+    Uuid::new_v5(&SYNC_NS_LOGICAL, input.as_bytes()).to_string()
+}
+
+pub fn derive_converted_id(logical_id: &str, target_store_id: &str) -> String {
+    let input = format!("{logical_id}:{target_store_id}");
+    Uuid::new_v5(&SYNC_NS_CONVERT, input.as_bytes()).to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -518,6 +530,325 @@ pub fn extract_step_timestamp_secs(meta_blob: &[u8]) -> Option<f64> {
         }
     }
     None
+}
+
+/// Extract plain user prompt text from an Antigravity `step_type = 14` (`USER_INPUT`) protobuf payload.
+pub fn extract_step_user_text(payload: &[u8]) -> Option<String> {
+    let fields = decode_fields(payload).ok()?;
+    for f in fields {
+        if f.field_num == 19 && f.wire_type == 2 {
+            let sub = decode_fields(&f.raw).ok()?;
+            for sf in &sub {
+                if sf.field_num == 2
+                    && sf.wire_type == 2
+                    && let Ok(s) = std::str::from_utf8(&sf.raw)
+                    && !s.trim().is_empty()
+                {
+                    return Some(s.to_string());
+                }
+            }
+            let mut items = Vec::new();
+            for sf in &sub {
+                if sf.field_num == 3
+                    && sf.wire_type == 2
+                    && let Ok(item_fields) = decode_fields(&sf.raw)
+                {
+                    for it in item_fields {
+                        if it.field_num == 1
+                            && it.wire_type == 2
+                            && let Ok(s) = std::str::from_utf8(&it.raw)
+                            && !s.trim().is_empty()
+                        {
+                            items.push(s.to_string());
+                        }
+                    }
+                }
+            }
+            if !items.is_empty() {
+                return Some(items.join("\n"));
+            }
+        }
+    }
+    None
+}
+
+/// Extract plain assistant response text from an Antigravity `step_type = 15` (`PLANNER_RESPONSE`) protobuf payload.
+pub fn extract_step_planner_text(payload: &[u8]) -> Option<String> {
+    let fields = decode_fields(payload).ok()?;
+    for f in fields {
+        if f.field_num == 20 && f.wire_type == 2 {
+            let sub = decode_fields(&f.raw).ok()?;
+            let mut f8: Option<String> = None;
+            let mut f1: Option<String> = None;
+            for sf in sub {
+                if sf.wire_type == 2
+                    && let Ok(s) = std::str::from_utf8(&sf.raw)
+                    && !s.trim().is_empty()
+                {
+                    if sf.field_num == 8 {
+                        f8 = Some(s.to_string());
+                    } else if sf.field_num == 1 {
+                        f1 = Some(s.to_string());
+                    }
+                }
+            }
+            if let Some(s) = f8.or(f1) {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+fn build_timestamp_pb(epoch_secs: u64) -> Vec<u8> {
+    encode_fields(&[
+        PbField {
+            field_num: 1,
+            wire_type: 0,
+            raw: varint_bytes(epoch_secs),
+        },
+        PbField {
+            field_num: 2,
+            wire_type: 0,
+            raw: varint_bytes(0),
+        },
+    ])
+}
+
+/// Build an Antigravity `steps.metadata` protobuf blob (`f1 = timestamp`, `f20 = {f1 = traj_id, f4 = cascade_id}`).
+pub fn build_antigravity_step_meta(
+    trajectory_id: &str,
+    cascade_id: &str,
+    epoch_secs: u64,
+) -> Vec<u8> {
+    let ts = build_timestamp_pb(epoch_secs);
+    let source_meta = encode_fields(&[
+        PbField {
+            field_num: 1,
+            wire_type: 2,
+            raw: trajectory_id.as_bytes().to_vec(),
+        },
+        PbField {
+            field_num: 4,
+            wire_type: 2,
+            raw: cascade_id.as_bytes().to_vec(),
+        },
+    ]);
+    encode_fields(&[
+        PbField {
+            field_num: 1,
+            wire_type: 2,
+            raw: ts,
+        },
+        PbField {
+            field_num: 20,
+            wire_type: 2,
+            raw: source_meta,
+        },
+    ])
+}
+
+/// Build an Antigravity `step_type = 14` (`USER_INPUT`) protobuf payload.
+pub fn build_antigravity_user_step_payload(step_meta: &[u8], text: &str) -> Vec<u8> {
+    let item = encode_fields(&[PbField {
+        field_num: 1,
+        wire_type: 2,
+        raw: text.as_bytes().to_vec(),
+    }]);
+    let user_input = encode_fields(&[
+        PbField {
+            field_num: 2,
+            wire_type: 2,
+            raw: text.as_bytes().to_vec(),
+        },
+        PbField {
+            field_num: 3,
+            wire_type: 2,
+            raw: item,
+        },
+    ]);
+    encode_fields(&[
+        PbField {
+            field_num: 1,
+            wire_type: 0,
+            raw: varint_bytes(14),
+        },
+        PbField {
+            field_num: 4,
+            wire_type: 0,
+            raw: varint_bytes(3),
+        },
+        PbField {
+            field_num: 5,
+            wire_type: 2,
+            raw: step_meta.to_vec(),
+        },
+        PbField {
+            field_num: 19,
+            wire_type: 2,
+            raw: user_input,
+        },
+    ])
+}
+
+/// Build an Antigravity `step_type = 15` (`PLANNER_RESPONSE`) protobuf payload.
+pub fn build_antigravity_planner_step_payload(step_meta: &[u8], text: &str) -> Vec<u8> {
+    let planner = encode_fields(&[
+        PbField {
+            field_num: 1,
+            wire_type: 2,
+            raw: text.as_bytes().to_vec(),
+        },
+        PbField {
+            field_num: 8,
+            wire_type: 2,
+            raw: text.as_bytes().to_vec(),
+        },
+        PbField {
+            field_num: 12,
+            wire_type: 0,
+            raw: varint_bytes(2),
+        },
+    ]);
+    encode_fields(&[
+        PbField {
+            field_num: 1,
+            wire_type: 0,
+            raw: varint_bytes(15),
+        },
+        PbField {
+            field_num: 4,
+            wire_type: 0,
+            raw: varint_bytes(3),
+        },
+        PbField {
+            field_num: 5,
+            wire_type: 2,
+            raw: step_meta.to_vec(),
+        },
+        PbField {
+            field_num: 20,
+            wire_type: 2,
+            raw: planner,
+        },
+    ])
+}
+
+/// Build `trajectory_metadata_blob` (`f1 = {f1 = ws_uri}`, `f2 = created_ts`, `f6 = cid`, `f7 = ws_uri`, `f18 = project_id`).
+pub fn build_antigravity_trajectory_metadata_blob(
+    cascade_id: &str,
+    workspace_uri: &str,
+    project_id: &str,
+    created_epoch: u64,
+) -> Vec<u8> {
+    let mut fields = Vec::new();
+    if !workspace_uri.is_empty() {
+        fields.push(PbField {
+            field_num: 1,
+            wire_type: 2,
+            raw: encode_fields(&[PbField {
+                field_num: 1,
+                wire_type: 2,
+                raw: workspace_uri.as_bytes().to_vec(),
+            }]),
+        });
+    }
+    fields.push(PbField {
+        field_num: 2,
+        wire_type: 2,
+        raw: build_timestamp_pb(created_epoch),
+    });
+    fields.push(PbField {
+        field_num: 6,
+        wire_type: 2,
+        raw: cascade_id.as_bytes().to_vec(),
+    });
+    if !workspace_uri.is_empty() {
+        fields.push(PbField {
+            field_num: 7,
+            wire_type: 2,
+            raw: workspace_uri.as_bytes().to_vec(),
+        });
+    }
+    if !project_id.is_empty() {
+        fields.push(PbField {
+            field_num: 18,
+            wire_type: 2,
+            raw: project_id.as_bytes().to_vec(),
+        });
+    }
+    encode_fields(&fields)
+}
+
+/// Build `raw_summary` protobuf matching Antigravity's `conversation_summaries.raw_summary` & `agyhub_summaries_proto.pb`.
+pub fn build_antigravity_raw_summary(
+    title: &str,
+    step_count: usize,
+    trajectory_id: &str,
+    created_epoch: u64,
+    modified_epoch: u64,
+    last_user_step_idx: usize,
+    trajectory_meta_blob: &[u8],
+) -> Vec<u8> {
+    let created_ts = build_timestamp_pb(created_epoch);
+    let modified_ts = build_timestamp_pb(modified_epoch);
+    let title_box = encode_fields(&[PbField {
+        field_num: 1,
+        wire_type: 2,
+        raw: title.as_bytes().to_vec(),
+    }]);
+    encode_fields(&[
+        PbField {
+            field_num: 1,
+            wire_type: 2,
+            raw: title.as_bytes().to_vec(),
+        },
+        PbField {
+            field_num: 2,
+            wire_type: 0,
+            raw: varint_bytes(step_count as u64),
+        },
+        PbField {
+            field_num: 3,
+            wire_type: 2,
+            raw: modified_ts.clone(),
+        },
+        PbField {
+            field_num: 4,
+            wire_type: 2,
+            raw: trajectory_id.as_bytes().to_vec(),
+        },
+        PbField {
+            field_num: 5,
+            wire_type: 0,
+            raw: varint_bytes(1),
+        },
+        PbField {
+            field_num: 7,
+            wire_type: 2,
+            raw: created_ts,
+        },
+        PbField {
+            field_num: 10,
+            wire_type: 2,
+            raw: modified_ts,
+        },
+        PbField {
+            field_num: 15,
+            wire_type: 2,
+            raw: title_box,
+        },
+        PbField {
+            field_num: 16,
+            wire_type: 0,
+            raw: varint_bytes(last_user_step_idx as u64),
+        },
+        PbField {
+            field_num: 17,
+            wire_type: 2,
+            raw: trajectory_meta_blob.to_vec(),
+        },
+    ])
 }
 
 /// Extract `file://...` workspace URIs embedded in length-delimited string fields of

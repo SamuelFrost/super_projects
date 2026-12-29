@@ -504,7 +504,7 @@ impl FileLock {
             {
                 if Instant::now() >= deadline {
                     return Err(format!(
-                        "Timed out after {timeout_secs:.0}s waiting for another `t3-chat-sync` run (lock: {}).",
+                        "Timed out after {timeout_secs:.0}s waiting for another `agent-chat-sync` run (lock: {}).",
                         lock_path.display()
                     ));
                 }

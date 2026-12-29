@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{Value, json};
+use uuid::Uuid;
 
+use crate::hub_db::{HubDb, T3DedupDecision};
 use crate::signal::TimeBudget;
 use crate::t3_db::{
     T3ProviderThreadInfo, read_t3_projects, read_t3_provider_thread_info, read_t3_threads_snapshot,
@@ -271,6 +273,7 @@ pub struct NativeSyncOptions<'a> {
     pub create_projects: bool,
     pub workspace_filter: Option<&'a str>,
     pub dry_run: bool,
+    pub hub_db_path: Option<&'a Path>,
 }
 
 /// Run T3 Code's native `agentSessions.scan` and `agentSessions.import` RPCs (Claude, Codex),
@@ -395,6 +398,11 @@ pub fn sync_t3_native_providers(
         })
         .collect();
 
+    let hub_opt = opts
+        .hub_db_path
+        .filter(|p| p.is_file())
+        .and_then(|p| HubDb::open(p).ok());
+
     // Fast local pre-check: inspect recent Claude/Codex JSONLs before opening an RPC session.
     let local_recent =
         scan_recent_local_native_sessions(opts.claude_dir, opts.codex_dir, opts.enabled_sources);
@@ -403,6 +411,16 @@ pub fn sync_t3_native_providers(
         BTreeMap::new();
 
     for sess in &local_recent {
+        if let Some(ref hub) = hub_opt {
+            let store_id = if sess.driver == "claudeAgent" {
+                "claude"
+            } else {
+                "codex"
+            };
+            if hub.should_skip_t3_import_for_copy(store_id, &sess.session_id) {
+                continue;
+            }
+        }
         if sess.cwd.is_empty() {
             needs_rpc = true;
             break;
@@ -759,8 +777,75 @@ pub fn sync_t3_native_providers(
     } else if did_import {
         let after_threads = read_t3_threads_snapshot(base_dir);
         let (after_by_tid, _) = read_t3_provider_thread_info(base_dir);
-        for (tid, info) in &after_threads {
-            if !before_threads.contains_key(tid) {
+        let mut newly_added_tids: Vec<String> = after_threads
+            .keys()
+            .filter(|tid| !before_threads.contains_key(*tid))
+            .cloned()
+            .collect();
+        newly_added_tids.sort();
+
+        // Single-T3-thread dedupe: if `agentSessions.import` imported a freshly-created 0-run
+        // thread for a converted Claude/Codex copy whose logical conversation already owns a T3
+        // thread (either pre-existing or just kept from a preferred store), delete ONLY that
+        // brand-new duplicate shell via T3's official thread.delete command.
+        let mut dedup_deleted_tids: HashSet<String> = HashSet::new();
+        let mut claimed_logicals: HashSet<String> = HashSet::new();
+        if let Some(ref hub) = hub_opt {
+            for tid in &newly_added_tids {
+                let Some(pinfo) = after_by_tid.get(tid) else {
+                    continue;
+                };
+                if pinfo.total_runs > 0 || !tid.starts_with("import:") {
+                    continue;
+                }
+                let store_id = if pinfo.driver == "claudeAgent" {
+                    "claude"
+                } else if pinfo.driver == "codex" {
+                    "codex"
+                } else {
+                    continue;
+                };
+                let Ok(Some(copy)) = hub.find_copy_by_store_native(store_id, &pinfo.native_id)
+                else {
+                    continue;
+                };
+                let duplicate = copy.sync_kind == "converted"
+                    && (claimed_logicals.contains(&copy.logical_id)
+                        || hub.should_skip_t3_import_for_copy(store_id, &pinfo.native_id));
+                if duplicate {
+                    if session
+                        .call(
+                            "orchestration.dispatchCommand",
+                            json!({
+                                "type": "thread.delete",
+                                "commandId": Uuid::new_v4().to_string(),
+                                "threadId": tid,
+                            }),
+                        )
+                        .is_ok()
+                    {
+                        dedup_deleted_tids.insert(tid.clone());
+                        imported_count = imported_count.saturating_sub(1);
+                        skipped_count += 1;
+                    }
+                } else {
+                    claimed_logicals.insert(copy.logical_id.clone());
+                    let _ = hub.record_t3_dedup(&T3DedupDecision {
+                        logical_id: copy.logical_id,
+                        preferred_store_id: store_id.to_string(),
+                        preferred_native_id: pinfo.native_id.clone(),
+                        t3_thread_id: tid.clone(),
+                        updated_at: HubDb::now_iso(),
+                    });
+                }
+            }
+        }
+
+        for tid in &newly_added_tids {
+            if dedup_deleted_tids.contains(tid) {
+                continue;
+            }
+            if let Some(info) = after_threads.get(tid) {
                 imported_threads.push(json!({
                     "threadId": info.thread_id,
                     "title": info.title,

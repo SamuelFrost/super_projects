@@ -475,7 +475,7 @@ impl T3LocalRpcSession {
                 "--ttl",
                 "10m",
                 "--label",
-                "t3-chat-sync",
+                "agent-chat-sync",
                 "--json",
             ])
             .output()
@@ -623,7 +623,7 @@ impl Drop for T3LocalRpcSession {
 }
 
 /// Shared lazy RPC session reused across `t3_native`, `cursor_t3`, and `antigravity_t3`
-/// so a single `t3-chat-sync sync` invocation opens at most one bearer session (and zero when idle).
+/// so a single `agent-chat-sync sync` invocation opens at most one bearer session (and zero when idle).
 pub struct LazyT3Rpc {
     base_dir: PathBuf,
     origin: Option<String>,

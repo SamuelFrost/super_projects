@@ -18,20 +18,20 @@ use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use uuid::Uuid;
 
-use t3_chat_sync::antigravity::{
+use agent_chat_sync::antigravity::{
     AntigravityStore, AntigravitySyncOptions, inspect_antigravity_db_uncached,
     sync_antigravity_stores,
 };
-use t3_chat_sync::cursor::{
+use agent_chat_sync::cursor::{
     CursorSyncOptions, cursor_cwd_md5, decode_cursor_store_db, sync_cursor_stores,
 };
-use t3_chat_sync::protobuf::{
+use agent_chat_sync::protobuf::{
     PbField, RawSummaryPatch, decode_fields, decode_varint, derive_cli_cid, derive_ide_cid,
     encode_fields, encode_varint, extract_step_cascade_id, extract_step_timestamp_secs,
     rewrite_raw_summary_patch,
 };
-use t3_chat_sync::t3_db::read_t3_provider_thread_info;
-use t3_chat_sync::util::{hex_encode, set_path_times_ns};
+use agent_chat_sync::t3_db::read_t3_provider_thread_info;
+use agent_chat_sync::util::{hex_encode, set_path_times_ns};
 
 struct TempDir {
     path: PathBuf,
@@ -40,7 +40,7 @@ struct TempDir {
 impl TempDir {
     fn new(prefix: &str) -> Self {
         let dir =
-            std::env::temp_dir().join(format!("t3-chat-sync-edge-{prefix}-{}", Uuid::new_v4()));
+            std::env::temp_dir().join(format!("agent-chat-sync-edge-{prefix}-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         Self { path: dir }
     }
@@ -476,6 +476,8 @@ fn test_antigravity_repeated_sync_idempotent_after_fork_and_state_reset() {
     // DELETE state.json completely and sync twice more -> MUST recover fork twins without
     // re-colliding (U, C) or creating duplicates of duplicates!
     fs::remove_file(&state_file).unwrap();
+    let _ = fs::remove_file(format!("{}-wal", state_file.display()));
+    let _ = fs::remove_file(format!("{}-shm", state_file.display()));
     for _ in 0..2 {
         let r = sync_antigravity_stores(&stores, &state_file, &opts).unwrap();
         assert_eq!(r["synced"].as_array().unwrap().len(), 0);
@@ -590,6 +592,8 @@ fn test_antigravity_fork_then_subsequent_edits_and_second_generation_fork() {
     assert_eq!(r_steady["up_to_date"], 3);
 
     fs::remove_file(&state_file).unwrap();
+    let _ = fs::remove_file(format!("{}-wal", state_file.display()));
+    let _ = fs::remove_file(format!("{}-shm", state_file.display()));
     let r_after_wipe = sync_antigravity_stores(&stores, &state_file, &opts).unwrap();
     assert_eq!(r_after_wipe["synced"].as_array().unwrap().len(), 0);
     assert_eq!(r_after_wipe["forked"].as_array().unwrap().len(), 0);
@@ -691,6 +695,8 @@ fn test_antigravity_three_store_divergence_no_overwrite_and_no_duplicates() {
     assert_eq!(r2["up_to_date"], 3);
 
     fs::remove_file(&state_file).unwrap();
+    let _ = fs::remove_file(format!("{}-wal", state_file.display()));
+    let _ = fs::remove_file(format!("{}-shm", state_file.display()));
     let r3 = sync_antigravity_stores(&stores, &state_file, &opts).unwrap();
     assert_eq!(r3["synced"].as_array().unwrap().len(), 0);
     assert_eq!(r3["forked"].as_array().unwrap().len(), 0);
@@ -1683,7 +1689,7 @@ fn parse_auth_log(auth_log: &Path) -> (Vec<String>, Vec<String>) {
 
 #[test]
 fn test_e2e_acp_import_dedupe_priority_time_budget_and_sigterm() {
-    let bin = env!("CARGO_BIN_EXE_t3-chat-sync");
+    let bin = env!("CARGO_BIN_EXE_agent-chat-sync");
     let tmp = TempDir::new("e2e-rpc");
     let fake_home = tmp.path().join("home");
     let base_dir = fake_home.join(".t3");
@@ -2201,7 +2207,7 @@ fn test_e2e_acp_import_dedupe_priority_time_budget_and_sigterm() {
 
 #[test]
 fn test_e2e_cursor_acp_import_dedupe_empty_skip_and_steady_state() {
-    let bin = env!("CARGO_BIN_EXE_t3-chat-sync");
+    let bin = env!("CARGO_BIN_EXE_agent-chat-sync");
     let tmp = TempDir::new("e2e-cursor-acp");
     let fake_home = tmp.path().join("home");
     let base_dir = fake_home.join(".t3");
@@ -2403,7 +2409,7 @@ fn test_e2e_cursor_acp_import_dedupe_empty_skip_and_steady_state() {
 
 #[test]
 fn test_e2e_t3_native_fast_precheck_rpc_import_and_mixed_guard() {
-    let bin = env!("CARGO_BIN_EXE_t3-chat-sync");
+    let bin = env!("CARGO_BIN_EXE_agent-chat-sync");
     let tmp = TempDir::new("e2e-native");
     let fake_home = tmp.path().join("home");
     let base_dir = fake_home.join(".t3");
@@ -2576,7 +2582,7 @@ fn test_e2e_t3_native_fast_precheck_rpc_import_and_mixed_guard() {
 
 #[test]
 fn test_dry_run_makes_zero_mutations_across_all_providers() {
-    let bin = env!("CARGO_BIN_EXE_t3-chat-sync");
+    let bin = env!("CARGO_BIN_EXE_agent-chat-sync");
     let tmp = TempDir::new("e2e-dry-run");
     let fake_home = tmp.path().join("home");
     let base_dir = fake_home.join(".t3");
@@ -2834,7 +2840,7 @@ fn test_cursor_same_size_same_mtime_in_page_edit_invalidates_sig_cache() {
 
 #[test]
 fn test_concurrent_sync_invocations_serialize_with_zero_duplicates() {
-    let bin = env!("CARGO_BIN_EXE_t3-chat-sync");
+    let bin = env!("CARGO_BIN_EXE_agent-chat-sync");
     let tmp = TempDir::new("e2e-concurrent");
     let fake_home = tmp.path().join("home");
     let base_dir = fake_home.join(".t3");
@@ -2986,6 +2992,7 @@ fn test_concurrent_sync_invocations_serialize_with_zero_duplicates() {
             "sync",
             "--providers",
             "antigravity,cursor",
+            "--same-family-only",
             "--json",
         ])
         .stdout(std::process::Stdio::piped())
@@ -2999,6 +3006,7 @@ fn test_concurrent_sync_invocations_serialize_with_zero_duplicates() {
             "sync",
             "--providers",
             "antigravity,cursor",
+            "--same-family-only",
             "--json",
         ])
         .stdout(std::process::Stdio::piped())
@@ -3041,7 +3049,7 @@ fn test_concurrent_sync_invocations_serialize_with_zero_duplicates() {
 
 #[test]
 fn test_e2e_acp_refresh_flag_and_running_thread_protection() {
-    let bin = env!("CARGO_BIN_EXE_t3-chat-sync");
+    let bin = env!("CARGO_BIN_EXE_agent-chat-sync");
     let tmp = TempDir::new("e2e-refresh");
     let fake_home = tmp.path().join("home");
     let base_dir = fake_home.join(".t3");
@@ -3264,7 +3272,7 @@ fn test_e2e_antigravity_ide_continuation_of_t3_handoff_thread_forks_into_two_t3_
     //    second thread (without being suppressed by the inherited step-0 handoff marker!).
     // 4. Subsequent IDE edits, T3 edits, repeated syncs, and state.json resets MUST stay at
     //    exact 2 DBs per store and exact 2 T3 threads (zero duplicates of duplicates!).
-    let bin = env!("CARGO_BIN_EXE_t3-chat-sync");
+    let bin = env!("CARGO_BIN_EXE_agent-chat-sync");
     let tmp = TempDir::new("e2e-pstack-div");
     let fake_home = tmp.path().join("home");
     let base_dir = fake_home.join(".t3");
@@ -3379,7 +3387,11 @@ fn test_e2e_antigravity_ide_continuation_of_t3_handoff_thread_forks_into_two_t3_
         fake_bin.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let state_file = userdata.join("super-projects-chat-sync-state.json");
+    let state_file = fake_home
+        .join(".local")
+        .join("share")
+        .join("agent-chat-sync")
+        .join("sync.sqlite");
 
     // Sync #1: copies CLI -> IDE cleanly, 0 forks, 0 new T3 imports.
     let out1 = hermetic_bin_cmd(bin, &fake_home, &path_env)
@@ -3538,6 +3550,8 @@ fn test_e2e_antigravity_ide_continuation_of_t3_handoff_thread_forks_into_two_t3_
 
     // Delete state.json and sync twice -> MUST stay at exact 2 DBs per store and exact 2 T3 threads!
     fs::remove_file(&state_file).unwrap();
+    let _ = fs::remove_file(format!("{}-wal", state_file.display()));
+    let _ = fs::remove_file(format!("{}-shm", state_file.display()));
     for _ in 0..2 {
         let out = hermetic_bin_cmd(bin, &fake_home, &path_env)
             .args([
@@ -3575,7 +3589,7 @@ fn test_e2e_antigravity_ide_continuation_of_t3_handoff_thread_forks_into_two_t3_
 
 #[test]
 fn test_e2e_cursor_cli_continuation_of_t3_handoff_thread_forks_into_two_t3_threads() {
-    let bin = env!("CARGO_BIN_EXE_t3-chat-sync");
+    let bin = env!("CARGO_BIN_EXE_agent-chat-sync");
     let tmp = TempDir::new("e2e-cursor-t3-div");
     let fake_home = tmp.path().join("home");
     let base_dir = fake_home.join(".t3");
@@ -3676,7 +3690,11 @@ fn test_e2e_cursor_cli_continuation_of_t3_handoff_thread_forks_into_two_t3_threa
         fake_bin.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let state_file = userdata.join("super-projects-chat-sync-state.json");
+    let state_file = fake_home
+        .join(".local")
+        .join("share")
+        .join("agent-chat-sync")
+        .join("sync.sqlite");
 
     // Sync #1 copies ACP -> CLI cleanly.
     let out1 = hermetic_bin_cmd(bin, &fake_home, &path_env)
@@ -3739,6 +3757,8 @@ fn test_e2e_cursor_cli_continuation_of_t3_handoff_thread_forks_into_two_t3_threa
 
     // Repeated sync AND state reset MUST stay at exact 2 sessions per side and 0 new imports!
     fs::remove_file(&state_file).unwrap();
+    let _ = fs::remove_file(format!("{}-wal", state_file.display()));
+    let _ = fs::remove_file(format!("{}-shm", state_file.display()));
     for _ in 0..2 {
         let out = hermetic_bin_cmd(bin, &fake_home, &path_env)
             .args([
@@ -4044,7 +4064,7 @@ fn test_raw_summary_patch_title_step_count_idle_and_step_meta_extractors() {
 
 #[test]
 fn test_e2e_antigravity_fused_ide_divergence_recovery_and_no_duplicates_of_duplicates() {
-    let bin = env!("CARGO_BIN_EXE_t3-chat-sync");
+    let bin = env!("CARGO_BIN_EXE_agent-chat-sync");
     let tmp = TempDir::new("e2e-ag-fused-recovery");
     let fake_home = tmp.path().join("home");
     let base_dir = fake_home.join(".t3");
@@ -4244,7 +4264,11 @@ fn test_e2e_antigravity_fused_ide_divergence_recovery_and_no_duplicates_of_dupli
         fake_bin.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let state_file = userdata.join("super-projects-chat-sync-state.json");
+    let state_file = fake_home
+        .join(".local")
+        .join("share")
+        .join("agent-chat-sync")
+        .join("sync.sqlite");
 
     // Sync #1: MUST recover the exact 4-step IDE branch into BOTH IDE and CLI, normalize `ide_cid`
     // title to `pstack and t3`, import the recovered fork into T3 Code, and NOT touch `norm_cli_cid`!
@@ -4373,6 +4397,8 @@ fn test_e2e_antigravity_fused_ide_divergence_recovery_and_no_duplicates_of_dupli
     // Adversarial test: delete state.json, add another T3 run to `cli_cid` AND add a T3 run +
     // step (with `rec_cli_cid`) to the recovered fork `rec_cli_cid` itself -> MUST NOT re-fork!
     fs::remove_file(&state_file).unwrap();
+    let _ = fs::remove_file(format!("{}-wal", state_file.display()));
+    let _ = fs::remove_file(format!("{}-shm", state_file.display()));
     {
         let m_cli_6 = build_step_meta_blob(cli_cid, 1_798_540_000);
         let con =
@@ -4447,7 +4473,7 @@ fn test_e2e_antigravity_fused_ide_divergence_recovery_and_no_duplicates_of_dupli
 
 #[test]
 fn test_e2e_superseded_historical_t3_session_ide_continuation_forks_into_t3() {
-    let bin = env!("CARGO_BIN_EXE_t3-chat-sync");
+    let bin = env!("CARGO_BIN_EXE_agent-chat-sync");
     let tmp = TempDir::new("e2e-ag-superseded-fork");
     let fake_home = tmp.path().join("home");
     let base_dir = fake_home.join(".t3");

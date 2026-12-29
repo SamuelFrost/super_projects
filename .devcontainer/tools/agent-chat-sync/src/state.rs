@@ -5,6 +5,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::hub_db::{HubDb, is_sqlite_path};
 use crate::util::{DbFileStat, atomic_write_file};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,8 +70,9 @@ impl CursorSigCacheEntry {
     }
 }
 
-/// Raw JSON object wrapper preserving full backward compatibility with
-/// `~/.t3/userdata/super-projects-chat-sync-state.json` while adding fast stat caches.
+/// Watermark & stat-cache state persisted atomically in the Option A SQLite Hub DB
+/// (`~/.local/share/agent-chat-sync/sync.sqlite` by default), with full backward
+/// compatibility when an explicit legacy `.json` `--state-file` path is passed.
 #[derive(Debug, Clone)]
 pub struct SyncState {
     pub root: Map<String, Value>,
@@ -85,6 +87,21 @@ impl SyncState {
     }
 
     pub fn load(state_file: &Path) -> Result<Self, String> {
+        if is_sqlite_path(state_file) {
+            if !state_file.exists() {
+                return Ok(Self::empty());
+            }
+            let db = HubDb::open_readonly(state_file).map_err(|e| {
+                format!(
+                    "Sync hub database {} is unreadable or corrupt ({e}). \
+                     Fix or back up and remove it before syncing so diverged chats are not silently overwritten.",
+                    state_file.display()
+                )
+            })?;
+            let root = db.load_legacy_sections()?;
+            return Ok(Self { root });
+        }
+
         if !state_file.exists() {
             return Ok(Self::empty());
         }
@@ -121,7 +138,12 @@ impl SyncState {
     }
 
     pub fn save(&self, state_file: &Path) -> Result<(), String> {
-        // Canonical sorted keys via BTreeMap for clean deterministic diffs.
+        if is_sqlite_path(state_file) {
+            let mut db = HubDb::open(state_file)?;
+            return db.save_legacy_sections(&self.root);
+        }
+
+        // Canonical sorted keys via BTreeMap for clean deterministic JSON diffs when explicit .json is used.
         let sorted = sort_json_value(&Value::Object(self.root.clone()));
         let mut bytes = serde_json::to_string_pretty(&sorted)
             .map_err(|e| format!("serialize sync state: {e}"))?

@@ -127,8 +127,8 @@ Local compose overrides (not committed) give this wrapper and the nested templat
 - When modifying `super_projects/.devcontainer/Dockerfile`, `super_projects/.devcontainer/compose.yaml`, `super_projects/.devcontainer/devcontainer.json`, or otherwise changing the setup of a target devcontainer (typically the nested `super_projects/` clone), apply the configuration change and then recreate that container from the workspace folder that owns that `.devcontainer/`:
   ```sh
   cd super_projects
-  docker compose -f .devcontainer/compose.yaml down
-  devcontainer up
+  ./not_devcontainer down
+  devcontainer up --remove-existing-container
   ```
 - When you need to run something **inside that target container**, use `devcontainer exec` from the folder that owns its `.devcontainer/` (`cd super_projects`). This meta shell is a different container; do not `curl 127.0.0.1`, inspect `/tmp`, or assume tools/network state here are the target’s.
   ```sh
@@ -148,7 +148,7 @@ Local compose overrides (not committed) give this wrapper and the nested templat
   devcontainer exec -- bash -c 'script -qec "cd /workspaces/sample_app_1 && docker compose up -d" /dev/null'
   devcontainer exec -- bash -c 'script -qec "cd /workspaces && bundle exec rspec" /dev/null'
   ```
-  Nested-up extras for child Compose: prefer `up -d` (foreground `up` attaches until Ctrl+C). Bind mounts must use **host** paths; the parent exports `HOST_WORKSPACE_DIR` from `.devcontainer/.env`. `LOCAL_WORKSPACE_FOLDER` is a container path after nested `devcontainer up` and will mount an empty tree if used as a Docker bind source.
+  Nested-up extras for child Compose: prefer `up -d` (foreground `up` attaches until Ctrl+C). Bind mounts must use **host** paths; the parent exports `HOST_WORKSPACE_DIR` via `config/automated_configuration_processes/host_filesystem_compatibility/compose.project-directory.yaml`. `LOCAL_WORKSPACE_FOLDER` is a container path after nested `devcontainer up` and will mount an empty tree if used as a Docker bind source.
 
 
 ### Other available tools
@@ -159,8 +159,8 @@ The devcontainer configures tools through `.devcontainer/config/feature_config/f
 
 #### Docker Compose
 
-- One service (`devcontainer`) built from `.devcontainer/Dockerfile`; workspace at `/workspaces`, Docker socket mounted for docker-outside-of-docker. Uses the `super_projects_development` project/container name.
-- Host `initializeCommand` (`.devcontainer/scripts/shell/initializeCommand.sh`) writes `.env` (`DEVELOPER_UID`, `DOCKER_GID`, `HOST_HOME_DIR`, `HOST_SSH_AUTH_SOCK`, `HOST_WORKSPACE_DIR`) and may unlock SSH keys; startup then runs `ensure-auth`, VNC, and `mise install`; noVNC on host port `6081` (+1 vs `super_projects` on 6080).
+- Core service (`devcontainer`) built from `.devcontainer/Dockerfile` (`minimal` or `devcontainer` target); workspace at `/workspaces`, Docker socket mounted for docker-outside-of-docker. Uses the `super_projects_development` project/container name.
+- Host `initializeCommand` (`.devcontainer/scripts/shell/initializeCommand.sh`) resolves feature flags, agent packages, and generated `compose.*.yaml` layers under `.devcontainer/config/` and may unlock SSH keys; short-lived `devcontainer-init` projects enabled agent packages; startup runs `super-projects-startup` (leaving `mise` lazy); noVNC on host port `6081` (+1 vs `super_projects` on 6080).
 - Do not mount whole `/home/developer` — that freezes image-owned installs after the first named-volume create.
 
 #### Persisted files
@@ -225,17 +225,19 @@ The devcontainer configures tools through `.devcontainer/config/feature_config/f
 - `codex`: OpenAI Codex CLI installed globally with npm as `@openai/codex` (`codex_cli: true`, off by default).
 - `claude`: Claude Code CLI installed through the official native installer (`claude_cli: true`, off by default).
 - `t3`: T3 Code CLI/server control plane (`t3_code: true` and `auto_start_t3_code: true` by default; `t3_code_desktop` is opt-in; port publishing, startup command, `remote_connect_hint`, and `extra_ca_certs` live in `.devcontainer/config/t3-code/t3-code.config.yaml`).
+- `agent-chat-sync`: standalone cross-product agent chat sync, search, and handoff CLI (`agent_chat_sync: true` by default; config and directed sync matrix in `.devcontainer/config/agent-chat-sync/`).
 - `harness2`: Google Research Harness² CLI (`harness2: true`, off by default; editable `[render,bridge]` install in `/opt/harness2` with `uv`, `unzip`, `pandoc`, auto-enabled official dependencies including `gcloud`, and persisted `harness2-dependencies` / `harness2-runs` volumes).
 - Desktop IDEs (`vscode`, `cursor`, `antigravity`) and AI desktop apps (`chatgpt_desktop`, `claude_desktop`) are off by default; remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`) are enabled by default. See `.devcontainer/persist/README.md` for storage and `.devcontainer/privacy/README.md` for privacy controls.
 
-#### mise-managed Workspace Runtimes
+#### mise-managed Workspace Runtimes (installed lazily on first use)
 
 - `ruby`: workspace fallback version `4.0` from `.mise.toml`.
-- `node`: workspace fallback version `24` from `.mise.toml`, installed into the persisted `mise-data` volume.
 - `npm:chrome-devtools-mcp`: version `1.12.0` from `.mise.toml` (pinned for agent MCP configs).
-- `python`: supported by the image build dependencies and mise, but currently commented out in `.mise.toml`.
-- `go`: supported by mise, but currently commented out in `.mise.toml`.
-- `java`: supported by mise, but currently commented out in `.mise.toml`.
+- `npm:playwright`: version `1.64.0` from `.mise.toml`.
+- `biome`: version `2.6.8` from `.mise.toml`.
+- `conda:tesseract`: version `5.5.3` from `.mise.toml` (Tesseract OCR for virtual-desktop labels).
+- `node`: provided by the image when `nodejs: true` (commented out in `.mise.toml`).
+- `python`, `go`, `java`: supported by mise, commented out in `.mise.toml`.
 
 #### Browser, GUI, And VNC Stack
 

@@ -6,7 +6,7 @@ Human-readable reference for every optional `super_projects` feature.
 - **Shared team configuration:** [`feature_config.yaml`](feature_config.yaml) (flat single-level `feature: true|false` YAML).
 - **Machine-local overrides:** copy [`feature_config.override.example.yaml`](feature_config.override.example.yaml) to gitignored `feature_config.override.yaml`. Any feature omitted from both files stays `false`.
 
-Setting all 35 build-time features to `false` selects the `minimal` Ubuntu 24.04 Dockerfile target (zero `apt-get` runs; ~78 MB unpacked image size). When all 44 features (including runtime-only `*_remote` flags) are `false`, zero named volumes and zero sidecars are created; enabling any runtime-only remote IDE flag still keeps the `minimal` target while mounting that IDE's server volume. Enabling any build-time feature switches the target to `devcontainer`.
+Setting all 36 build-time features to `false` selects the `minimal` Ubuntu 24.04 Dockerfile target (zero `apt-get` runs; ~78 MB unpacked image size). When all 45 features (including runtime-only `*_remote` flags) are `false`, zero named volumes and zero sidecars are created; enabling any runtime-only remote IDE flag still keeps the `minimal` target while mounting that IDE's server volume. Enabling any build-time feature switches the target to `devcontainer`.
 
 *Note: Each "Files referencing" dropdown lists every tracked repository file outside `feature_information.md` that references that feature.*
 
@@ -21,6 +21,7 @@ Setting all 35 build-time features to `false` selects the `minimal` Ubuntu 24.04
 - [Optional sidecar services](#optional-sidecar-services)
 - [IDEs](#ides)
 - [AI CLIs and desktop apps](#ai-clis-and-desktop-apps)
+- [Agent workspace initialization, T3 Code, and Harness² (0.3.0)](#agent-workspace-initialization-t3-code-and-harness²-030)
 
 ---
 
@@ -356,6 +357,9 @@ Installs the Microsoft Azure CLI (`az`).
 <details>
 <summary>Files referencing <code>azure_cli</code> (5)</summary>
 
+- [`.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv`](automated_configuration_processes/supported_features.tsv)
+- [`.devcontainer/config/feature_config/feature_config.yaml`](feature_config.yaml)
+- [`.devcontainer/config/feature_config/feature_config.override.example.yaml`](feature_config.override.example.yaml)
 - [`.devcontainer/config/feature_config/automated_configuration_processes/write-compose-features`](automated_configuration_processes/write-compose-features)
 - [`.devcontainer/Dockerfile`](../../Dockerfile)
 
@@ -1308,7 +1312,7 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 
 | Feature key | Build arg / Source | Default | Auto-enables | Notes |
 |---|---|---|---|---|
-| `agent_chat_sync` | `INSTALL_AGENT_CHAT_SYNC` (compiled from `.devcontainer/tools/agent-chat-sync/`) | `true` | — | Standalone compiled Rust executable `/usr/local/bin/agent-chat-sync` installed into `devcontainer` (source and executable-only `Dockerfile` under `.devcontainer/tools/agent-chat-sync/`, bundled SQLite, zero Python or coding-tool dependencies; uses whichever coding tools are installed in the runtime environment; hub DB persisted in `agent-chat-sync-data` at `~/.local/share/agent-chat-sync/sync.sqlite`). Synchronizes Claude Code, Codex, Grok Build CLI, Cursor (IDE transcripts, Desktop `state.vscdb`, SDK, CLI, ACP), Antigravity (IDE/CLI/T3 ACP), Gemini CLI, and optional T3 Code (bridging `cursor`/`grok`/`gemini -> t3` cleanly with single-thread dedupe). Auto-sync (`auto_sync: true` by default, run once on container startup by `super-projects-startup` and never on IDE attach) and directed sync targets live in [`../agent-chat-sync/`](../agent-chat-sync/.directory_information.md) (`agent-chat-sync.config.yaml` and `sync-targets.yaml`). |
+| `agent_chat_sync` | `INSTALL_AGENT_CHAT_SYNC` (compiled from `.devcontainer/tools/agent-chat-sync/`) | `true` | — | Compiled Rust `/usr/local/bin/agent-chat-sync` installed into `devcontainer` (bundled SQLite, zero Python or coding-tool dependencies; hub DB in `agent-chat-sync-data` at `~/.local/share/agent-chat-sync/sync.sqlite`). Synchronizes installed local agents (Claude Code, Codex, Grok Build CLI, Cursor, Antigravity, Gemini CLI, optional T3 Code) once on container startup when `auto_sync: true` (never on IDE attach). Config and sync matrix live in [`../agent-chat-sync/`](../agent-chat-sync/.directory_information.md); tool details in [`../../tools/agent-chat-sync/`](../../tools/agent-chat-sync/.directory_information.md). |
 | `t3_code` | `INSTALL_T3_CODE` (`0.1.17`, pinned SHA-256 verified) | `true` | `curl`, `cloudflared`, `agent_chat_sync` | T3 Code CLI/server control plane (`~/.t3` persisted in `t3-data`). T3 Connect depends on `cloudflared` (automatically enabled), and `t3_code` also auto-enables `agent_chat_sync`. Runtime settings, host port (`127.0.0.1:3773:3773` default), startup command, T3 Connect hint/auto-enrollment, and `NODE_EXTRA_CA_CERTS` live in [`../t3-code/t3-code.config.yaml`](../t3-code/t3-code.config.yaml). |
 | `auto_start_t3_code` | — | `true` | `t3_code` | Runs `T3CODE_START_COMMAND` from `../t3-code/t3-code.config.yaml` (default `t3 serve --host 0.0.0.0 --port 3773`) in the background on container boot. Because `false` flags are non-opt-in rather than explicit opt-outs, turning off T3 Code requires setting both `auto_start_t3_code: false` and `t3_code: false`. |
 | `t3_code_desktop` | `INSTALL_T3_CODE_DESKTOP` (`0.1.17`, SHA-512 verified) | `false` | `desktop_gui`, `t3_code` | Installs T3 Code Linux desktop `.deb` app (`t3code.desktop`, `~/.config/t3code-v2` persisted in `t3-desktop-state`; launches with `env -u T3CODE_PORT -u T3CODE_HOST T3CODE_HOME=/home/developer/.config/t3code-v2/t3-home` so it persists inside the same volume without colliding with `auto_start_t3_code`). |

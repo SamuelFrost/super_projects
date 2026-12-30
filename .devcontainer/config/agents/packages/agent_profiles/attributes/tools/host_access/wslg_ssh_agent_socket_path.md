@@ -1,16 +1,7 @@
 # Domain context — WSLg ssh-agent socket path
 
-When **WSLg** sets `XDG_RUNTIME_DIR` under `/mnt/wslg/` (often `/mnt/wslg/runtime-dir`), the **managed** agent socket path used by `write-compose-ssh-agent-socket` can differ from the compose fallback when `.devcontainer/.env` is missing. The socket filename is the Compose `name:` (`config/naming/compose.naming.override.yaml` when that file exists, otherwise `config/naming/compose.naming.yaml`, default `super_projects`).
+When **WSLg** sets `XDG_RUNTIME_DIR` under `/mnt/wslg/` (often `/mnt/wslg/runtime-dir`), `write-compose-ssh-agent-socket` stores its managed agent socket at `$HOME/.cache/<project_name>-ssh-agent.sock` instead of `$XDG_RUNTIME_DIR/`, because the runtime-dir path can be occupied by a directory that prevents `ssh-agent` from binding a socket.
 
-| When | Typical managed-socket path |
-|------|----------------------------|
-| Manual `docker compose` before `.env` exists (compose `${HOST_SSH_AUTH_SOCK:-...}` default) | `$XDG_RUNTIME_DIR/${SUPER_PROJECTS_NAME}-ssh-agent.sock` |
-| After `initializeCommand` when the managed socket is selected | `$HOME/.cache/${SUPER_PROJECTS_NAME}-ssh-agent.sock` |
+`<project_name>` comes from `.devcontainer/config/naming/compose.naming.override.yaml` when present, otherwise `.devcontainer/config/naming/compose.naming.yaml` (default `super_projects`).
 
-`write-compose-ssh-agent-socket` uses `~/.cache/...` on WSLg because the runtime-dir path can be occupied by a **directory**, which prevents `ssh-agent` from binding a socket. Compose keeps the `$XDG_RUNTIME_DIR` default so manual `docker compose down`, `ps`, and `config` work before initialize has run. Those commands must use `--project-directory .devcontainer` so generated `.env` is loaded.
-
-After initialize, `write-devcontainer-env` copies the selected socket from `.devcontainer/.selected-ssh-agent.env` into `HOST_SSH_AUTH_SOCK` in `.env`; devcontainer then bind-mounts that path to `/ssh-agent.sock`.
-
-If an already-unlocked agent is reused instead (desktop `SSH_AUTH_SOCK`, 1Password, or a prior session), `.env` records that agent’s path and the table above may not apply.
-
-When the two managed paths differ on WSLg, treat that as expected. To run Compose directly on the host, use `./not_devcontainer <command>`, which runs initialization automatically before executing Compose.
+If an already-unlocked agent is reused (desktop `SSH_AUTH_SOCK`, 1Password, or a prior session), `compose.ssh-agent-socket.yaml` records that agent's socket path directly instead of the managed path. To run Docker Compose from the host, always use `./not_devcontainer <command>` so `initializeCommand.sh` refreshes `compose.ssh-agent-socket.yaml` first.

@@ -2,18 +2,14 @@
 
 Private keys stay on the host. Before the container starts, `initializeCommand` runs `.devcontainer/scripts/shell/initializeCommand.sh` (VS Code, Cursor, and `devcontainer up`):
 
-1. **`write-compose-ssh-agent-socket`** — reads the Compose `name:` from `.devcontainer/config/naming/compose.naming.override.yaml` when that file exists, otherwise from `.devcontainer/config/naming/compose.naming.yaml`, and uses it as the managed socket filename; selects or starts a host agent; writes `config/automated_configuration_processes/ssh_agent_socket/compose.ssh-agent-socket.yaml` with `HOST_SSH_AUTH_SOCK` and the `/ssh-agent.sock` bind. Inside a devcontainer that path comes from the enclosing devcontainer's copy of that file. On Docker Desktop for WSL2 it also bind-mounts the socket once so a stale relay exists.
+1. **`write-compose-ssh-agent-socket`** reads the Compose `name:` from `.devcontainer/config/naming/compose.naming.override.yaml` (or `compose.naming.yaml`), selects or starts a host agent, and writes `config/automated_configuration_processes/ssh_agent_socket/compose.ssh-agent-socket.yaml` with `HOST_SSH_AUTH_SOCK` and the `/ssh-agent.sock` bind. Inside a nested devcontainer, it reuses the outer container's `HOST_SSH_AUTH_SOCK`. On Docker Desktop for WSL2, it also pre-mounts the socket once so a fresh relay exists.
 
-Compose forwards the host agent at `/ssh-agent.sock` (from `HOST_SSH_AUTH_SOCK`) and mounts `known_hosts` read-only. `ensure-auth` (inside the container) reports whether identities are loaded; it does not unlock keys.
+Compose forwards the host agent at `/ssh-agent.sock` and mounts `known_hosts` read-only. `ensure-auth` (inside the container) reports whether identities are loaded; it does not unlock keys.
 
-If the agent is empty after start, reopen in the container (re-runs initializeCommand) or use `gh auth login` (HTTPS). To run Compose directly, use `./not_devcontainer <command>` (which automatically runs `initializeCommand.sh` and supplies all Compose files in `devcontainer.json` order). The name comes from `config/naming/compose.naming.override.yaml` when that file exists.
+If the agent is empty after start, reopen in the container (re-runs `initializeCommand`) or use `gh auth login` (HTTPS). To run Compose directly on the host, use `./not_devcontainer <command>`, which runs `initializeCommand.sh` and supplies all Compose files in `devcontainer.json` order.
 
-A normal clone records bind-mount sources as paths on this machine. Inside the meta-development devcontainer, `../.devcontainer/scripts/shell/meta-development-compose-binds` supplies the Docker host paths instead.
-
-On WSLg, the managed agent socket path may differ between manual compose and the normal initialize flow — see [WSLg ssh-agent socket path](wslg_ssh_agent_socket_path.md).
-
-After a host or WSL reboot, a leftover Unix socket can remain at the managed path (`$HOME/.cache/${SUPER_PROJECTS_NAME}-ssh-agent.sock`) with no listening `ssh-agent`. `write-compose-ssh-agent-socket` unlinks that stale socket before `ssh-agent -a` so initialize does not fail with `Address already in use`.
+On WSLg, the managed socket path uses `$HOME/.cache/<project_name>-ssh-agent.sock` — see [WSLg ssh-agent socket path](wslg_ssh_agent_socket_path.md). After a host or WSL reboot, `write-compose-ssh-agent-socket` unlinks any stale socket file at that path before running `ssh-agent -a` so initialization does not fail with `Address already in use`.
 
 ### Docker Desktop on WSL2 — stale bind-mount relays
 
-After WSL or Docker Desktop restarts, starting an **existing** devcontainer can fail mounting `/ssh-agent.sock` (`docker-desktop-bind-mounts/.../no such file or directory`). Step 3 runs after `.env` is written: a throwaway `docker run` bind-mounts the same host socket path so Docker Desktop recreates the relay. Native Docker Engine inside WSL skips this step.
+After WSL or Docker Desktop restarts, starting an **existing** devcontainer can fail mounting `/ssh-agent.sock` (`docker-desktop-bind-mounts/.../no such file or directory`). `write-compose-ssh-agent-socket` runs a throwaway `docker run` bind-mounting the same host socket path so Docker Desktop recreates the relay. Native Docker Engine inside WSL skips this step.

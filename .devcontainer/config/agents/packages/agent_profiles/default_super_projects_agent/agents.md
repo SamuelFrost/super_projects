@@ -89,7 +89,7 @@
 
 ### Git
 
-- GitHub CLI auth persists in the `gh-data` volume (`~/.config/gh` / `persist/gh`). Run `gh auth login` **inside the container** once when needed. Wipe with `docker volume rm ${SUPER_PROJECTS_NAME}_gh-data` as needed.
+- GitHub CLI auth persists in the `gh-data` volume (`~/.config/gh` / `persist/gh`). Run `gh auth login` **inside the container** once when needed. Wipe with `docker volume rm <project_name>_gh-data` as needed.
 - Attach local images and videos to issues, pull requests, and comments with `gh --attach` (`gh pr create`, `gh pr edit`, `gh pr comment`, and the matching `gh issue` commands). Reference the local path in the Markdown body so GitHub CLI rewrites it to the uploaded URL. Do not commit the file.
 
 ### Devcontainer
@@ -172,17 +172,19 @@ The devcontainer configures tools through `.devcontainer/config/feature_config/f
 - `codex`: OpenAI Codex CLI installed globally with npm as `@openai/codex` (`codex_cli: true`, off by default).
 - `claude`: Claude Code CLI installed through the official native installer (`claude_cli: true`, off by default).
 - `t3`: T3 Code CLI/server control plane (`t3_code: true` and `auto_start_t3_code: true` by default; `t3_code_desktop` is opt-in; port publishing, startup command, `remote_connect_hint`, and `extra_ca_certs` live in `.devcontainer/config/t3-code/t3-code.config.yaml`).
+- `agent-chat-sync`: standalone cross-product agent chat sync, search, and handoff CLI (`agent_chat_sync: true` by default; config and directed sync matrix in `.devcontainer/config/agent-chat-sync/`).
 - `harness2`: Google Research Harness² CLI (`harness2: true`, off by default; editable `[render,bridge]` install in `/opt/harness2` with `uv`, `unzip`, `pandoc`, auto-enabled official dependencies including `gcloud`, and persisted `harness2-dependencies` / `harness2-runs` volumes).
 - Desktop IDEs (`vscode`, `cursor`, `antigravity`) and AI desktop apps (`chatgpt_desktop`, `claude_desktop`) are off by default; remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`) are enabled by default. See `.devcontainer/persist/README.md` for storage and `.devcontainer/privacy/README.md` for privacy controls.
 
-#### mise-managed Workspace Runtimes
+#### mise-managed Workspace Runtimes (installed lazily on first use)
 
 - `ruby`: workspace fallback version `4.0` from `.mise.toml`.
-- `node`: workspace fallback version `24` from `.mise.toml`, installed into the persisted `mise-data` volume.
 - `npm:chrome-devtools-mcp`: version `1.12.0` from `.mise.toml` (pinned for agent MCP configs).
-- `python`: supported by the image build dependencies and mise, but currently commented out in `.mise.toml`.
-- `go`: supported by mise, but currently commented out in `.mise.toml`.
-- `java`: supported by mise, but currently commented out in `.mise.toml`.
+- `npm:playwright`: version `1.64.0` from `.mise.toml`.
+- `biome`: version `2.6.8` from `.mise.toml`.
+- `conda:tesseract`: version `5.5.3` from `.mise.toml` (Tesseract OCR for virtual-desktop labels).
+- `node`: provided by the image when `nodejs: true` (commented out in `.mise.toml`).
+- `python`, `go`, `java`: supported by mise, commented out in `.mise.toml`.
 
 #### Browser, GUI, And VNC Stack
 

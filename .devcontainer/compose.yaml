@@ -49,6 +49,20 @@ services:
           find /profiles ! -user "$$DEVELOPER_UID" -exec chown -h "$$DEVELOPER_UID" {} +
         fi
 
+  # Short-lived environment initialization container activated automatically by
+  # compose.features.yaml when any init task is enabled (currently
+  # copy_agent_profile_to_workspace or use_agents_package). Additional tasks can
+  # be moved here in later releases.
+  devcontainer-init:
+    build:
+      context: ..
+      dockerfile: .devcontainer/Dockerfile
+      target: devcontainer-init
+    pull_policy: never
+    profiles: ["devcontainer-init"]
+    network_mode: none
+    working_dir: /workspaces
+
   # Optional sidecar: mirrors published TCP ports of docker compose stacks in the workspace
   # onto super_projects default network localhost (127.0.0.1 and ::1) so Chrome /
   # chrome-devtools-mcp in the devcontainer can use http://localhost:<port> like on the host

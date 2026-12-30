@@ -1,0 +1,252 @@
+#!/bin/sh
+# Build-time fetcher for pinned external agent packages (runs in Dockerfile `agent-packages` stage).
+#
+# Environment / arguments:
+#   ENABLED_AGENT_PACKAGES  Space-separated `<category>/<name>` package IDs that declare `source:` in package.yaml
+#   PACKAGES_DIR            Root of package directories (default: /src/packages)
+#   STAGE_DIR               Output staging root (default: /stage)
+#   CACHE_DIR               Cache directory for downloaded archives (default: /tmp/agent-pkg-cache)
+set -euf
+LC_ALL=C
+export LC_ALL
+
+enabled_packages="${ENABLED_AGENT_PACKAGES:-}"
+packages_dir="${PACKAGES_DIR:-/src/packages}"
+stage_dir="${STAGE_DIR:-/stage}"
+cache_dir="${CACHE_DIR:-/tmp/agent-pkg-cache}"
+output_root="${stage_dir}/opt/super-projects/agent-packages"
+
+mkdir -p "$stage_dir"
+
+if [ -z "$enabled_packages" ]; then
+  exit 0
+fi
+
+mkdir -p "$cache_dir" "$output_root"
+
+trim() {
+  _val=$1
+  _val=${_val#"${_val%%[! 	]*}"}
+  _val=${_val%"${_val##*[! 	]}"}
+  printf '%s' "$_val"
+}
+
+strip_quotes() {
+  _val=$1
+  case "$_val" in
+    \"*\")
+      _val=${_val#\"}
+      _val=${_val%\"}
+      ;;
+    \'*\')
+      _val=${_val#\'}
+      _val=${_val%\'}
+      ;;
+  esac
+  printf '%s' "$_val"
+}
+
+validate_package_id() {
+  case "$1" in
+    agent_profiles/* | mcps/* | skills/* | agents/* | custom_packages/*) ;;
+    *)
+      printf 'fetch-agent-packages: package id "%s" must be "<category>/<name>"\n' "$1" >&2
+      exit 1
+      ;;
+  esac
+  _cat=${1%%/*}
+  _name=${1#*/}
+  case "$_name" in
+    '' | [!a-z]* | *[!a-z0-9_]*)
+      printf 'fetch-agent-packages: invalid package name "%s" in "%s"\n' "$_name" "$1" >&2
+      exit 1
+      ;;
+  esac
+  case "$_name" in
+    */*)
+      printf 'fetch-agent-packages: invalid package id "%s"\n' "$1" >&2
+      exit 1
+      ;;
+  esac
+}
+
+validate_source_url() {
+  case "$1" in
+    https://*) ;;
+    *)
+      printf 'fetch-agent-packages: source must start with https:// (got "%s")\n' "$1" >&2
+      exit 1
+      ;;
+  esac
+  case "$1" in
+    *[!A-Za-z0-9._~:/?#@!\&=+,-]* | *' '* | *'	'*)
+      printf 'fetch-agent-packages: unsafe characters in source URL "%s"\n' "$1" >&2
+      exit 1
+      ;;
+  esac
+}
+
+validate_revision() {
+  case "$1" in
+    '' | -* | *[!A-Za-z0-9._/-]* | *..*)
+      printf 'fetch-agent-packages: invalid revision "%s"\n' "$1" >&2
+      exit 1
+      ;;
+  esac
+}
+
+validate_subpath() {
+  [ -n "$1" ] || return 0
+  case "$1" in
+    /* | *../* | */.. | .. | *[!A-Za-z0-9._/-]*)
+      printf 'fetch-agent-packages: invalid subpath "%s"\n' "$1" >&2
+      exit 1
+      ;;
+  esac
+}
+
+read_manifest_field() {
+  _manifest=$1
+  _field=$2
+  _cr=$(printf '\r')
+  while IFS= read -r _raw_line || [ -n "$_raw_line" ]; do
+    _clean=${_raw_line%"$_cr"}
+    _clean=${_clean%%#*}
+    case "$_clean" in
+      ' '* | '	'* | '') continue ;;
+    esac
+    case "$_clean" in
+      "${_field}:"*)
+        _val=${_clean#"${_field}:"}
+        _val=$(trim "$_val")
+        strip_quotes "$_val"
+        return 0
+        ;;
+    esac
+  done <"$_manifest"
+  return 0
+}
+
+find_manifest() {
+  _target=$1
+  _cat=${_target%%/*}
+  _name=${_target#*/}
+  _cat_dir="${packages_dir}/${_cat}"
+  _pkg_dir="${_cat_dir}/${_name}"
+  _candidate="${_pkg_dir}/package.yaml"
+  if [ -L "$_cat_dir" ]; then
+    printf 'fetch-agent-packages: refusing to scan symlinked category "%s"\n' "$_cat_dir" >&2
+    exit 1
+  fi
+  if [ -L "$_pkg_dir" ] || [ -L "$_candidate" ]; then
+    printf 'fetch-agent-packages: refusing to read symlinked package "%s"\n' "$_target" >&2
+    exit 1
+  fi
+  if [ ! -f "$_candidate" ]; then
+    printf 'fetch-agent-packages: package manifest not found for "%s" at %s\n' "$_target" "$_candidate" >&2
+    exit 1
+  fi
+  printf '%s' "$_candidate"
+}
+
+ensure_extracted_source() {
+  _source=$1
+  _revision=$2
+  _cache_key=$(printf '%s@%s' "$_source" "$_revision" | sha256sum | cut -d' ' -f1)
+  _extract_dir="${cache_dir}/src-${_cache_key}"
+
+  if [ -f "${_extract_dir}/.complete" ]; then
+    printf '%s' "$_extract_dir"
+    return 0
+  fi
+
+  rm -rf "$_extract_dir" "${_extract_dir}.tmp"
+  mkdir -p "${_extract_dir}.tmp"
+
+  _github_path=""
+  case "$_source" in
+    https://github.com/*/*)
+      _github_path=${_source#https://github.com/}
+      _github_path=${_github_path%.git}
+      _github_path=${_github_path%/}
+      ;;
+  esac
+
+  if [ -n "$_github_path" ]; then
+    case "$_github_path" in
+      */*/*)
+        _github_path=""
+        ;;
+    esac
+  fi
+
+  if [ -n "$_github_path" ]; then
+    _tarball="${cache_dir}/archive-${_cache_key}.tar.gz"
+    _archive_url="https://github.com/${_github_path}/archive/${_revision}.tar.gz"
+    printf 'fetch-agent-packages: downloading %s\n' "$_archive_url" >&2
+    curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors "$_archive_url" -o "$_tarball"
+    tar -xzf "$_tarball" -C "${_extract_dir}.tmp" --strip-components=1
+    rm -f "$_tarball"
+  else
+    if ! command -v git >/dev/null 2>&1; then
+      printf 'fetch-agent-packages: installing git for non-GitHub source %s\n' "$_source" >&2
+      apt-get update -qq >&2
+      apt-get install -y --no-install-recommends git >&2
+      rm -rf /var/lib/apt/lists/*
+    fi
+    printf 'fetch-agent-packages: cloning %s @ %s\n' "$_source" "$_revision" >&2
+    git -C "${_extract_dir}.tmp" init -q
+    git -C "${_extract_dir}.tmp" fetch --depth 1 "$_source" "$_revision" >&2
+    git -C "${_extract_dir}.tmp" checkout -q FETCH_HEAD
+    rm -rf "${_extract_dir}.tmp/.git"
+  fi
+
+  touch "${_extract_dir}.tmp/.complete"
+  mv "${_extract_dir}.tmp" "$_extract_dir"
+  printf '%s' "$_extract_dir"
+}
+
+for pkg_name in $enabled_packages; do
+  validate_package_id "$pkg_name"
+  manifest_path=$(find_manifest "$pkg_name")
+  source_url=$(read_manifest_field "$manifest_path" source)
+  revision=$(read_manifest_field "$manifest_path" revision)
+  subpath=$(read_manifest_field "$manifest_path" path)
+
+  if [ -z "$source_url" ]; then
+    printf 'fetch-agent-packages: package "%s" has no source URL; skipping\n' "$pkg_name" >&2
+    continue
+  fi
+  if [ -z "$revision" ]; then
+    printf 'fetch-agent-packages: package "%s" is missing pinned revision\n' "$pkg_name" >&2
+    exit 1
+  fi
+
+  validate_source_url "$source_url"
+  validate_revision "$revision"
+  validate_subpath "$subpath"
+
+  content_hash=$(printf '%s@%s#%s' "$source_url" "$revision" "$subpath" | sha256sum | cut -d' ' -f1)
+  dest_dir="${output_root}/${content_hash}"
+  if [ -d "$dest_dir" ]; then
+    printf 'fetch-agent-packages: reusing already-staged %s for %s\n' "$content_hash" "$pkg_name" >&2
+    continue
+  fi
+
+  extracted_root=$(ensure_extracted_source "$source_url" "$revision")
+  if [ -n "$subpath" ]; then
+    src_dir="${extracted_root}/${subpath}"
+  else
+    src_dir="$extracted_root"
+  fi
+
+  if [ ! -d "$src_dir" ]; then
+    printf 'fetch-agent-packages: subpath "%s" not found in %s @ %s\n' "$subpath" "$source_url" "$revision" >&2
+    exit 1
+  fi
+
+  mkdir -p "$dest_dir"
+  cp -a "${src_dir}/." "$dest_dir/"
+  rm -rf "${dest_dir}/.git" "${dest_dir}/.complete"
+  printf 'fetch-agent-packages: staged %s -> %s\n' "$pkg_name" "$dest_dir" >&2
+done

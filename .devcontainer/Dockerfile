@@ -41,6 +41,8 @@ ARG INSTALL_T3_CODE=false
 ARG INSTALL_T3_CODE_DESKTOP=false
 ARG INSTALL_AGENT_CHAT_SYNC=false
 ARG INSTALL_HARNESS2=false
+ARG ENABLED_AGENT_PACKAGES=""
+ARG ENABLED_NPM_AGENT_PACKAGES=""
 ARG T3_CODE_VERSION=0.1.17
 ARG T3_CODE_SHA256_AMD64=bf4f5fb427ccc44d980f67884252febc8f34f5902ac07734c1cac2b2b33f332e
 ARG T3_CODE_SHA256_ARM64=16e3f22dcad0a3263d8c8908961ab085a7ccdfcbc69abd9400f262a7def0f931
@@ -590,6 +592,40 @@ RUN case "$TARGETARCH" in \
      done
 FROM harness2-${INSTALL_HARNESS2} AS harness2
 
+# Pinned external agent packages (fetched generically from package.yaml manifests).
+FROM installer-base AS agent-packages
+ARG ENABLED_AGENT_PACKAGES=""
+COPY .devcontainer/config/agents/packages/ /src/packages/
+COPY --chmod=0755 .devcontainer/config/agents/automated_configuration_processes/fetch-agent-packages /usr/local/bin/fetch-agent-packages
+RUN --mount=type=cache,id=super-projects-agent-packages-cache,target=/tmp/agent-pkg-cache,sharing=locked \
+    ENABLED_AGENT_PACKAGES="${ENABLED_AGENT_PACKAGES}" \
+    PACKAGES_DIR=/src/packages \
+    STAGE_DIR=/stage \
+    CACHE_DIR=/tmp/agent-pkg-cache \
+    /usr/local/bin/fetch-agent-packages
+
+# Short-lived environment initialization container running feature-gated setup tasks.
+# Uses Alpine's built-in /etc/passwd entry instead of BusyBox `adduser` (which caps UIDs
+# at 256000) so Active Directory / LDAP host UIDs work without extra packages.
+FROM alpine:3.21 AS devcontainer-init
+ARG DEVELOPER_UID=501
+RUN apk add --no-cache python3 \
+  && addgroup -S developer \
+  && dev_gid="$(getent group developer | cut -d: -f3)" \
+  && awk -F: -v uid="${DEVELOPER_UID}" '$3 != uid' /etc/passwd > /etc/passwd.tmp \
+  && printf 'developer:x:%s:%s::/home/developer:/bin/sh\n' "${DEVELOPER_UID}" "${dev_gid}" >> /etc/passwd.tmp \
+  && mv /etc/passwd.tmp /etc/passwd \
+  && mkdir -p /home/developer/.t3 \
+  && chown -R developer:developer /home/developer
+COPY --from=agent-packages /stage/ /
+COPY --chmod=0755 \
+  .devcontainer/scripts/dockerfile/super-projects-init \
+  .devcontainer/config/agents/automated_configuration_processes/sync-agent-tooling.py \
+  /usr/local/bin/
+USER developer:developer
+WORKDIR /workspaces
+CMD ["super-projects-init"]
+
 # ------------------------------------------------------------------------------
 # Modular Ubuntu 24.04 runtime image.
 # Every feature is its own independent conditional layer; shared BuildKit
@@ -873,6 +909,18 @@ RUN if [ "$INSTALL_DEVCONTAINERS_CLI" = "true" ]; then \
       && npm cache clean --force; \
     fi
 
+# Pinned npm CLIs declared by enabled agent packages (for example modern-web-guidance@1.0.5).
+ARG ENABLED_NPM_AGENT_PACKAGES=""
+RUN if [ -n "$ENABLED_NPM_AGENT_PACKAGES" ]; then \
+      for pkg_spec in $ENABLED_NPM_AGENT_PACKAGES; do \
+        case "$pkg_spec" in \
+          -* | *[!A-Za-z0-9@._/:+-]*) echo "Invalid npm package spec: $pkg_spec" >&2; exit 1 ;; \
+        esac; \
+      done \
+      && npm install --global --prefix /usr $ENABLED_NPM_AGENT_PACKAGES \
+      && npm cache clean --force; \
+    fi
+
 # Google Cloud CLI (gcloud), placed late so toggling it keeps desktop and Node layers cached.
 # Skip postinst's multi-process .pyc recompilation (Google's postinst supports
 # CLOUDSDK_SKIP_PY_COMPILATION=1 to avoid BrokenProcessPool OOM crashes on constrained VMs).
@@ -962,6 +1010,7 @@ COPY --link --from=agent-chat-sync-build /stage/ /
 COPY --link --from=cloudflared-download /stage/ /
 COPY --from=harness2 --chown=developer:developer /stage/opt/ /opt/
 COPY --link --from=harness2 /stage/usr/ /usr/
+COPY --link --from=agent-packages /stage/ /
 
 ARG INSTALL_NODEJS=false
 ARG INSTALL_MISE=false
@@ -1003,6 +1052,7 @@ RUN if [ "$INSTALL_NODEJS" = "true" ]; then \
 COPY --chmod=0755 \
   .devcontainer/scripts/dockerfile/ensure-auth \
   .devcontainer/scripts/dockerfile/super-projects-startup \
+  .devcontainer/scripts/dockerfile/super-projects-init \
   /usr/local/bin/
 
 # Optional helper scripts copied only when their feature is enabled.

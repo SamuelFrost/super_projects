@@ -1,0 +1,6 @@
+description: Bundle inheriting all three Chrome DevTools MCP server packages (web, dev, pwa)
+inherits:
+  mcps:
+    - chrome_devtools_web_mcp
+    - chrome_devtools_dev_mcp
+    - chrome_devtools_pwa_mcp

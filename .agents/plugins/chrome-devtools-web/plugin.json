@@ -1,5 +1,0 @@
-{
-  "name": "chrome-devtools-web",
-  "displayName": "Chrome DevTools MCP (Web Browsing)",
-  "description": "Attach Chrome DevTools MCP to the devcontainer desktop Chrome in safe browsing mode (redacted headers, no CrUX)."
-}

@@ -432,10 +432,6 @@ load_agent_package_manifest() {
               ref_in_options=false
             fi
             ;;
-          autoload_mcp)
-            printf 'feature_config: "autoload_mcp" was renamed to "autoload" in %s:%s\n' "$manifest_path" "$lno" >&2
-            exit 1
-            ;;
           source) pkg_source=$entry_value ;;
           revision) pkg_revision=$entry_value ;;
           path) pkg_path=$entry_value ;;

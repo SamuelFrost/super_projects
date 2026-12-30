@@ -48,6 +48,7 @@ sh .devcontainer/config/automated_configuration_processes/host_filesystem_compat
 sh .devcontainer/config/automated_configuration_processes/host_filesystem_compatibility/write-compose-project-directory
 sh .devcontainer/config/automated_configuration_processes/host_ide_settings/write-compose-host-ide-settings
 sh .devcontainer/config/automated_configuration_processes/ssh_known_hosts/write-compose-ssh-known-hosts
+sh .devcontainer/config/automated_configuration_processes/host_timezone/write-compose-host-timezone
 
 # Create only the .devcontainer/persist/ mount-point directories needed by enabled features.
 if [ -L ".devcontainer/persist" ]; then

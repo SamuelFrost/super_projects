@@ -1,0 +1,122 @@
+#!/bin/sh
+# Writes host_timezone/compose.host-timezone.yaml: sets TZ in the devcontainer
+# to the host's IANA time zone name (for example, America/New_York) so the
+# desktop clock, logs, and command-line tools match the host instead of UTC.
+#
+# Lookup order: the host's TZ environment variable, the /etc/localtime symlink
+# (Linux, WSL, and macOS), then /etc/timezone (Debian and Ubuntu). Inside a
+# nested devcontainer, TZ is inherited from the enclosing devcontainer. When no
+# name is found, the layer is empty and the container keeps Docker's UTC default.
+#
+# To pin a different zone, set TZ in
+# miscellaneous_overrides/compose.miscellaneous.override.yaml (loaded later).
+set -eu
+
+cd "$(dirname "$0")/../../../.."
+
+COMPOSE_DIR=.devcontainer/config/automated_configuration_processes/host_timezone
+COMPOSE_FILE="${COMPOSE_DIR}/compose.host-timezone.yaml"
+
+if [ -L "$COMPOSE_DIR" ]; then
+  echo "host time zone: refusing to write through symlinked directory $COMPOSE_DIR" >&2
+  exit 1
+fi
+
+find_zoneinfo_dir() {
+  for _dir in /usr/share/zoneinfo /var/db/timezone/zoneinfo; do
+    if [ -d "$_dir" ]; then
+      printf '%s' "$_dir"
+      return 0
+    fi
+  done
+  return 1
+}
+
+ZONEINFO_DIR=$(find_zoneinfo_dir || true)
+
+# Accept recognized IANA zone names such as UTC, Etc/GMT+9, or
+# America/Argentina/Buenos_Aires. Reject anything that could escape zoneinfo,
+# break the YAML value, refer to metadata files, or fail the TZif check.
+is_valid_time_zone() {
+  case "$1" in
+    '' | /* | */ | *..* | *[!A-Za-z0-9/_+-]*) return 1 ;;
+    localtime | posixrules | posix | posix/* | right | right/* | *.tab | *.list | *.zi) return 1 ;;
+  esac
+  [ -n "$ZONEINFO_DIR" ] || return 1
+  _zone_file="${ZONEINFO_DIR}/$1"
+  [ -f "$_zone_file" ] && [ -r "$_zone_file" ] || return 1
+  [ "$(dd if="$_zone_file" bs=4 count=1 2>/dev/null)" = "TZif" ] || return 1
+  return 0
+}
+
+# /usr/share/zoneinfo/Asia/Tokyo -> Asia/Tokyo
+# /var/db/timezone/zoneinfo/Asia/Tokyo (macOS) -> Asia/Tokyo
+time_zone_name_from_zoneinfo_path() {
+  case "$1" in
+    */zoneinfo/*) ;;
+    *) return 1 ;;
+  esac
+  _zone_name=${1##*/zoneinfo/}
+  case "$_zone_name" in
+    posix/* | right/*) _zone_name=${_zone_name#*/} ;;
+  esac
+  printf '%s' "$_zone_name"
+}
+
+detect_host_time_zone() {
+  _environment_time_zone=${TZ:-}
+  _environment_time_zone=${_environment_time_zone#:}
+  case "$_environment_time_zone" in
+    /*) _environment_time_zone=$(time_zone_name_from_zoneinfo_path "$_environment_time_zone") || _environment_time_zone= ;;
+  esac
+  if is_valid_time_zone "$_environment_time_zone"; then
+    printf '%s' "$_environment_time_zone"
+    return 0
+  fi
+  if [ -L /etc/localtime ]; then
+    _localtime_target=$(readlink /etc/localtime 2>/dev/null) || _localtime_target=
+    _zone_name=$(time_zone_name_from_zoneinfo_path "$_localtime_target") || _zone_name=
+    if is_valid_time_zone "$_zone_name"; then
+      printf '%s' "$_zone_name"
+      return 0
+    fi
+  fi
+  if [ -r /etc/timezone ]; then
+    _zone_name=$(sed -n '1{s/[[:space:]]*$//;p;}' /etc/timezone)
+    if is_valid_time_zone "$_zone_name"; then
+      printf '%s' "$_zone_name"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+compose_tmp=""
+cleanup_tmp_file() {
+  [ -n "$compose_tmp" ] && rm -f "$compose_tmp"
+  return 0
+}
+trap cleanup_tmp_file EXIT HUP INT TERM
+
+compose_tmp=$(mktemp "${COMPOSE_DIR}/.compose.host-timezone.XXXXXX")
+if host_time_zone=$(detect_host_time_zone); then
+  echo "host time zone: $host_time_zone" >&2
+  printf '%s\n' \
+    '# Written by write-compose-host-timezone. Do not edit.' \
+    'services:' \
+    '  devcontainer:' \
+    '    environment:' \
+    "      TZ: \"${host_time_zone}\"" >"$compose_tmp"
+else
+  if [ -z "$ZONEINFO_DIR" ]; then
+    echo "host time zone: zoneinfo database not found; the container uses UTC" >&2
+  else
+    echo "host time zone: not detected; the container uses UTC" >&2
+  fi
+  printf '%s\n' \
+    '# Written by write-compose-host-timezone. Do not edit.' \
+    'services:' \
+    '  devcontainer: {}' >"$compose_tmp"
+fi
+mv -f "$compose_tmp" "$COMPOSE_FILE"
+compose_tmp=""

@@ -13,6 +13,10 @@ services:
       - "5900-5919:5900" # VNC raw port (optional, for native VNC clients)
       - "9223-9242:9223"  # Chrome remote debugging — (optional for host-side npx chrome-devtools-mcp to connect)
     shm_size: '4gb'
+    # Time zone: initializeCommand sets TZ to the host's zone
+    # (automated_configuration_processes/host_timezone). Uncomment to pin another zone.
+    # environment:
+    #   TZ: "Asia/Tokyo"
     # GPU: uncomment the block for this machine. Leave all of them commented on a Mac.
     # Docker Desktop's Linux VM does not receive the Apple GPU.
     #

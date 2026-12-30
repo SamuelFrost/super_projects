@@ -1,3 +1,0 @@
-description: Chrome DevTools MCP server launching a separate Chrome instance for Progressive Web Apps
-requires: chrome mise
-autoload: false

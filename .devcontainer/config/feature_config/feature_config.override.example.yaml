@@ -7,11 +7,10 @@
 # matching key in feature_config.yaml. See feature_information.md for sizes, references, and effects.
 #
 # Note: `false` means non-opt-in (not an explicit opt-out). If another enabled
-# feature (or active agent package in target_package.config.yaml) depends on a
-# flag, it will still be enabled automatically. For example, turning off T3 Code
-# requires setting both `t3_code: false` and `auto_start_t3_code: false`, and
-# turning off Chrome/GUI also requires `auto_start_chrome: false` plus removing
-# packages that require Chrome (or setting `use_agents_package: false`).
+# feature depends on a flag, it will still be enabled automatically. For
+# example, turning off T3 Code requires setting both `t3_code: false` and
+# `auto_start_t3_code: false`, and turning off Chrome/GUI also requires
+# `auto_start_chrome: false`.
 
 # --- Example: enable specific desktop IDEs, sidecars, or AI tools ---
 # vscode: true # auto-enables: desktop_gui, vscode_remote
@@ -31,8 +30,6 @@
 # claude_desktop: true # auto-enables: desktop_gui
 # t3_code_desktop: true # auto-enables: desktop_gui, t3_code, cloudflared, curl
 # harness2: true # auto-enables: python, git, curl, nodejs, poppler_utils, docker_cli, google_cloud_cli
-# (To add opt-in MCP servers such as chrome_devtools_dev_mcp, chrome_devtools_pwa_mcp, or figma_mcp,
-#  configure target_package in .devcontainer/config/agents/target_package.config.override.yaml.)
 
 # --- Example: minimal Ubuntu 24.04 container (< 100 MB total) ---
 # Uncomment every line below to disable all optional features:
@@ -74,8 +71,6 @@
 # claude_cli: false
 # chatgpt_desktop: false
 # claude_desktop: false
-# copy_agent_profile_to_workspace: false
-# use_agents_package: false
 # t3_code: false
 # auto_start_t3_code: false
 # t3_code_desktop: false

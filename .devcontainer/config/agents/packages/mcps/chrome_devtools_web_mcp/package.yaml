@@ -1,3 +1,0 @@
-description: Chrome DevTools MCP server in safe web-browsing mode (redacted headers, no CrUX)
-requires: chrome mise
-autoload: true

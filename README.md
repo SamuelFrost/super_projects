@@ -64,7 +64,7 @@ The devcontainer is a modular **Ubuntu 24.04** image controlled by flat boolean 
 
 - **Core tools (on by default):** `git`, `gh`, OpenSSH client, Docker CLI/Compose/Buildx, Dev Containers CLI, Node.js 24, Python 3, build toolchain, `vim`, `ripgrep`, `ffmpeg`, `poppler-utils`, and lazy [`mise`](https://mise.jdx.dev) runtimes ([`.mise.toml`](.mise.toml)).
 - **Desktop & browser (on by default):** XFCE + noVNC (`http://localhost:6080/vnc.html`) and Google Chrome with remote debugging (`CHROME_REMOTE_DEBUGGING_PORT`, default `9223`).
-- **T3 Code & agent tooling (on by default):** Auto-started T3 Code (`http://localhost:3773`), standalone [`agent-chat-sync`](.devcontainer/config/agent-chat-sync/.directory_information.md), and modular agent packages under [`.devcontainer/config/agents/`](.devcontainer/config/agents/.directory_information.md) projected to all supported AI tools.
+- **T3 Code & chat sync (on by default):** Auto-started T3 Code (`http://localhost:3773`) and standalone [`agent-chat-sync`](.devcontainer/config/agent-chat-sync/.directory_information.md).
 - **Minimal mode (all flags `false`):** Builds a zero-`apt-get` Ubuntu 24.04 container (~78 MB unpacked rootfs) with no named volumes or sidecars.
 - **Opt-in features (`false` by default):** Desktop IDEs (`vscode`, `cursor`, `antigravity`), AI CLIs and desktop apps (`claude_cli`, `codex_cli`, `grok_build_cli`, `gemini_cli`, `antigravity_cli`, `t3_code_desktop`, `chatgpt_desktop`, `claude_desktop`), cloud CLIs (`azure_cli`, `google_cloud_cli`), `harness2`, [Caddy HTTPS proxy](.devcontainer/config/caddy/.directory_information.md), [Localhost Forward Proxy](.devcontainer/tools/localhost_forward_proxy/.directory_information.md), and [local LLM (`lllm` + Ollama)](.devcontainer/config/lllm/.directory_information.md).
 
@@ -73,7 +73,7 @@ The devcontainer is a modular **Ubuntu 24.04** image controlled by flat boolean 
 | Topic | Where to configure / read more |
 |---|---|
 | Feature toggles, defaults, & sizes | [`.devcontainer/config/feature_config/`](.devcontainer/config/feature_config/.directory_information.md) and [`feature_information.md`](.devcontainer/config/feature_config/feature_information.md) |
-| Agent profiles, skills, subagents, & MCP servers | [`.devcontainer/config/agents/`](.devcontainer/config/agents/.directory_information.md) and [`packages/`](.devcontainer/config/agents/packages/.directory_information.md) |
+| Agent profiles, attributes, & MCP servers | [`.agents/`](.agents/agent_profiles/README.md), [`.cursor/mcp.json`](.cursor/mcp.json), [`.vscode/mcp.json`](.vscode/mcp.json), [`.codex/config.toml`](.codex/config.toml), and [`.gemini/settings.json`](.gemini/settings.json) |
 | T3 Code, T3 Connect, & multi-container HTTPS linking | [`.devcontainer/config/t3-code/`](.devcontainer/config/t3-code/.directory_information.md) and [`.devcontainer/config/caddy/`](.devcontainer/config/caddy/.directory_information.md) |
 | Cross-tool agent chat sync (`agent-chat-sync`) | [`.devcontainer/config/agent-chat-sync/`](.devcontainer/config/agent-chat-sync/.directory_information.md) and [`.devcontainer/tools/agent-chat-sync/`](.devcontainer/tools/agent-chat-sync/.directory_information.md) |
 | Local LLM (`lllm` + Ollama / Gemma 4) | [`.devcontainer/config/lllm/`](.devcontainer/config/lllm/.directory_information.md), [hardware guide](.devcontainer/config/lllm/local_llm_spec_guideline.md), and [`tools/lllm/`](.devcontainer/tools/lllm/.directory_information.md) |
@@ -94,15 +94,16 @@ Check [`VERSION`](VERSION) and [`CHANGELOG.md`](CHANGELOG.md) before rebuilding 
 
 | Path | Purpose |
 |---|---|
-| `.devcontainer/` | Dockerfile, Compose layers, feature flags, agent packages, and helper tools |
-| `.vscode/settings.json`, `.vscode/extensions.json` | Tracked VS Code workspace defaults (`.vscode/mcp.json` is generated and ignored) |
+| `.devcontainer/` | Dockerfile, Compose layers, feature flags, and helper tools |
+| `.agents/` | Shared AI agent templates and attributes |
+| `.cursor/`, `.vscode/`, `.gemini/`, `.codex/` | IDE and AI tool configs |
 | `.mise.toml` | Workspace fallback lazy tool versions |
-| `AGENTS.md` | Tracked symlink to untracked root `agents.md` (`CLAUDE.md` and `GEMINI.md` symlinks are created on startup when absent) |
+| `AGENTS.md` | Tracked symlink to untracked root `agents.md` |
 | `not_devcontainer` | Runs Docker Compose with the exact `devcontainer.json` file chain and host init |
 | `ide` | Opens the running devcontainer directly in a host VS Code–compatible IDE |
 | `README.md`, `CHANGELOG.md`, `VERSION`, `LICENSE` | Overview, release notes, semantic version, and license |
 
-Cloned project subdirectories, root `agents.md`, and generated AI tool configs (`.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.mcp.json`, `.vscode/mcp.json`) are untracked.
+The root `agents.md` and cloned project subdirectories are untracked.
 
 ## License
 

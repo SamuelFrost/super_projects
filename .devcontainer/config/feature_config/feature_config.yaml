@@ -12,11 +12,11 @@
 #
 # Any feature omitted from both files is false.
 # Note: `false` means "do not enable directly" (non-opt-in), NOT an explicit
-# opt-out or blocklist. If another enabled feature or active agent package
-# depends on a flag, that dependency is still enabled automatically (see each
-# flag's `# auto-enables: ...` comment). To keep a feature off, also set any
-# features or packages that depend on it to `false` (for example both
-# `t3_code: false` and `auto_start_t3_code: false`).
+# opt-out or blocklist. If another enabled feature depends on a flag, that
+# dependency is still enabled automatically (see each flag's
+# `# auto-enables: ...` comment). To keep a feature off, also set any features
+# that depend on it to `false` (for example both `t3_code: false` and
+# `auto_start_t3_code: false`).
 # Setting every feature to false builds a minimal Ubuntu 24.04 container (< 100 MB total).
 
 # Core command-line utilities
@@ -84,9 +84,3 @@ t3_code_desktop: false # auto-enables: desktop_gui, t3_code, agent_chat_sync, cl
 # Auto-sync and directed agent sync targets live in .devcontainer/config/agent-chat-sync/ (`agent-chat-sync.config.yaml` and `sync-targets.yaml`).
 agent_chat_sync: true
 harness2: false # auto-enables: python, git, curl, nodejs, poppler_utils, docker_cli, google_cloud_cli
-
-# Agent workspace initialization
-# Configure targets in .devcontainer/config/agents/target_package.config.yaml
-# (or target_package.config.override.yaml).
-copy_agent_profile_to_workspace: true
-use_agents_package: true # auto-enables: active packages' required features. (the default configuration requires: chrome, mise, nodejs, curl, desktop_gui)

@@ -7,7 +7,6 @@ set -eu
 cd "$(dirname "$0")/../../.."
 
 sh .devcontainer/config/feature_config/automated_configuration_processes/create_override_file_if_missing
-sh .devcontainer/config/agents/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/feature_config/automated_configuration_processes/write-compose-features
 sh .devcontainer/config/t3-code/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/t3-code/automated_configuration_processes/write-compose-t3-code

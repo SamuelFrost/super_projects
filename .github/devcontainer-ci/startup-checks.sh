@@ -14,10 +14,6 @@ if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
       esac
       continue
     fi
-    if [ "$_feature_key" = FEATURE_ACTIVE_AGENT_PACKAGES ]; then
-      FEATURE_ACTIVE_AGENT_PACKAGES=$_feature_value
-      continue
-    fi
     case "$_feature_value" in
       true | false) ;;
       *) continue ;;
@@ -40,8 +36,6 @@ if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
       FEATURE_GOOGLE_CLOUD_CLI) FEATURE_GOOGLE_CLOUD_CLI=$_feature_value ;;
       FEATURE_CADDY) FEATURE_CADDY=$_feature_value ;;
       FEATURE_HARNESS2) FEATURE_HARNESS2=$_feature_value ;;
-      FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE) FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE=$_feature_value ;;
-      FEATURE_USE_AGENTS_PACKAGE) FEATURE_USE_AGENTS_PACKAGE=$_feature_value ;;
     esac
   done <"$resolved_features"
 fi
@@ -131,84 +125,6 @@ if command -v lllm >/dev/null 2>&1; then
 fi
 '
 fi
-
-if [ "${FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE:-false}" = true ]; then
-  # shellcheck disable=SC2016
-  devcontainer exec --workspace-folder . bash -c '
-set -euo pipefail
-test -f /workspaces/agents.md
-test -L /workspaces/AGENTS.md
-test -L /workspaces/CLAUDE.md
-test -L /workspaces/GEMINI.md
-'
-fi
-
-if [ "${FEATURE_USE_AGENTS_PACKAGE:-false}" = true ]; then
-  # shellcheck disable=SC2016
-  devcontainer exec --workspace-folder . bash -c '
-set -euo pipefail
-test -f /workspaces/.mcp.json
-test -f /workspaces/.cursor/mcp.json
-test -f /workspaces/.codex/config.toml
-test -f /workspaces/.gemini/settings.json
-test -f /workspaces/.vscode/mcp.json
-test -d /workspaces/.agents/skills
-'
-fi
-
-case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
-  *" custom_packages/pstack "*)
-    # shellcheck disable=SC2016
-    devcontainer exec --workspace-folder . bash -c '
-set -euo pipefail
-test -f /workspaces/.agents/skills/pstack-poteto-mode/SKILL.md
-test -f /workspaces/.claude/skills/pstack-poteto-mode/SKILL.md
-grep -Fq "name: pstack-poteto-mode" /workspaces/.agents/skills/pstack-poteto-mode/SKILL.md
-test -f /workspaces/.agents/agents/pstack-poteto-agent.md
-grep -Fq "name: pstack-poteto-agent" /workspaces/.agents/agents/pstack-poteto-agent.md
-test -f /workspaces/.claude/agents/pstack-poteto-agent.md
-grep -Fq "name: pstack-poteto-agent" /workspaces/.claude/agents/pstack-poteto-agent.md
-test -L /workspaces/.claude/packages
-test -f /workspaces/.agents/packages/pstack/README.md
-test -f /workspaces/.agents/skills/pstack-poteto-help/../../packages/pstack/docs/guide/01-setup.md
-test -f /workspaces/.agents/skills/pstack-poteto-help/../pstack-poteto-mode/SKILL.md
-test -f /workspaces/.claude/skills/pstack-poteto-help/../../packages/pstack/docs/guide/01-setup.md
-'
-    ;;
-esac
-
-case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
-  *" skills/modern_web_guidance "*)
-    # shellcheck disable=SC2016
-    devcontainer exec --workspace-folder . bash -c '
-set -euo pipefail
-test -f /workspaces/.agents/skills/modern-web-guidance/SKILL.md
-modern-web-guidance search "light dismiss dialog" >/dev/null
-'
-    ;;
-esac
-
-case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
-  *" mcps/chrome_devtools_web_mcp "*)
-    # shellcheck disable=SC2016
-    devcontainer exec --workspace-folder . bash -c '
-set -euo pipefail
-grep -Fq "\"chrome-devtools-web\"" /workspaces/.mcp.json
-grep -Fq "\"chrome-devtools-web\"" /workspaces/.cursor/mcp.json
-'
-    ;;
-esac
-
-case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
-  *" skills/sync_agent_chats "*)
-    # shellcheck disable=SC2016
-    devcontainer exec --workspace-folder . bash -c '
-set -euo pipefail
-test -f /workspaces/.agents/skills/sync-agent-chats/SKILL.md
-test -f /workspaces/.claude/skills/sync-agent-chats/SKILL.md
-'
-    ;;
-esac
 
 if [ "${FEATURE_AGENT_CHAT_SYNC:-false}" = true ]; then
   # shellcheck disable=SC2016

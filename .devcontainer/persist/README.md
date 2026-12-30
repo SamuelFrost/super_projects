@@ -50,7 +50,7 @@ Opening a terminal and container startup diagnostics do not access GitHub creden
 
 `~/.config/git/config` is pre-created inside the `git-config` volume so `git config --global` writes there instead of an ephemeral `~/.gitconfig`. This keeps your Git `user.name` and `user.email` across container rebuilds even for editors like Antigravity IDE that do not copy host `~/.gitconfig` on attach.
 
-Gemini's GUI uses the shared Chrome profile rather than a separate native desktop store. Host IDE installations have their own profiles. The local `lllm` database and transcripts remain on the workspace bind mount under `.devcontainer/lllm/.adk/` and `.devcontainer/lllm/.local_only/`; Ollama models and metadata persist in the separate `local-llm` service’s volume across service recreation and image rebuilds. Changing `GEMMA_MODEL` retains previously downloaded models; use `ollama rm` in that service to remove models no longer needed.
+Gemini's GUI uses the shared Chrome profile rather than a separate native desktop store. Host IDE installations have their own profiles. The local `lllm` database and transcripts remain on the workspace bind mount under `.devcontainer/tools/lllm/.adk/` and `.devcontainer/tools/lllm/.local_only/`; Ollama models and metadata persist in the separate `local-llm` service’s volume across service recreation and image rebuilds. Changing `GEMMA_MODEL` retains previously downloaded models; use `ollama rm` in that service to remove models no longer needed.
 
 Changing `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `CURSOR_CONFIG_DIR`, `GEMINI_CLI_HOME`, or XDG paths requires corresponding storage changes. Environment-provided API keys must still be supplied after rebuilding. Apps can expire logins or prune old sessions according to their retention settings. Volumes persist on the selected Docker daemon; they do not automatically synchronize between machines.
 
@@ -181,18 +181,26 @@ account training settings.
 
 ## Reset a store
 
-Deleting an application volume deletes the state stored in that directory. Ordinary `docker compose down` preserves volumes; `down --volumes`, volume pruning, or explicit volume removal can delete them. Stop the containers before intentionally removing a store, for example:
+Ordinary `./not_devcontainer down` preserves all named volumes. Stop the containers before removing one store:
 
 ```sh
 docker volume rm <name>_codex-state
+```
+
+### Full container, volume, and image cleanup
+
+Run per Compose project name if you use multiple clones:
+
+```sh
+# Stop services and delete this project's network and all named volumes (keeps built images):
+./not_devcontainer down -v
+
+# Also delete built images and orphaned containers for this project:
+./not_devcontainer down -v --rmi all --remove-orphans
 ```
 
 Sources: [Docker volumes](https://docs.docker.com/engine/storage/volumes/), [Gemini sessions](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/session-management.md), [Codex authentication](https://learn.chatgpt.com/docs/auth), [Claude configuration](https://code.claude.com/docs/en/settings), [Cursor installation](https://cursor.com/docs/get-started/quickstart), [ChatGPT Linux installation](https://learn.chatgpt.com/docs/linux/linux-app), [Claude Desktop installation](https://support.claude.com/en/articles/10065433-install-claude-desktop).
 
 ## SSH (host agent — keys not in the container)
 
-Private keys are **not** mounted. Compose forwards a host `ssh-agent` socket to `/ssh-agent.sock`.
-
-`initializeCommand` runs `.devcontainer/scripts/shell/initializeCommand.sh` (which calls `write-compose-ssh-agent-socket`, `write-compose-user-ids`, `write-compose-project-directory`, and `write-compose-ssh-known-hosts`) to write those Compose files. The name comes from `compose.naming.yaml`, replaced by `compose.naming.override.yaml` when that file exists. Key unlock may prompt once (TTY, Keychain, or askpass). Prefer macOS `UseKeychain yes`, 1Password’s SSH agent, or `gh auth login` (HTTPS) to avoid repeated prompts. To run Compose directly, use `./not_devcontainer <command>` (for example `./not_devcontainer down`).
-
-`known_hosts` is bind-mounted read-only from the host.
+Private keys are never mounted into the container; host initialization forwards the host `ssh-agent` socket to `/ssh-agent.sock` and bind-mounts `~/.ssh/known_hosts` read-only. See [`../config/automated_configuration_processes/.directory_information.md`](../config/automated_configuration_processes/.directory_information.md) for macOS, Linux, and WSL2 SSH setup details.

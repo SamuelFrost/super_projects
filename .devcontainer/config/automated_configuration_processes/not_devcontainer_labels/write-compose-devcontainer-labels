@@ -1,0 +1,157 @@
+#!/bin/sh
+# Writes not_devcontainer_labels/compose.devcontainer-labels.yaml for
+# ./not_devcontainer. `devcontainer up` stamps these Dev Containers labels on
+# the devcontainer service; plain `docker compose` does not. With them, ./ide
+# and the editors' Dev Containers extensions find and attach to a container
+# started by ./not_devcontainer the same way as one started by `devcontainer up`:
+#
+#   devcontainer.local_folder  repository directory on this machine
+#   devcontainer.config_file   .devcontainer/devcontainer.json in that directory
+#   devcontainer.metadata      [{...}] with the devcontainer.json properties the
+#                              Dev Containers CLI copies (customizations such as
+#                              VS Code extensions and settings, lifecycle
+#                              commands, remoteUser, and similar)
+#
+# devcontainer.json does not list this file, so `devcontainer up` keeps using
+# the labels it generates itself.
+set -eu
+
+cd "$(dirname "$0")/../../../.."
+
+COMPOSE_DIR=.devcontainer/config/automated_configuration_processes/not_devcontainer_labels
+COMPOSE_FILE="${COMPOSE_DIR}/compose.devcontainer-labels.yaml"
+DEVCONTAINER_CONFIG=.devcontainer/devcontainer.json
+
+if [ -L "$COMPOSE_DIR" ]; then
+  echo "devcontainer labels: refusing to write through symlinked directory $COMPOSE_DIR" >&2
+  exit 1
+fi
+
+compose_yaml_quote() {
+  printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/$$/g')"
+}
+
+# Convert devcontainer.json (JSON with comments and trailing commas) into a
+# single-line JSON array holding one object with the top-level properties that
+# the Dev Containers CLI copies into devcontainer.metadata. Strings are copied
+# byte for byte, so escapes and non-ASCII text are preserved.
+devcontainer_metadata_json() {
+  LC_ALL=C awk '
+    BEGIN {
+      split("onCreateCommand updateContentCommand postCreateCommand postStartCommand postAttachCommand waitFor customizations mounts containerEnv containerUser init privileged capAdd securityOpt remoteUser userEnvProbe remoteEnv overrideCommand portsAttributes otherPortsAttributes forwardPorts shutdownAction updateRemoteUserUID hostRequirements entrypoint", metadata_key_list, " ")
+      for (key_index in metadata_key_list) metadata_keys[metadata_key_list[key_index]] = 1
+    }
+    { document = document $0 "\n" }
+    END {
+      # Pass 1: drop comments and whitespace outside strings, and remove
+      # trailing commas before a closing brace or bracket.
+      compact = ""
+      in_string = 0
+      document_length = length(document)
+      for (position = 1; position <= document_length; position++) {
+        character = substr(document, position, 1)
+        if (in_string) {
+          compact = compact character
+          if (character == "\\") {
+            position++
+            compact = compact substr(document, position, 1)
+          } else if (character == "\"") {
+            in_string = 0
+          }
+          continue
+        }
+        next_character = substr(document, position + 1, 1)
+        if (character == "/" && next_character == "/") {
+          while (position <= document_length && substr(document, position, 1) != "\n") position++
+          continue
+        }
+        if (character == "/" && next_character == "*") {
+          position += 2
+          while (position <= document_length && substr(document, position, 2) != "*/") position++
+          position++
+          continue
+        }
+        if (character ~ /[ \t\r\n]/) continue
+        if ((character == "}" || character == "]") && substr(compact, length(compact), 1) == ",")
+          compact = substr(compact, 1, length(compact) - 1)
+        if (character == "\"") in_string = 1
+        compact = compact character
+      }
+
+      # Pass 2: split the top-level object into "key":value members and keep
+      # the metadata properties.
+      kept_members = ""
+      member = ""
+      depth = 0
+      in_string = 0
+      compact_length = length(compact)
+      for (position = 1; position <= compact_length; position++) {
+        character = substr(compact, position, 1)
+        if (in_string) {
+          if (depth >= 1) member = member character
+          if (character == "\\") {
+            position++
+            member = member substr(compact, position, 1)
+          } else if (character == "\"") {
+            in_string = 0
+          }
+          continue
+        }
+        if (character == "\"") in_string = 1
+        if (character == "{" || character == "[") {
+          depth++
+          if (depth == 1) continue
+        } else if (character == "}" || character == "]") {
+          depth--
+        }
+        if (depth == 0 || (depth == 1 && character == ",")) {
+          if (member != "") {
+            member_key = substr(member, 2, index(substr(member, 2), "\"") - 1)
+            if (member_key in metadata_keys)
+              kept_members = kept_members (kept_members == "" ? "" : ",") member
+          }
+          member = ""
+          continue
+        }
+        member = member character
+      }
+      printf "[{%s}]", kept_members
+    }
+  ' "$DEVCONTAINER_CONFIG"
+}
+
+if [ ! -f "$DEVCONTAINER_CONFIG" ]; then
+  echo "devcontainer labels: $DEVCONTAINER_CONFIG not found" >&2
+  exit 1
+fi
+
+# Match the path ./ide and `devcontainer up` record for this checkout.
+local_folder=$(pwd -P)
+case "$local_folder" in
+  *'
+'*)
+    echo "devcontainer labels: repository path must not contain line breaks" >&2
+    exit 1
+    ;;
+esac
+config_file="$local_folder/$DEVCONTAINER_CONFIG"
+metadata=$(devcontainer_metadata_json)
+
+compose_tmp=""
+cleanup_tmp_file() {
+  [ -n "$compose_tmp" ] && rm -f "$compose_tmp"
+  return 0
+}
+trap cleanup_tmp_file EXIT HUP INT TERM
+
+compose_tmp=$(mktemp "${COMPOSE_DIR}/.compose.devcontainer-labels.XXXXXX")
+printf '%s\n' \
+  '# Written by write-compose-devcontainer-labels for ./not_devcontainer. Do not edit.' \
+  'services:' \
+  '  devcontainer:' \
+  '    labels:' \
+  "      devcontainer.local_folder: $(compose_yaml_quote "$local_folder")" \
+  "      devcontainer.config_file: $(compose_yaml_quote "$config_file")" \
+  "      devcontainer.metadata: $(compose_yaml_quote "$metadata")" >"$compose_tmp"
+mv -f "$compose_tmp" "$COMPOSE_FILE"
+compose_tmp=""

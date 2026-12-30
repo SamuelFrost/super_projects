@@ -36,8 +36,8 @@ Editor arguments:
   ./ide --help shows this launcher's help. --print-uri accepts no flags after
   the optional editor and workspace names.
 
-Start the container with devcontainer up first. ./ide attaches to the
-running container without re-running initializeCommand.
+Start the container with devcontainer up or ./not_devcontainer up -d first.
+./ide attaches to the running container without re-running initializeCommand.
 
 The single .code-workspace file in the repository root is opened by default.
 If there is no workspace file, the container's /workspaces folder is opened.
@@ -345,7 +345,8 @@ if [ "$devcontainer_match_count" -gt 1 ]; then
 	exit 1
 fi
 if [ "$devcontainer_match_count" -eq 0 ]; then
-	printf 'No running devcontainer for this repository. Run devcontainer up before ./ide.\n' >&2
+	printf 'No running devcontainer for this repository. Run devcontainer up or ./not_devcontainer up -d before ./ide.\n' >&2
+	printf 'If it was started by an older ./not_devcontainer, run ./not_devcontainer up -d again to add the Dev Containers labels.\n' >&2
 	exit 1
 fi
 if [ "$is_antigravity_ide" = true ]; then

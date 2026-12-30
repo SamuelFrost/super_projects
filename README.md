@@ -106,6 +106,7 @@ cd super_projects
   ./not_devcontainer up -d
   ./not_devcontainer exec devcontainer bash
   ```
+  `./not_devcontainer` adds the same Dev Containers labels that `devcontainer up` adds (`devcontainer.local_folder`, `devcontainer.config_file`, and `devcontainer.metadata` with the `devcontainer.json` customizations) and runs `postStartCommand` after `up -d`, `start`, or `restart`. `./ide` and the editors' Dev Containers extensions can attach to a container started either way, without installing `@devcontainers/cli` on the host.
 
 To stop: `./not_devcontainer down` or otherwise perform a docker compose down equivalent such as docker desktop's stop button.
 
@@ -126,8 +127,9 @@ Run these commands from within the `super_projects` directory (use WSL on Window
 ./ide antigravity-ide # Antigravity IDE, inside the Dev Container
 ```
 
-Start the container with `devcontainer up` first. `./ide` attaches to the
-running container without re-running `initializeCommand`, opening the
+Start the container with `devcontainer up` or `./not_devcontainer up -d`
+first. `./ide` attaches to the running container without re-running
+`initializeCommand`, opening the
 `.code-workspace` file in this directory (or `/workspaces/` if there isn't
 one). If there are multiple workspace files, specify one:
 `./ide code team.code-workspace`.

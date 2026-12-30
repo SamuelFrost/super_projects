@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use crate::cursor::default_cursor_desktop_dir;
+use crate::gemini::default_gemini_dir;
 use crate::grok::default_grok_dir;
 use crate::hub_db::default_hub_db_path;
 use crate::util::expand_tilde;
@@ -10,23 +12,20 @@ pub struct GlobalArgs {
     pub claude_dir: PathBuf,
     pub codex_dir: PathBuf,
     pub cursor_dir: PathBuf,
+    pub cursor_desktop_dir: PathBuf,
     pub grok_dir: PathBuf,
+    pub gemini_dir: PathBuf,
     pub antigravity_stores: Option<Vec<String>>,
     pub db_path: Option<PathBuf>,
-    pub state_file: Option<PathBuf>,
+    pub config_dir: Option<PathBuf>,
+    pub no_config: bool,
     pub command: Command,
 }
 
 impl GlobalArgs {
-    /// Effective persistence path: explicit `--db` > explicit `--state-file` > default SQLite hub DB.
-    pub fn effective_state_path(&self) -> PathBuf {
-        if let Some(ref db) = self.db_path {
-            return db.clone();
-        }
-        if let Some(ref sf) = self.state_file {
-            return sf.clone();
-        }
-        default_hub_db_path()
+    /// Effective SQLite hub DB path: explicit `--db` or default (`AGENT_CHAT_SYNC_DB` / XDG / `~/.local/share/agent-chat-sync/sync.sqlite`).
+    pub fn effective_db_path(&self) -> PathBuf {
+        self.db_path.clone().unwrap_or_else(default_hub_db_path)
     }
 }
 
@@ -41,19 +40,24 @@ pub enum Command {
 
 #[derive(Debug, Clone)]
 pub struct SyncArgs {
-    pub providers: String,
-    pub direction: String,
     pub from: Option<String>,
     pub to: Option<String>,
     pub mode: Option<String>,
     pub same_family_only: bool,
     pub workspace: Option<String>,
     pub create_projects: bool,
+    pub create_projects_explicit: bool,
     pub allow_mixed_t3_import: bool,
+    pub allow_mixed_t3_import_explicit: bool,
     pub include_empty: bool,
+    pub include_empty_explicit: bool,
     pub refresh_acp_threads: bool,
+    pub refresh_acp_threads_explicit: bool,
     pub acp_import_limit: usize,
     pub time_budget: f64,
+    pub time_budget_explicit: bool,
+    pub wait_for_t3: f64,
+    pub wait_for_t3_explicit: bool,
     pub dry_run: bool,
     pub quiet: bool,
     pub json: bool,
@@ -139,11 +143,12 @@ pub fn default_cursor_dir() -> PathBuf {
 }
 
 fn root_help() -> String {
-    r#"usage: agent-chat-sync [-h] [--db DB_PATH] [--base-dir BASE_DIR]
-                       [--claude-dir CLAUDE_DIR] [--codex-dir CODEX_DIR]
-                       [--cursor-dir CURSOR_DIR] [--grok-dir GROK_DIR]
+    r#"usage: agent-chat-sync [-h] [--db DB_PATH] [--config-dir CONFIG_DIR] [--no-config]
+                       [--base-dir BASE_DIR] [--claude-dir CLAUDE_DIR]
+                       [--codex-dir CODEX_DIR] [--cursor-dir CURSOR_DIR]
+                       [--cursor-desktop-dir CURSOR_DESKTOP_DIR]
+                       [--grok-dir GROK_DIR] [--gemini-dir GEMINI_DIR]
                        [--antigravity-store ANTIGRAVITY_STORE]
-                       [--state-file STATE_FILE]
                        {sync,list,search,show,handoff} ...
 
 Cross-product and same-provider local agent chat synchronization, SQLite lineage/search hub, and handoff CLI.
@@ -152,7 +157,7 @@ Works independently of T3 Code; T3 Code is an optional spoke synced automaticall
 positional arguments:
   {sync,list,search,show,handoff}
     sync                Synchronize chats across installed local agent products (same-family lossless + cross-product conversion)
-    list                List chats across Claude Code, Codex, Grok Build, Cursor, Antigravity stores, and T3 Code
+    list                List chats across Claude Code, Codex, Grok Build, Cursor, Gemini CLI, Antigravity stores, and T3 Code
     search              Search titles, workspaces, and transcripts across all local providers
     show                Render a readable transcript for `<source>:<id>`
     handoff             Seed a new thread in T3 Code or Antigravity from any provider's chat
@@ -160,6 +165,8 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --db DB_PATH          SQLite sync hub DB path (default: ~/.local/share/agent-chat-sync/sync.sqlite)
+  --config-dir DIR      Directory containing agent-chat-sync.config.yaml and sync-targets.yaml (default: $AGENT_CHAT_SYNC_CONFIG_DIR or ./.devcontainer/config/agent-chat-sync; falls back to syncing all installed stores two-way when absent)
+  --no-config           Ignore auto-discovered .devcontainer/config/agent-chat-sync configuration
   --base-dir BASE_DIR   Optional T3 Code base dir (default: ~/.t3)
   --claude-dir CLAUDE_DIR
                         Claude Code dir (default: ~/.claude)
@@ -167,46 +174,46 @@ options:
                         Codex dir (default: ~/.codex)
   --cursor-dir CURSOR_DIR
                         Cursor config/data dir (default: ~/.cursor)
+  --cursor-desktop-dir CURSOR_DESKTOP_DIR
+                        Cursor Desktop profile dir (default: ~/.config/Cursor)
   --grok-dir GROK_DIR   Grok Build CLI dir (default: $GROK_HOME or ~/.grok)
+  --gemini-dir GEMINI_DIR
+                        Gemini CLI dir (default: $GEMINI_CLI_HOME or ~/.gemini)
   --antigravity-store ANTIGRAVITY_STORE
                         Explicit Antigravity store in label=path format (repeatable; overrides auto-discovery)
-  --state-file STATE_FILE
-                        Legacy alias for --db (supports .sqlite/.db or legacy .json state paths)
 "#
     .to_string()
 }
 
 fn subcommand_help(cmd: &str) -> String {
     match cmd {
-        "sync" => r#"usage: agent-chat-sync sync [-h] [--from STORES] [--to STORES]
+        "sync" => r#"usage: agent-chat-sync sync [-h] [--config-dir DIR] [--no-config]
+                            [--from STORES] [--to STORES]
                             [--mode {two-way,one-way}] [--same-family-only]
-                            [--providers PROVIDERS]
-                            [--direction {two-way,to-t3,from-t3}]
-                            [--workspace WORKSPACE] [--create-projects]
+                            [--workspace WORKSPACE] [--create-projects | --no-create-projects]
                             [--allow-mixed-t3-import] [--include-empty]
                             [--refresh-acp-threads]
                             [--acp-import-limit ACP_IMPORT_LIMIT]
-                            [--time-budget TIME_BUDGET]
+                            [--time-budget TIME_BUDGET] [--wait-for-t3 SECONDS]
                             [--dry-run] [--quiet] [--json]
 
 options:
   -h, --help            show this help message and exit
-  --from STORES         Comma-separated source stores/products (all, claude, codex, grok, cursor, cursor-cli, cursor-acp, antigravity, antigravity-ide, antigravity-cli, t3)
+  --from STORES         Comma-separated source stores/products (all, claude, codex, grok, cursor, cursor-cli, cursor-acp, cursor-ide, cursor-sdk, cursor-desktop, antigravity, antigravity-ide, antigravity-cli, gemini, t3)
   --to STORES           Comma-separated destination stores/products (defaults to all installed products)
   --mode {two-way,one-way}
                         Sync mode (defaults to two-way when --from/--to match or are omitted; one-way when explicit distinct --from and --to are given)
   --same-family-only    Only run same-family lossless sync (Antigravity stores, Cursor CLI/ACP, T3 imports) without cross-product conversion
-  --providers PROVIDERS Legacy alias scoping stores/providers (all, t3-native, claude, codex, grok, cursor, antigravity, t3)
-  --direction {two-way,to-t3,from-t3}
-                        Legacy T3 direction filter: two-way (default), to-t3, or from-t3
   --workspace WORKSPACE Optional workspace path filter (for example /workspaces)
   --create-projects     Register scanned projects in T3 via `t3 project add` (when T3 is running)
+  --no-create-projects  Disable automatic T3 project registration even when enabled in config
   --allow-mixed-t3-import
                         Allow T3 agentSessions.import on mixed-provider projects
   --include-empty       Include 0-step/0-turn untitled stub conversations
   --refresh-acp-threads Opt in to deleting and re-importing idle out-of-date ACP threads in T3
   --acp-import-limit N  Optional cap on ACP sessions imported per provider per run (0 for all)
   --time-budget SECONDS Optional soft time budget in seconds; stops cleanly before starting new imports (0 for unlimited)
+  --wait-for-t3 SECONDS Wait up to N seconds for local T3 Code server to listen before running T3 imports
   --dry-run             Preview sync actions without writing changes
   --quiet               Print a concise one-line summary
   --json                Emit JSON output
@@ -217,7 +224,7 @@ options:
 
 options:
   -h, --help            show this help message and exit
-  --source SOURCE       Filter: all, grok, claude, codex, antigravity, antigravity-ide, antigravity-cli, cursor, cursor-cli, cursor-acp, cursor-sdk, cursor-transcripts, t3
+  --source SOURCE       Filter: all, grok, gemini, claude, codex, antigravity, antigravity-ide, antigravity-cli, cursor, cursor-cli, cursor-acp, cursor-sdk, cursor-transcripts, cursor-desktop, t3
   --limit LIMIT         Max items to show (0 for all, default: 25)
   --include-empty       Include 0-step untitled conversations
   --json                Emit JSON output
@@ -314,10 +321,13 @@ where
     let mut claude_dir = default_claude_dir();
     let mut codex_dir = default_codex_dir();
     let mut cursor_dir = default_cursor_dir();
+    let mut cursor_desktop_dir = default_cursor_desktop_dir();
     let mut grok_dir = default_grok_dir();
+    let mut gemini_dir = default_gemini_dir();
     let mut ag_stores: Vec<String> = Vec::new();
     let mut db_path: Option<PathBuf> = None;
-    let mut state_file: Option<PathBuf> = None;
+    let mut config_dir: Option<PathBuf> = None;
+    let mut no_config = false;
 
     let mut i = 0usize;
     let mut subcmd: Option<String> = None;
@@ -327,13 +337,15 @@ where
         matches!(
             name,
             "--db"
+                | "--config-dir"
                 | "--base-dir"
                 | "--claude-dir"
                 | "--codex-dir"
                 | "--cursor-dir"
+                | "--cursor-desktop-dir"
                 | "--grok-dir"
+                | "--gemini-dir"
                 | "--antigravity-store"
-                | "--state-file"
         )
     };
 
@@ -344,17 +356,21 @@ where
             if a == "-h" || a == "--help" {
                 return Ok(ParseOutcome::Help(root_help()));
             }
-            if is_global_flag(name) {
+            if a == "--no-config" {
+                no_config = true;
+            } else if is_global_flag(name) {
                 let (flag, val) = split_flag_value(a, &args, &mut i)?;
                 match flag {
                     "--db" => db_path = Some(expand_tilde(&val)),
+                    "--config-dir" => config_dir = Some(expand_tilde(&val)),
                     "--base-dir" => base_dir = expand_tilde(&val),
                     "--claude-dir" => claude_dir = expand_tilde(&val),
                     "--codex-dir" => codex_dir = expand_tilde(&val),
                     "--cursor-dir" => cursor_dir = expand_tilde(&val),
+                    "--cursor-desktop-dir" => cursor_desktop_dir = expand_tilde(&val),
                     "--grok-dir" => grok_dir = expand_tilde(&val),
+                    "--gemini-dir" => gemini_dir = expand_tilde(&val),
                     "--antigravity-store" => ag_stores.push(val),
-                    "--state-file" => state_file = Some(expand_tilde(&val)),
                     _ => unreachable!(),
                 }
             } else if a.starts_with('-') {
@@ -387,17 +403,21 @@ where
             return Ok(ParseOutcome::Help(subcommand_help(&cmd_name)));
         }
         let name = a.split('=').next().unwrap_or("");
-        if is_global_flag(name) {
+        if a == "--no-config" {
+            no_config = true;
+        } else if is_global_flag(name) {
             let (flag, val) = split_flag_value(a, &sub_args, &mut j)?;
             match flag {
                 "--db" => db_path = Some(expand_tilde(&val)),
+                "--config-dir" => config_dir = Some(expand_tilde(&val)),
                 "--base-dir" => base_dir = expand_tilde(&val),
                 "--claude-dir" => claude_dir = expand_tilde(&val),
                 "--codex-dir" => codex_dir = expand_tilde(&val),
                 "--cursor-dir" => cursor_dir = expand_tilde(&val),
+                "--cursor-desktop-dir" => cursor_desktop_dir = expand_tilde(&val),
                 "--grok-dir" => grok_dir = expand_tilde(&val),
+                "--gemini-dir" => gemini_dir = expand_tilde(&val),
                 "--antigravity-store" => ag_stores.push(val),
-                "--state-file" => state_file = Some(expand_tilde(&val)),
                 _ => unreachable!(),
             }
         } else {
@@ -420,33 +440,41 @@ where
         claude_dir,
         codex_dir,
         cursor_dir,
+        cursor_desktop_dir,
         grok_dir,
+        gemini_dir,
         antigravity_stores: if ag_stores.is_empty() {
             None
         } else {
             Some(ag_stores)
         },
         db_path,
-        state_file,
+        config_dir,
+        no_config,
         command,
     })))
 }
 
 fn parse_sync_args(args: &[String]) -> Result<Command, String> {
     let mut out = SyncArgs {
-        providers: "all".to_string(),
-        direction: "two-way".to_string(),
         from: None,
         to: None,
         mode: None,
         same_family_only: false,
         workspace: None,
         create_projects: false,
+        create_projects_explicit: false,
         allow_mixed_t3_import: false,
+        allow_mixed_t3_import_explicit: false,
         include_empty: false,
+        include_empty_explicit: false,
         refresh_acp_threads: false,
+        refresh_acp_threads_explicit: false,
         acp_import_limit: 0,
         time_budget: 0.0,
+        time_budget_explicit: false,
+        wait_for_t3: 0.0,
+        wait_for_t3_explicit: false,
         dry_run: false,
         quiet: false,
         json: false,
@@ -474,19 +502,6 @@ fn parse_sync_args(args: &[String]) -> Result<Command, String> {
                 out.mode = Some(v);
             }
             "--same-family-only" => out.same_family_only = true,
-            "--providers" => {
-                let (_, v) = split_flag_value(a, args, &mut i)?;
-                out.providers = v;
-            }
-            "--direction" => {
-                let (_, v) = split_flag_value(a, args, &mut i)?;
-                if !matches!(v.as_str(), "two-way" | "to-t3" | "from-t3") {
-                    return Err(format!(
-                        "invalid choice for --direction: {v:?} (choose from 'two-way', 'to-t3', 'from-t3')"
-                    ));
-                }
-                out.direction = v;
-            }
             "--workspace" => {
                 let (_, v) = split_flag_value(a, args, &mut i)?;
                 out.workspace = Some(v);
@@ -498,11 +513,33 @@ fn parse_sync_args(args: &[String]) -> Result<Command, String> {
             "--time-budget" => {
                 let (flag, v) = split_flag_value(a, args, &mut i)?;
                 out.time_budget = parse_f64_nonneg(flag, &v)?;
+                out.time_budget_explicit = true;
             }
-            "--create-projects" => out.create_projects = true,
-            "--allow-mixed-t3-import" => out.allow_mixed_t3_import = true,
-            "--include-empty" => out.include_empty = true,
-            "--refresh-acp-threads" => out.refresh_acp_threads = true,
+            "--wait-for-t3" => {
+                let (flag, v) = split_flag_value(a, args, &mut i)?;
+                out.wait_for_t3 = parse_f64_nonneg(flag, &v)?;
+                out.wait_for_t3_explicit = true;
+            }
+            "--create-projects" => {
+                out.create_projects = true;
+                out.create_projects_explicit = true;
+            }
+            "--no-create-projects" => {
+                out.create_projects = false;
+                out.create_projects_explicit = true;
+            }
+            "--allow-mixed-t3-import" => {
+                out.allow_mixed_t3_import = true;
+                out.allow_mixed_t3_import_explicit = true;
+            }
+            "--include-empty" => {
+                out.include_empty = true;
+                out.include_empty_explicit = true;
+            }
+            "--refresh-acp-threads" => {
+                out.refresh_acp_threads = true;
+                out.refresh_acp_threads_explicit = true;
+            }
             "--dry-run" => out.dry_run = true,
             "--quiet" => out.quiet = true,
             "--json" => out.json = true,

@@ -274,6 +274,8 @@ pub struct NativeSyncOptions<'a> {
     pub workspace_filter: Option<&'a str>,
     pub dry_run: bool,
     pub hub_db_path: Option<&'a Path>,
+    pub direct_t3_families: &'a HashSet<&'a str>,
+    pub matrix: Option<&'a crate::config::SyncTargetMatrix>,
 }
 
 /// Run T3 Code's native `agentSessions.scan` and `agentSessions.import` RPCs (Claude, Codex),
@@ -411,15 +413,22 @@ pub fn sync_t3_native_providers(
         BTreeMap::new();
 
     for sess in &local_recent {
+        let store_id = if sess.driver == "claudeAgent" {
+            "claude"
+        } else {
+            "codex"
+        };
         if let Some(ref hub) = hub_opt {
-            let store_id = if sess.driver == "claudeAgent" {
-                "claude"
-            } else {
-                "codex"
-            };
-            if hub.should_skip_t3_import_for_copy(store_id, &sess.session_id) {
+            if hub.should_skip_t3_import_for_copy_with_policy(
+                store_id,
+                &sess.session_id,
+                opts.direct_t3_families,
+                opts.matrix,
+            ) {
                 continue;
             }
+        } else if opts.matrix.is_some_and(|m| !m.allows(store_id, "t3")) {
+            continue;
         }
         if sess.cwd.is_empty() {
             needs_rpc = true;
@@ -809,9 +818,15 @@ pub fn sync_t3_native_providers(
                 else {
                     continue;
                 };
-                let duplicate = copy.sync_kind == "converted"
-                    && (claimed_logicals.contains(&copy.logical_id)
-                        || hub.should_skip_t3_import_for_copy(store_id, &pinfo.native_id));
+                let skip_for_policy = hub.should_skip_t3_import_for_copy_with_policy(
+                    store_id,
+                    &pinfo.native_id,
+                    opts.direct_t3_families,
+                    opts.matrix,
+                );
+                let duplicate = skip_for_policy
+                    || (copy.sync_kind == "converted"
+                        && claimed_logicals.contains(&copy.logical_id));
                 if duplicate {
                     if session
                         .call(

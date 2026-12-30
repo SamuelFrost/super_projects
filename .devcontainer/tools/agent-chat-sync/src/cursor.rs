@@ -1568,6 +1568,8 @@ pub struct CursorT3ImportOptions<'a> {
     pub workspace_filter: Option<&'a str>,
     pub dry_run: bool,
     pub limit: usize,
+    pub direct_t3_families: &'a HashSet<&'a str>,
+    pub matrix: Option<&'a crate::config::SyncTargetMatrix>,
 }
 
 #[derive(Debug, Clone)]
@@ -2093,6 +2095,39 @@ pub fn sync_t3_cursor_acp_sessions(
             .then_with(|| a.session_id.cmp(&b.session_id))
     });
 
+    let hub_ro_pre = if state_file.is_file() {
+        crate::hub_db::HubDb::open_readonly(state_file).ok()
+    } else {
+        None
+    };
+    let should_skip_cur_t3 = |sid: &str, hub_opt: Option<&crate::hub_db::HubDb>| -> bool {
+        if let Some(hub) = hub_opt {
+            hub.should_skip_t3_import_for_copy_with_policy(
+                "cursor-acp",
+                sid,
+                opts.direct_t3_families,
+                opts.matrix,
+            ) || hub.should_skip_t3_import_for_copy_with_policy(
+                "cursor-cli",
+                sid,
+                opts.direct_t3_families,
+                opts.matrix,
+            )
+        } else {
+            opts.matrix
+                .is_some_and(|m| !m.allows("cursor-acp", "t3") && !m.allows("cursor-cli", "t3"))
+        }
+    };
+    work_queue.retain(|item| {
+        if should_skip_cur_t3(&item.session_id, hub_ro_pre.as_ref()) {
+            already_imported += 1;
+            false
+        } else {
+            true
+        }
+    });
+    drop(hub_ro_pre);
+
     // FAST PATH: skip RPC completely when nothing needs importing or dry-run.
     if work_queue.is_empty() || opts.dry_run {
         for item in &work_queue {
@@ -2216,9 +2251,8 @@ pub fn sync_t3_cursor_acp_sessions(
     let mut imported_so_far = 0usize;
     let mut deferred_count = 0usize;
     let mut stop_msg: Option<String> = None;
-    let hub_db_path = crate::hub_db::resolve_hub_db_path(state_file);
-    let hub_ro = if hub_db_path.is_file() {
-        crate::hub_db::HubDb::open_readonly(&hub_db_path).ok()
+    let hub_ro = if state_file.is_file() {
+        crate::hub_db::HubDb::open_readonly(state_file).ok()
     } else {
         None
     };
@@ -2227,10 +2261,7 @@ pub fn sync_t3_cursor_acp_sessions(
         if !usable_instances.contains(&item.inst_id) {
             continue;
         }
-        if let Some(ref hub) = hub_ro
-            && (hub.should_skip_t3_import_for_copy("cursor-acp", &item.session_id)
-                || hub.should_skip_t3_import_for_copy("cursor-cli", &item.session_id))
-        {
+        if should_skip_cur_t3(&item.session_id, hub_ro.as_ref()) {
             already_imported += 1;
             continue;
         }
@@ -2388,6 +2419,21 @@ pub fn sync_t3_cursor_acp_sessions(
                         );
                         state_dirty = true;
                     }
+                    if let Ok(hub_rw) = crate::hub_db::HubDb::open(state_file)
+                        && let Ok(Some(copy)) = hub_rw
+                            .find_copy_by_store_native("cursor-acp", &item.session_id)
+                            .or_else(|_| {
+                                hub_rw.find_copy_by_store_native("cursor-cli", &item.session_id)
+                            })
+                    {
+                        let _ = hub_rw.record_t3_dedup(&crate::hub_db::T3DedupDecision {
+                            logical_id: copy.logical_id,
+                            preferred_store_id: copy.store_id,
+                            preferred_native_id: copy.native_id,
+                            t3_thread_id: tid.clone(),
+                            updated_at: crate::hub_db::HubDb::now_iso(),
+                        });
+                    }
                 } else {
                     already_imported += 1;
                 }
@@ -2444,4 +2490,468 @@ pub fn sync_t3_cursor_acp_sessions(
         failed,
         warnings,
     ))
+}
+
+// ============================================================================
+// Cursor IDE (agent-transcripts), Cursor SDK, and Cursor Desktop (state.vscdb)
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub struct CursorDesktopSession {
+    pub composer_id: String,
+    pub title: String,
+    pub title_is_explicit: bool,
+    pub workspace_path: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub updated_epoch: f64,
+    pub turns: Vec<(String, String, String)>, // (role, text, timestamp)
+    pub native_sha256: String,
+}
+
+pub fn default_cursor_desktop_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("CURSOR_DESKTOP_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    default_home().join(".config").join("Cursor")
+}
+
+pub fn has_cursor_ide_transcripts(cursor_dir: &Path) -> bool {
+    let projects = cursor_dir.join("projects");
+    let Ok(entries) = fs::read_dir(&projects) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .any(|e| e.path().join("agent-transcripts").is_dir())
+}
+
+pub fn has_cursor_sdk_stores(cursor_dir: &Path) -> bool {
+    let projects = cursor_dir.join("projects");
+    let Ok(entries) = fs::read_dir(&projects) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .any(|e| e.path().join("sdk-agent-store").is_dir())
+}
+
+pub fn has_cursor_desktop_db(cursor_desktop_dir: &Path) -> bool {
+    cursor_desktop_dir
+        .join("User")
+        .join("globalStorage")
+        .join("state.vscdb")
+        .is_file()
+}
+
+fn percent_decode_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(b) = u8::from_str_radix(hex_str, 16)
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_cursor_workspace_uri(uri: &str, is_workspace_file: bool) -> Option<String> {
+    let trimmed = uri.trim();
+    let path_str = if let Some(p) = file_uri_to_path(trimmed) {
+        p
+    } else if let Some(rest) = trimmed.strip_prefix("vscode-remote://") {
+        let idx = rest.find('/')?;
+        percent_decode_path(&rest[idx..])
+    } else if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else {
+        return None;
+    };
+    if path_str.is_empty() {
+        return None;
+    }
+    if is_workspace_file || path_str.ends_with(".code-workspace") {
+        Path::new(&path_str)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+    } else {
+        Some(path_str)
+    }
+}
+
+pub fn build_cursor_desktop_workspace_map(cursor_desktop_dir: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let ws_root = cursor_desktop_dir.join("User").join("workspaceStorage");
+    let Ok(entries) = fs::read_dir(&ws_root) else {
+        return map;
+    };
+    for entry in entries.flatten() {
+        let ws_id = entry.file_name().to_string_lossy().into_owned();
+        let wj = entry.path().join("workspace.json");
+        let Ok(text) = fs::read_to_string(&wj) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if let Some(folder) = val.get("folder").and_then(Value::as_str)
+            && let Some(p) = parse_cursor_workspace_uri(folder, false)
+        {
+            map.insert(ws_id, p);
+        } else if let Some(ws) = val.get("workspace").and_then(Value::as_str)
+            && let Some(p) = parse_cursor_workspace_uri(ws, true)
+        {
+            map.insert(ws_id, p);
+        }
+    }
+    map
+}
+
+/// Read human-assigned composer titles and workspace paths from Cursor Desktop `state.vscdb`
+/// (`composerId -> (title, workspace_path)`).
+pub fn read_cursor_desktop_header_meta(
+    cursor_desktop_dir: &Path,
+) -> HashMap<String, (Option<String>, Option<String>)> {
+    let mut out = HashMap::new();
+    let db_path = cursor_desktop_dir
+        .join("User")
+        .join("globalStorage")
+        .join("state.vscdb");
+    if !db_path.is_file() {
+        return out;
+    }
+    let Ok(con) = open_sqlite_ro(&db_path) else {
+        return out;
+    };
+    let ws_map = build_cursor_desktop_workspace_map(cursor_desktop_dir);
+    let Ok(mut stmt) = con.prepare(
+        "SELECT composerId, workspaceId, value FROM composerHeaders WHERE COALESCE(isSubagent, 0) = 0",
+    ) else {
+        return out;
+    };
+    let Ok(rows) = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    }) else {
+        return out;
+    };
+    for (cid, ws_id_opt, val_opt) in rows.flatten() {
+        let title = val_opt
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .and_then(|val| {
+                val.get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .map(ToString::to_string)
+            })
+            .filter(|s| !s.is_empty())
+            .map(|s| summarize_one_line(&s, 140));
+        let ws = ws_id_opt.and_then(|wid| ws_map.get(&wid).cloned());
+        if title.is_some() || ws.is_some() {
+            out.insert(cid, (title, ws));
+        }
+    }
+    out
+}
+
+/// Read human-assigned composer titles from Cursor Desktop `state.vscdb` (`composerId -> title`).
+pub fn read_cursor_desktop_titles(cursor_desktop_dir: &Path) -> HashMap<String, String> {
+    read_cursor_desktop_header_meta(cursor_desktop_dir)
+        .into_iter()
+        .filter_map(|(cid, (title_opt, _))| title_opt.map(|t| (cid, t)))
+        .collect()
+}
+
+/// Read non-subagent Cursor Desktop IDE conversations from
+/// `~/.config/Cursor/User/globalStorage/state.vscdb` (`composerHeaders` + `cursorDiskKV`).
+pub fn discover_cursor_desktop_sessions(cursor_desktop_dir: &Path) -> Vec<CursorDesktopSession> {
+    let db_path = cursor_desktop_dir
+        .join("User")
+        .join("globalStorage")
+        .join("state.vscdb");
+    if !db_path.is_file() {
+        return Vec::new();
+    }
+    let Ok(con) = open_sqlite_ro(&db_path) else {
+        return Vec::new();
+    };
+    let has_kv: bool = con
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cursorDiskKV'",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+    if !has_kv {
+        return Vec::new();
+    }
+
+    let ws_map = build_cursor_desktop_workspace_map(cursor_desktop_dir);
+    let db_mtime = file_mtime_secs(&db_path).unwrap_or(0.0);
+
+    #[derive(Default)]
+    struct HeaderMeta {
+        workspace_id: String,
+        created_ms: Option<i64>,
+        updated_ms: Option<i64>,
+        name: String,
+        is_subagent: bool,
+    }
+    let mut headers: BTreeMap<String, HeaderMeta> = BTreeMap::new();
+
+    if let Ok(mut stmt) = con.prepare(
+        "SELECT composerId, workspaceId, createdAt, lastUpdatedAt, COALESCE(isSubagent, 0), value
+         FROM composerHeaders",
+    ) && let Ok(rows) = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, Option<i64>>(2)?,
+            r.get::<_, Option<i64>>(3)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, Option<String>>(5)?,
+        ))
+    }) {
+        for (cid, ws_id, c_ms, u_ms, is_sub, val_opt) in rows.flatten() {
+            if cid.is_empty() || cid == "empty-state-draft" {
+                continue;
+            }
+            let mut name = String::new();
+            let mut sub = is_sub != 0;
+            if let Some(raw) = val_opt
+                && let Ok(v) = serde_json::from_str::<Value>(&raw)
+            {
+                if let Some(n) = v.get("name").and_then(Value::as_str) {
+                    name = n.trim().to_string();
+                }
+                if v.get("isSubagent")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    sub = true;
+                }
+            }
+            headers.insert(
+                cid,
+                HeaderMeta {
+                    workspace_id: ws_id.unwrap_or_default(),
+                    created_ms: c_ms,
+                    updated_ms: u_ms,
+                    name,
+                    is_subagent: sub,
+                },
+            );
+        }
+    }
+
+    // Group bubbles by composerId in one single read-only scan of `bubbleId:*`.
+    #[derive(Clone)]
+    struct RawBubble {
+        root_bubble_id: String,
+        sub_order: i64,
+        bubble_type: i64,
+        created_at: String,
+        text: String,
+        key: String,
+    }
+    let mut bubbles_by_cid: HashMap<String, Vec<RawBubble>> = HashMap::new();
+    if let Ok(mut stmt) =
+        con.prepare("SELECT key, value FROM cursorDiskKV WHERE key LIKE 'bubbleId:%'")
+        && let Ok(rows) = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })
+    {
+        for (key, val_opt) in rows.flatten() {
+            let Some(rest) = key.strip_prefix("bubbleId:") else {
+                continue;
+            };
+            let Some((cid, bubble_suffix)) = rest.split_once(':') else {
+                continue;
+            };
+            if cid.is_empty() || cid == "empty-state-draft" {
+                continue;
+            }
+            // Skip tool-call detail rows (`.../t:...`) — keep user bubbles (`<uuid>`) and step bubbles (`<uuid>/s:<n>`).
+            if bubble_suffix.contains("/t:") {
+                continue;
+            }
+            let (root_bid, sub_order) =
+                if let Some((rb, step_part)) = bubble_suffix.split_once("/s:") {
+                    let ord = step_part.parse::<i64>().unwrap_or(0) + 1;
+                    (rb.to_string(), ord)
+                } else {
+                    (bubble_suffix.to_string(), 0)
+                };
+            let Some(raw) = val_opt else {
+                continue;
+            };
+            let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let bubble_type = v.get("type").and_then(Value::as_i64).unwrap_or(0);
+            if bubble_type != 1 && bubble_type != 2 {
+                continue;
+            }
+            let raw_text = v
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let text = if bubble_type == 1 {
+                clean_cursor_user_text(&raw_text)
+            } else {
+                raw_text
+            };
+            if text.is_empty() {
+                continue;
+            }
+            let created_at = v
+                .get("createdAt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            bubbles_by_cid
+                .entry(cid.to_string())
+                .or_default()
+                .push(RawBubble {
+                    root_bubble_id: root_bid,
+                    sub_order,
+                    bubble_type,
+                    created_at,
+                    text,
+                    key,
+                });
+        }
+    }
+
+    let mut out = Vec::new();
+    for (cid, mut bubbles) in bubbles_by_cid {
+        let meta = headers.get(&cid);
+        if meta.is_some_and(|m| m.is_subagent) {
+            continue;
+        }
+        if bubbles.is_empty() {
+            continue;
+        }
+
+        // Group each root bubble's timestamp (using earliest createdAt among its entries) so
+        // user bubble (sub_order 0) precedes its assistant steps (sub_order 1, 2, ...).
+        let mut root_ts: HashMap<String, String> = HashMap::new();
+        for b in &bubbles {
+            if !b.created_at.is_empty() {
+                root_ts
+                    .entry(b.root_bubble_id.clone())
+                    .and_modify(|prev| {
+                        if b.created_at < *prev {
+                            *prev = b.created_at.clone();
+                        }
+                    })
+                    .or_insert_with(|| b.created_at.clone());
+            }
+        }
+        bubbles.sort_by(|a, b| {
+            let ta = root_ts
+                .get(&a.root_bubble_id)
+                .map(String::as_str)
+                .unwrap_or("");
+            let tb = root_ts
+                .get(&b.root_bubble_id)
+                .map(String::as_str)
+                .unwrap_or("");
+            ta.cmp(tb)
+                .then_with(|| a.root_bubble_id.cmp(&b.root_bubble_id))
+                .then_with(|| a.sub_order.cmp(&b.sub_order))
+                .then_with(|| a.key.cmp(&b.key))
+        });
+
+        let mut sig_hasher = Sha256::new();
+        let mut turns = Vec::with_capacity(bubbles.len());
+        let mut first_ts = String::new();
+        let mut last_ts = String::new();
+        for b in bubbles {
+            let role = if b.bubble_type == 1 {
+                "user"
+            } else {
+                "assistant"
+            };
+            if first_ts.is_empty() && !b.created_at.is_empty() {
+                first_ts = b.created_at.clone();
+            }
+            if !b.created_at.is_empty() {
+                last_ts = b.created_at.clone();
+            }
+            sig_hasher.update(role.as_bytes());
+            sig_hasher.update(b"\n");
+            sig_hasher.update(b.text.as_bytes());
+            sig_hasher.update(b"\n");
+            turns.push((role.to_string(), b.text, b.created_at));
+        }
+
+        let workspace_path = meta
+            .and_then(|m| ws_map.get(&m.workspace_id))
+            .cloned()
+            .unwrap_or_default();
+        let explicit_name = meta.map(|m| m.name.as_str()).unwrap_or("").trim();
+        let title_is_explicit = !explicit_name.is_empty();
+        let title = if title_is_explicit {
+            summarize_one_line(explicit_name, 140)
+        } else {
+            turns
+                .iter()
+                .find(|(r, _, _)| r == "user")
+                .map(|(_, t, _)| summarize_one_line(t, 80))
+                .unwrap_or_else(|| "(untitled)".to_string())
+        };
+
+        let created_epoch = meta
+            .and_then(|m| m.created_ms)
+            .filter(|&ms| ms > 0)
+            .map(|ms| (ms as f64) / 1000.0);
+        let updated_epoch = meta
+            .and_then(|m| m.updated_ms.or(m.created_ms))
+            .filter(|&ms| ms > 0)
+            .map(|ms| (ms as f64) / 1000.0)
+            .or_else(|| crate::util::parse_iso_epoch(Some(&last_ts)))
+            .unwrap_or(db_mtime);
+        let created_at = if !first_ts.is_empty() {
+            first_ts
+        } else if let Some(ce) = created_epoch {
+            iso_from_mtime(ce)
+        } else {
+            iso_from_mtime(updated_epoch)
+        };
+        let updated_at = if !last_ts.is_empty() {
+            last_ts
+        } else {
+            iso_from_mtime(updated_epoch)
+        };
+
+        out.push(CursorDesktopSession {
+            composer_id: cid,
+            title,
+            title_is_explicit,
+            workspace_path,
+            created_at,
+            updated_at,
+            updated_epoch,
+            turns,
+            native_sha256: hex_encode(&sig_hasher.finalize()),
+        });
+    }
+    out.sort_by(|a, b| a.composer_id.cmp(&b.composer_id));
+    out
 }

@@ -1967,8 +1967,13 @@ fn test_e2e_acp_import_dedupe_priority_time_budget_and_sigterm() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -2004,8 +2009,13 @@ fn test_e2e_acp_import_dedupe_priority_time_budget_and_sigterm() {
                 "--base-dir",
                 &base_dir.to_string_lossy(),
                 "sync",
-                "--providers",
+                "--from",
                 "antigravity",
+                "--to",
+                "t3",
+                "--mode",
+                "two-way",
+                "--same-family-only",
                 "--json",
             ])
             .output()
@@ -2071,8 +2081,13 @@ fn test_e2e_acp_import_dedupe_priority_time_budget_and_sigterm() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .stdout(std::process::Stdio::piped())
@@ -2115,8 +2130,13 @@ fn test_e2e_acp_import_dedupe_priority_time_budget_and_sigterm() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -2155,8 +2175,13 @@ fn test_e2e_acp_import_dedupe_priority_time_budget_and_sigterm() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--time-budget",
             "0.9",
             "--json",
@@ -2185,8 +2210,13 @@ fn test_e2e_acp_import_dedupe_priority_time_budget_and_sigterm() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -2363,8 +2393,13 @@ fn test_e2e_cursor_acp_import_dedupe_empty_skip_and_steady_state() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "cursor",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -2390,8 +2425,13 @@ fn test_e2e_cursor_acp_import_dedupe_empty_skip_and_steady_state() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "cursor",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -2490,8 +2530,13 @@ fn test_e2e_t3_native_fast_precheck_rpc_import_and_mixed_guard() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "claude",
+            "--to",
+            "t3",
+            "--mode",
+            "one-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -2524,8 +2569,13 @@ fn test_e2e_t3_native_fast_precheck_rpc_import_and_mixed_guard() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "claude",
+            "--to",
+            "t3",
+            "--mode",
+            "one-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -2555,8 +2605,13 @@ fn test_e2e_t3_native_fast_precheck_rpc_import_and_mixed_guard() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "claude",
+            "--to",
+            "t3",
+            "--mode",
+            "one-way",
+            "--same-family-only",
             "--allow-mixed-t3-import",
             "--json",
         ])
@@ -2708,13 +2763,13 @@ fn test_dry_run_makes_zero_mutations_across_all_providers() {
         std::env::var("PATH").unwrap_or_default()
     );
 
-    let state_file = tmp.path().join("dry-state.json");
+    let hub_db = tmp.path().join("dry-state.sqlite");
     let out = hermetic_bin_cmd(bin, &fake_home, &path_env)
         .args([
             "--base-dir",
             &base_dir.to_string_lossy(),
-            "--state-file",
-            &state_file.to_string_lossy(),
+            "--db",
+            &hub_db.to_string_lossy(),
             "sync",
             "--dry-run",
             "--json",
@@ -2744,7 +2799,7 @@ fn test_dry_run_makes_zero_mutations_across_all_providers() {
     );
 
     // Zero filesystem, state, or RPC side effects!
-    assert!(!state_file.exists(), "dry-run must not write state.json");
+    assert!(!hub_db.exists(), "dry-run must not write sync.sqlite");
     assert_eq!(list_ag_db_stems(&ide_root), vec!["dry-ide-1".to_string()]);
     assert_eq!(list_ag_db_stems(&cli_root), vec!["dry-cli-1".to_string()]);
     assert!(list_cursor_acp_sids(&cursor_dir).is_empty());
@@ -2990,8 +3045,12 @@ fn test_concurrent_sync_invocations_serialize_with_zero_duplicates() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity,cursor",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
             "--same-family-only",
             "--json",
         ])
@@ -3004,8 +3063,12 @@ fn test_concurrent_sync_invocations_serialize_with_zero_duplicates() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity,cursor",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
             "--same-family-only",
             "--json",
         ])
@@ -3160,8 +3223,13 @@ fn test_e2e_acp_refresh_flag_and_running_thread_protection() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -3188,8 +3256,13 @@ fn test_e2e_acp_refresh_flag_and_running_thread_protection() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--refresh-acp-threads",
             "--json",
         ])
@@ -3214,8 +3287,13 @@ fn test_e2e_acp_refresh_flag_and_running_thread_protection() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--refresh-acp-threads",
             "--json",
         ])
@@ -3239,8 +3317,13 @@ fn test_e2e_acp_refresh_flag_and_running_thread_protection() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--refresh-acp-threads",
             "--json",
         ])
@@ -3399,8 +3482,13 @@ fn test_e2e_antigravity_ide_continuation_of_t3_handoff_thread_forks_into_two_t3_
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -3447,8 +3535,13 @@ fn test_e2e_antigravity_ide_continuation_of_t3_handoff_thread_forks_into_two_t3_
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -3501,8 +3594,13 @@ fn test_e2e_antigravity_ide_continuation_of_t3_handoff_thread_forks_into_two_t3_
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -3528,8 +3626,13 @@ fn test_e2e_antigravity_ide_continuation_of_t3_handoff_thread_forks_into_two_t3_
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -3558,8 +3661,13 @@ fn test_e2e_antigravity_ide_continuation_of_t3_handoff_thread_forks_into_two_t3_
                 "--base-dir",
                 &base_dir.to_string_lossy(),
                 "sync",
-                "--providers",
+                "--from",
                 "antigravity",
+                "--to",
+                "t3",
+                "--mode",
+                "two-way",
+                "--same-family-only",
                 "--json",
             ])
             .output()
@@ -3702,8 +3810,13 @@ fn test_e2e_cursor_cli_continuation_of_t3_handoff_thread_forks_into_two_t3_threa
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "cursor",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -3732,8 +3845,13 @@ fn test_e2e_cursor_cli_continuation_of_t3_handoff_thread_forks_into_two_t3_threa
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "cursor",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -3765,8 +3883,13 @@ fn test_e2e_cursor_cli_continuation_of_t3_handoff_thread_forks_into_two_t3_threa
                 "--base-dir",
                 &base_dir.to_string_lossy(),
                 "sync",
-                "--providers",
+                "--from",
                 "cursor",
+                "--to",
+                "t3",
+                "--mode",
+                "two-way",
+                "--same-family-only",
                 "--json",
             ])
             .output()
@@ -4277,8 +4400,13 @@ fn test_e2e_antigravity_fused_ide_divergence_recovery_and_no_duplicates_of_dupli
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -4374,8 +4502,13 @@ fn test_e2e_antigravity_fused_ide_divergence_recovery_and_no_duplicates_of_dupli
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -4448,8 +4581,13 @@ fn test_e2e_antigravity_fused_ide_divergence_recovery_and_no_duplicates_of_dupli
                 "--base-dir",
                 &base_dir.to_string_lossy(),
                 "sync",
-                "--providers",
+                "--from",
                 "antigravity",
+                "--to",
+                "t3",
+                "--mode",
+                "two-way",
+                "--same-family-only",
                 "--json",
             ])
             .output()
@@ -4621,8 +4759,13 @@ fn test_e2e_superseded_historical_t3_session_ide_continuation_forks_into_t3() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -4859,10 +5002,16 @@ fn test_e2e_antigravity_compaction_does_not_duplicate_recovered_fused_fork() {
         );
     }
 
-    // Seed legacy JSON state exactly like pre-upgrade meta-dev (`prefix_sha` key, NO branch_fingerprint).
-    fs::write(
-        userdata.join("super-projects-chat-sync-state.json"),
-        json!({
+    // Seed SQLite hub state with links and forked CLI metadata (no prior recovered-fork entry;
+    // compaction-invariant branch-fingerprint matching must still recognize the recovered fork!).
+    let hub_db = fake_home
+        .join(".local")
+        .join("share")
+        .join("agent-chat-sync")
+        .join("sync.sqlite");
+    {
+        let mut hub = agent_chat_sync::hub_db::HubDb::open(&hub_db).unwrap();
+        let state_obj = json!({
             "antigravity_links": {
                 ide_cid.clone(): cli_cid,
                 legacy_rec_ide_cid.clone(): legacy_rec_cli_cid,
@@ -4875,21 +5024,10 @@ fn test_e2e_antigravity_compaction_does_not_duplicate_recovered_fused_fork() {
                     "title": "pstack and t3 (antigravity-ide)",
                 }
             },
-            "antigravity_recovered_forks": {
-                format!("{cli_cid}::01208fbc88c159a6013f49646a7dbb7e"): {
-                    "cli_cid": legacy_rec_cli_cid,
-                    "ide_cid": legacy_rec_ide_cid,
-                    "step_count": 4,
-                    "title": "pstack and t3 (antigravity-ide)",
-                }
-            },
-            "antigravity_fused_checked": {
-                cli_cid: "fd5aefb9cd3461259d1778549fa3d5fa",
-            },
-        })
-        .to_string(),
-    )
-    .unwrap();
+        });
+        hub.save_state_sections(state_obj.as_object().unwrap())
+            .unwrap();
+    }
 
     let mock_state = MockT3State::new();
     let stop_flag = Arc::new(Mutex::new(false));
@@ -4913,8 +5051,13 @@ fn test_e2e_antigravity_compaction_does_not_duplicate_recovered_fused_fork() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()
@@ -4948,17 +5091,11 @@ fn test_e2e_antigravity_compaction_does_not_duplicate_recovered_fused_fork() {
         assert_eq!(st0, 3, "Existing uncompacted fork must stay status=3");
     }
 
-    // Adversarial Sync #2: delete BOTH sync.sqlite AND legacy JSON, compact step 2 as well,
+    // Adversarial Sync #2: delete sync.sqlite completely, compact step 2 as well,
     // append another step to `cli_cid`, AND append a new turn to `legacy_rec_cli_cid` itself!
-    let hub_db = fake_home
-        .join(".local")
-        .join("share")
-        .join("agent-chat-sync")
-        .join("sync.sqlite");
     let _ = fs::remove_file(&hub_db);
     let _ = fs::remove_file(format!("{}-wal", hub_db.display()));
     let _ = fs::remove_file(format!("{}-shm", hub_db.display()));
-    let _ = fs::remove_file(userdata.join("super-projects-chat-sync-state.json"));
     {
         let m_cli_8 = build_step_meta_blob(cli_cid, 1_798_550_000);
         let con =
@@ -5002,8 +5139,13 @@ fn test_e2e_antigravity_compaction_does_not_duplicate_recovered_fused_fork() {
             "--base-dir",
             &base_dir.to_string_lossy(),
             "sync",
-            "--providers",
+            "--from",
             "antigravity",
+            "--to",
+            "t3",
+            "--mode",
+            "two-way",
+            "--same-family-only",
             "--json",
         ])
         .output()

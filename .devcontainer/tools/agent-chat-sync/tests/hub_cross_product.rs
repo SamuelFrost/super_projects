@@ -47,15 +47,19 @@ fn backdate(path: &Path, epoch_secs: i64) {
 
 fn hermetic_cmd(bin: &str, fake_home: &Path, path_env: &str) -> Command {
     let mut cmd = Command::new(bin);
-    cmd.env("HOME", fake_home)
+    cmd.current_dir(fake_home)
+        .env("HOME", fake_home)
         .env("PATH", path_env)
         .env_remove("AGENT_CHAT_SYNC_DB")
+        .env_remove("AGENT_CHAT_SYNC_CONFIG_DIR")
+        .env_remove("AGENT_CHAT_SYNC_ENABLED_STORES")
         .env_remove("XDG_DATA_HOME")
         .env_remove("T3CODE_HOME")
         .env_remove("T3CODE_PORT")
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("CODEX_HOME")
         .env_remove("CURSOR_CONFIG_DIR")
+        .env_remove("GEMINI_CLI_HOME")
         .env_remove("GROK_HOME");
     cmd
 }
@@ -800,9 +804,9 @@ fn test_cross_product_in_place_update_and_continuation_fork_without_overwriting_
 }
 
 #[test]
-fn test_legacy_json_migration_grok_inspect_rewind_subagent_and_active_guard() {
+fn test_grok_inspect_rewind_subagent_and_active_guard() {
     let bin = env!("CARGO_BIN_EXE_agent-chat-sync");
-    let tmp = TempDir::new("legacy-grok-inspect");
+    let tmp = TempDir::new("grok-inspect");
     let fake_home = tmp.path().join("home");
     let empty_bin = tmp.path().join("empty_bin");
     let ws = tmp.path().join("ws");
@@ -812,22 +816,7 @@ fn test_legacy_json_migration_grok_inspect_rewind_subagent_and_active_guard() {
     let ws_str = ws.to_string_lossy().into_owned();
     let path_env = empty_bin.to_string_lossy().into_owned();
 
-    // 1. Seed a legacy ~/.t3/userdata/super-projects-chat-sync-state.json (without T3 server running).
-    let legacy_dir = fake_home.join(".t3").join("userdata");
-    fs::create_dir_all(&legacy_dir).unwrap();
-    let legacy_json = legacy_dir.join("super-projects-chat-sync-state.json");
-    fs::write(
-        &legacy_json,
-        json!({
-            "antigravity": {},
-            "antigravity_links": { "cli-old-1": "ide-old-1" },
-            "cursor": { "cur-1": { "base_turns": 2 } }
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    // 2. Seed Grok sessions:
+    // Seed Grok sessions:
     //    (a) normal session with a /rewind marker (2 prompts, rewound to prompt 1, then new prompt 1)
     //    (b) hidden subagent session (must be skipped!)
     //    (c) active session listed in active_sessions.json with our live PID (must be skipped as active!)
@@ -912,18 +901,13 @@ fn test_legacy_json_migration_grok_inspect_rewind_subagent_and_active_guard() {
     let claude_dir = fake_home.join(".claude");
     fs::create_dir_all(&claude_dir).unwrap();
 
-    // Run sync -> should migrate legacy JSON, convert ONLY sid_rewind (NOT sid_sub, NOT sid_active)!
+    // Run sync -> should convert ONLY sid_rewind (NOT sid_sub, NOT sid_active)!
     let o = hermetic_cmd(bin, &fake_home, &path_env)
         .args(["sync", "--json"])
         .output()
         .unwrap();
     assert!(o.status.success());
     let rep: Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(rep["migrated_legacy_state_json"], true);
-    assert!(
-        legacy_json.is_file(),
-        "legacy JSON backup should stay intact"
-    );
     assert_eq!(
         rep["cross_product_sync"]["converted"]
             .as_array()
@@ -934,15 +918,13 @@ fn test_legacy_json_migration_grok_inspect_rewind_subagent_and_active_guard() {
     assert_eq!(rep["cross_product_sync"]["skipped_active"], 1);
     assert_eq!(count_claude_sessions(&claude_dir), 1);
 
-    // Check migrated sections inside sync.sqlite!
+    // Verify SQLite hub DB was created cleanly!
     let hub_db_path = fake_home
         .join(".local")
         .join("share")
         .join("agent-chat-sync")
         .join("sync.sqlite");
-    let hub = HubDb::open_readonly(&hub_db_path).unwrap();
-    let sections = hub.load_legacy_sections().unwrap();
-    assert_eq!(sections["antigravity_links"]["cli-old-1"], "ide-old-1");
+    assert!(hub_db_path.is_file());
 
     // Verify rewound turns were excluded from the converted Claude session AND from `show grok:<id>`!
     let o_show = hermetic_cmd(bin, &fake_home, &path_env)
@@ -1124,9 +1106,23 @@ fn test_hub_t3_single_thread_dedupe_decision_logic() {
     })
     .unwrap();
 
+    let all_direct: std::collections::HashSet<&str> = ["antigravity", "claude", "codex", "cursor"]
+        .into_iter()
+        .collect();
+
     // Native Antigravity copy MUST be allowed for T3 import; converted Claude copy MUST be skipped!
-    assert!(!hub.should_skip_t3_import_for_copy("antigravity-cli", "ag-orig-1"));
-    assert!(hub.should_skip_t3_import_for_copy("claude", "conv-claude-1"));
+    assert!(!hub.should_skip_t3_import_for_copy_with_policy(
+        "antigravity-cli",
+        "ag-orig-1",
+        &all_direct,
+        None,
+    ));
+    assert!(hub.should_skip_t3_import_for_copy_with_policy(
+        "claude",
+        "conv-claude-1",
+        &all_direct,
+        None,
+    ));
 
     // Logical conversation L2 originated in Grok (no native T3 importer), converted to Claude + Codex.
     let lid2 = "logical-grok-origin-2";
@@ -1176,7 +1172,12 @@ fn test_hub_t3_single_thread_dedupe_decision_logic() {
         .unwrap();
     }
     // Before T3 import claims one, Claude copy is eligible (Grok is not natively imported by T3).
-    assert!(!hub.should_skip_t3_import_for_copy("claude", "conv-claude-2"));
+    assert!(!hub.should_skip_t3_import_for_copy_with_policy(
+        "claude",
+        "conv-claude-2",
+        &all_direct,
+        None,
+    ));
     // Once Claude copy is recorded as T3's dedup owner, Codex copy is skipped -> exact 1 T3 thread!
     hub.record_t3_dedup(&agent_chat_sync::hub_db::T3DedupDecision {
         logical_id: lid2.to_string(),
@@ -1186,8 +1187,18 @@ fn test_hub_t3_single_thread_dedupe_decision_logic() {
         updated_at: "2026-12-20T10:05:00Z".to_string(),
     })
     .unwrap();
-    assert!(!hub.should_skip_t3_import_for_copy("claude", "conv-claude-2"));
-    assert!(hub.should_skip_t3_import_for_copy("codex", "conv-codex-2"));
+    assert!(!hub.should_skip_t3_import_for_copy_with_policy(
+        "claude",
+        "conv-claude-2",
+        &all_direct,
+        None,
+    ));
+    assert!(hub.should_skip_t3_import_for_copy_with_policy(
+        "codex",
+        "conv-codex-2",
+        &all_direct,
+        None,
+    ));
 }
 
 #[test]
@@ -1642,10 +1653,15 @@ fn test_aborted_antigravity_handoff_skipped_and_multi_session_t3_thread_unified_
         }
     }
 
-    // Seed legacy JSON links (`ide_cid -> cli_cid`) & forked CLI metadata like real meta-dev.
-    fs::write(
-        userdata.join("super-projects-chat-sync-state.json"),
-        json!({
+    // Seed SQLite hub state sections (`ide_cid -> cli_cid` links & forked CLI metadata).
+    let hub_db_path = fake_home
+        .join(".local")
+        .join("share")
+        .join("agent-chat-sync")
+        .join("sync.sqlite");
+    {
+        let mut hub = HubDb::open(&hub_db_path).unwrap();
+        let state_obj = json!({
             "antigravity_links": {
                 old_ide: old_cli,
                 cur_ide: cur_cli,
@@ -1659,10 +1675,10 @@ fn test_aborted_antigravity_handoff_skipped_and_multi_session_t3_thread_unified_
                     "title": "pstack and t3 (antigravity-ide)",
                 }
             }
-        })
-        .to_string(),
-    )
-    .unwrap();
+        });
+        hub.save_state_sections(state_obj.as_object().unwrap())
+            .unwrap();
+    }
 
     // Sync #1: cross-product across all installed stores!
     let o1 = hermetic_cmd(bin, &fake_home, &path_env)

@@ -833,7 +833,9 @@ fn test_cursor_decode_sync_and_inspect() {
         claude_dir: tmp.path(),
         codex_dir: tmp.path(),
         cursor_dir: &cursor_dir,
+        cursor_desktop_dir: tmp.path(),
         grok_dir: tmp.path(),
+        gemini_dir: tmp.path(),
         ag_stores: &[],
     };
     let all = collect_all_chats(roots, "cursor", false);
@@ -943,9 +945,11 @@ fn test_cli_time_budget_state_errors_and_helpers() {
         "--base-dir",
         "/tmp/t3",
         "sync",
-        "--providers",
+        "--from",
         "antigravity,claude",
-        "--direction=to-t3",
+        "--to",
+        "t3",
+        "--mode=one-way",
         "--time-budget",
         "45",
         "--quiet",
@@ -954,8 +958,9 @@ fn test_cli_time_budget_state_errors_and_helpers() {
     match parsed {
         ParseOutcome::Parsed(g) => match g.command {
             Command::Sync(s) => {
-                assert_eq!(s.providers, "antigravity,claude");
-                assert_eq!(s.direction, "to-t3");
+                assert_eq!(s.from.as_deref(), Some("antigravity,claude"));
+                assert_eq!(s.to.as_deref(), Some("t3"));
+                assert_eq!(s.mode.as_deref(), Some("one-way"));
                 assert_eq!(s.time_budget, 45.0);
                 assert!(s.quiet);
             }
@@ -964,7 +969,7 @@ fn test_cli_time_budget_state_errors_and_helpers() {
         _ => panic!("expected Parsed"),
     }
 
-    assert!(parse_args(["sync", "--direction", "sideways"]).is_err());
+    assert!(parse_args(["sync", "--mode", "sideways"]).is_err());
 
     // TimeBudget stops cleanly when reserve exceeds remaining budget.
     let tight = TimeBudget::new(0.05);
@@ -972,11 +977,11 @@ fn test_cli_time_budget_state_errors_and_helpers() {
     let generous = TimeBudget::new(60.0);
     assert!(generous.stop_reason(10.0).is_none());
 
-    // Corrupt sync state file must fail loudly instead of silently resetting watermarks.
+    // Corrupt sync hub DB must fail loudly instead of silently resetting watermarks.
     let tmp = TempDir::new("corrupt-state");
-    let bad_state = tmp.path().join("bad.json");
-    fs::write(&bad_state, "{not valid json").unwrap();
-    assert!(SyncState::load(&bad_state).is_err());
+    let bad_db = tmp.path().join("bad.sqlite");
+    fs::write(&bad_db, "not a valid sqlite database").unwrap();
+    assert!(SyncState::load(&bad_db).is_err());
 
     // parse_chat_ref with colons inside thread IDs and store labels.
     let ag_stores = vec![AntigravityStore {
@@ -1158,6 +1163,7 @@ fn test_antigravity_t3_dry_run_skips_zero_step_and_prioritizes_pending_and_missi
 
     // Only assert RPC-reachable path when `t3` binary is on PATH (it is in this devcontainer).
     if agent_chat_sync::util::which("t3") {
+        let direct_t3: std::collections::HashSet<&str> = ["antigravity"].into_iter().collect();
         let rep = agent_chat_sync::antigravity::sync_t3_antigravity_acp_sessions(
             &base_dir,
             &stores,
@@ -1173,6 +1179,8 @@ fn test_antigravity_t3_dry_run_skips_zero_step_and_prioritizes_pending_and_missi
                 workspace_filter: None,
                 dry_run: true,
                 limit: 0,
+                direct_t3_families: &direct_t3,
+                matrix: None,
             },
         )
         .unwrap();

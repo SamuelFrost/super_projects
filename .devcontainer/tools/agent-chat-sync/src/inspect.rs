@@ -12,8 +12,10 @@ use crate::antigravity::{
 };
 use crate::cursor::{
     build_cursor_cwd_md5_map, build_cursor_project_slug_map, decode_cursor_store_db,
-    read_cursor_acp_meta, read_cursor_jsonl_transcript,
+    discover_cursor_desktop_sessions, read_cursor_acp_meta, read_cursor_desktop_titles,
+    read_cursor_jsonl_transcript,
 };
+use crate::gemini::{discover_gemini_sessions, find_gemini_session_by_id};
 use crate::grok::{discover_grok_sessions, find_grok_session_by_id};
 use crate::protobuf::{extract_step_planner_text, extract_step_user_text};
 use crate::util::{
@@ -26,7 +28,9 @@ fn want_source(source_filter: &str, name: &str) -> bool {
     match source_filter {
         "all" => true,
         "antigravity" => name.starts_with("antigravity"),
+        "gemini" | "gemini-cli" | "gemini_cli" => name == "gemini",
         "cursor" | "cursor-agent" => name.starts_with("cursor"),
+        "cursor-ide" | "cursor-transcripts" => name == "cursor-transcripts" || name == "cursor-ide",
         "grok" | "grok-build" | "grok_build" | "grok-cli" => {
             name == "grok" || name.starts_with("cursor")
         }
@@ -58,7 +62,9 @@ pub fn collect_all_chats(
     let claude_dir = roots.claude_dir;
     let codex_dir = roots.codex_dir;
     let cursor_dir = roots.cursor_dir;
+    let cursor_desktop_dir = roots.cursor_desktop_dir;
     let grok_dir = roots.grok_dir;
+    let gemini_dir = roots.gemini_dir;
     let ag_stores = roots.ag_stores;
     let mut items: Vec<Value> = Vec::new();
 
@@ -356,7 +362,30 @@ pub fn collect_all_chats(
         }
     }
 
-    // 6. Cursor stores (CLI, ACP, SDK, transcripts)
+    // 5b. Gemini CLI (~/.gemini/tmp/*/chats/*.json[l])
+    if want_source(source_filter, "gemini") {
+        for rec in discover_gemini_sessions(gemini_dir, 0.0) {
+            if rec.is_subagent {
+                continue;
+            }
+            if !include_empty && rec.turns.is_empty() && rec.title == "(untitled)" {
+                continue;
+            }
+            items.push(json!({
+                "source": "gemini",
+                "ref": format!("gemini:{}", rec.session_id),
+                "id": rec.session_id,
+                "title": rec.title,
+                "provider": "gemini",
+                "workspace": rec.cwd,
+                "updated_at": rec.updated_at,
+                "count": rec.turns.len(),
+                "file_path": rec.file_path.to_string_lossy(),
+            }));
+        }
+    }
+
+    // 6. Cursor stores (CLI, ACP, SDK, transcripts, desktop)
     let mut cursor_slug_map: Option<HashMap<String, String>> = None;
 
     if want_source(source_filter, "cursor-cli") && cursor_dir.join("chats").is_dir() {
@@ -530,15 +559,17 @@ pub fn collect_all_chats(
             }
         }
         jsonls.sort();
+        let desktop_titles = read_cursor_desktop_titles(cursor_desktop_dir);
         let decoded = parallel_map(jsonls, |(slug, p)| {
             let sid = p
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let (title, turns) = read_cursor_jsonl_transcript(&p).ok()?;
+            let (auto_title, turns) = read_cursor_jsonl_transcript(&p).ok()?;
             if !include_empty && turns.is_empty() {
                 return None;
             }
+            let title = desktop_titles.get(&sid).cloned().unwrap_or(auto_title);
             let mtime = file_mtime_secs(&p).unwrap_or(0.0);
             let ws = slug_map.get(&slug).cloned().unwrap_or(slug);
             Some(json!({
@@ -554,6 +585,24 @@ pub fn collect_all_chats(
             }))
         });
         items.extend(decoded.into_iter().flatten());
+    }
+
+    if want_source(source_filter, "cursor-desktop") {
+        for sess in discover_cursor_desktop_sessions(cursor_desktop_dir) {
+            if !include_empty && sess.turns.is_empty() {
+                continue;
+            }
+            items.push(json!({
+                "source": "cursor-desktop",
+                "ref": format!("cursor-desktop:{}", sess.composer_id),
+                "id": sess.composer_id,
+                "title": sess.title,
+                "provider": "cursor",
+                "workspace": sess.workspace_path,
+                "updated_at": sess.updated_at,
+                "count": sess.turns.len(),
+            }));
+        }
     }
 
     items.sort_by(|a, b| {
@@ -573,10 +622,13 @@ pub fn parse_chat_ref(
         "claude".to_string(),
         "codex".to_string(),
         "grok".to_string(),
+        "gemini".to_string(),
         "cursor-cli".to_string(),
         "cursor-acp".to_string(),
         "cursor-sdk".to_string(),
+        "cursor-ide".to_string(),
         "cursor-transcripts".to_string(),
+        "cursor-desktop".to_string(),
     ];
     for s in ag_stores {
         known.push(s.label.clone());
@@ -609,9 +661,55 @@ pub fn load_transcript_turns(
     let claude_dir = roots.claude_dir;
     let codex_dir = roots.codex_dir;
     let cursor_dir = roots.cursor_dir;
+    let cursor_desktop_dir = roots.cursor_desktop_dir;
     let grok_dir = roots.grok_dir;
+    let gemini_dir = roots.gemini_dir;
     let ag_stores = roots.ag_stores;
     let (source, chat_id) = parse_chat_ref(chat_ref, ag_stores)?;
+
+    if source == "gemini" {
+        let rec = find_gemini_session_by_id(gemini_dir, &chat_id)
+            .ok_or_else(|| format!("Gemini CLI session not found: {chat_id}"))?;
+        let turns = rec
+            .turns
+            .into_iter()
+            .map(|t| (t.role, t.text))
+            .collect::<Vec<_>>();
+        return Ok((
+            json!({
+                "source": "gemini",
+                "id": rec.session_id,
+                "title": rec.title,
+                "provider": "gemini",
+                "workspace": rec.cwd,
+                "updated_at": rec.updated_at,
+            }),
+            turns,
+        ));
+    }
+
+    if source == "cursor-desktop" {
+        let sess = discover_cursor_desktop_sessions(cursor_desktop_dir)
+            .into_iter()
+            .find(|s| s.composer_id == chat_id)
+            .ok_or_else(|| format!("Cursor Desktop session not found: {chat_id}"))?;
+        let turns = sess
+            .turns
+            .into_iter()
+            .map(|(r, t, _)| (r, t))
+            .collect::<Vec<_>>();
+        return Ok((
+            json!({
+                "source": "cursor-desktop",
+                "id": sess.composer_id,
+                "title": sess.title,
+                "provider": "cursor",
+                "workspace": sess.workspace_path,
+                "updated_at": sess.updated_at,
+            }),
+            turns,
+        ));
+    }
 
     if source == "grok" {
         let rec = find_grok_session_by_id(grok_dir, &chat_id)
@@ -979,7 +1077,7 @@ pub fn load_transcript_turns(
         ));
     }
 
-    if source == "cursor-transcripts" {
+    if source == "cursor-transcripts" || source == "cursor-ide" {
         let mut found = None;
         if let Ok(projs) = fs::read_dir(cursor_dir.join("projects")) {
             let target = format!("{chat_id}.jsonl");
@@ -1019,7 +1117,9 @@ pub struct StoreRoots<'a> {
     pub claude_dir: &'a Path,
     pub codex_dir: &'a Path,
     pub cursor_dir: &'a Path,
+    pub cursor_desktop_dir: &'a Path,
     pub grok_dir: &'a Path,
+    pub gemini_dir: &'a Path,
     pub ag_stores: &'a [AntigravityStore],
 }
 

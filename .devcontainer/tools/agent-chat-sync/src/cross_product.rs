@@ -14,8 +14,16 @@ use crate::antigravity::{
     AntigravityStore, SqlCell, is_antigravity_ide_store, read_antigravity_summaries,
     resolve_antigravity_title, update_agyhub_summaries_pb, write_antigravity_annotation,
 };
+use crate::config::SyncTargetMatrix;
 use crate::cursor::{
-    build_cursor_cwd_md5_map, cursor_cwd_md5, decode_cursor_store_db, read_cursor_acp_meta,
+    build_cursor_cwd_md5_map, build_cursor_desktop_workspace_map, build_cursor_project_slug_map,
+    cursor_cwd_md5, cursor_sanitize_project_slug, decode_cursor_store_db,
+    discover_cursor_desktop_sessions, has_cursor_desktop_db, has_cursor_ide_transcripts,
+    has_cursor_sdk_stores, read_cursor_acp_meta, read_cursor_desktop_header_meta,
+    read_cursor_jsonl_transcript,
+};
+use crate::gemini::{
+    GeminiWriteSpec, discover_gemini_sessions, has_gemini_cli_chats_dir, write_gemini_session,
 };
 use crate::grok::{
     GrokWriteSpec, compute_canonical_turns_sha256, discover_grok_sessions, normalize_turn_text,
@@ -49,7 +57,9 @@ pub struct LocalStoreRoots<'a> {
     pub claude_dir: &'a Path,
     pub codex_dir: &'a Path,
     pub cursor_dir: &'a Path,
+    pub cursor_desktop_dir: &'a Path,
     pub grok_dir: &'a Path,
+    pub gemini_dir: &'a Path,
     pub ag_stores: &'a [AntigravityStore],
 }
 
@@ -91,6 +101,8 @@ pub struct SessionWriteSpec<'a> {
 pub struct CrossProductOptions<'a> {
     pub from_stores: &'a BTreeSet<String>,
     pub to_stores: &'a BTreeSet<String>,
+    pub matrix: &'a SyncTargetMatrix,
+    pub direct_t3_families: &'a HashSet<&'a str>,
     pub workspace_filter: Option<&'a str>,
     pub include_empty: bool,
     pub recent_write_window_s: f64,
@@ -102,6 +114,7 @@ pub struct CrossProductResult {
     pub summary: Value,
     pub wrote_antigravity: bool,
     pub wrote_cursor: bool,
+    pub t3_bridge_stores: BTreeSet<String>,
 }
 
 pub fn store_family(store_id: &str) -> &'static str {
@@ -115,6 +128,8 @@ pub fn store_family(store_id: &str) -> &'static str {
         "cursor"
     } else if store_id.starts_with("antigravity") {
         "antigravity"
+    } else if store_id == "gemini" {
+        "gemini"
     } else if store_id == "t3" {
         "t3"
     } else {
@@ -123,9 +138,140 @@ pub fn store_family(store_id: &str) -> &'static str {
 }
 
 /// Detect which local products/stores are actually installed or present on disk.
-/// Used for automatic `all` expansion so uninstalled products never get phantom directories created.
+/// Also honors `AGENT_CHAT_SYNC_ENABLED_STORES` (set in `devcontainer` where
+/// empty home-directory mountpoints are pre-created for disabled features).
 pub fn detect_installed_stores(roots: &LocalStoreRoots<'_>) -> BTreeSet<String> {
     let mut installed = BTreeSet::new();
+    let mut explicit_env_list = false;
+
+    if let Ok(env_val) = std::env::var("AGENT_CHAT_SYNC_ENABLED_STORES") {
+        let trimmed = env_val.trim();
+        if !trimmed.is_empty() {
+            explicit_env_list = true;
+            for raw_tok in trimmed.split(',') {
+                let tok = raw_tok.trim().to_ascii_lowercase();
+                match tok.as_str() {
+                    "" => {}
+                    "claude" | "claude-code" | "claude_code" => {
+                        installed.insert("claude".to_string());
+                    }
+                    "codex" => {
+                        installed.insert("codex".to_string());
+                    }
+                    "grok" | "grok-build" | "grok_build" => {
+                        installed.insert("grok".to_string());
+                    }
+                    "cursor" => {
+                        installed.insert("cursor-cli".to_string());
+                        if roots.cursor_dir.join("acp-sessions").is_dir() {
+                            installed.insert("cursor-acp".to_string());
+                        }
+                        if has_cursor_ide_transcripts(roots.cursor_dir) {
+                            installed.insert("cursor-ide".to_string());
+                        }
+                        if has_cursor_sdk_stores(roots.cursor_dir) {
+                            installed.insert("cursor-sdk".to_string());
+                        }
+                        if has_cursor_desktop_db(roots.cursor_desktop_dir) {
+                            installed.insert("cursor-desktop".to_string());
+                        }
+                    }
+                    "cursor-cli" => {
+                        installed.insert("cursor-cli".to_string());
+                    }
+                    "cursor-acp" => {
+                        installed.insert("cursor-acp".to_string());
+                    }
+                    "cursor-ide" | "cursor-transcripts" => {
+                        installed.insert("cursor-ide".to_string());
+                    }
+                    "cursor-sdk" => {
+                        installed.insert("cursor-sdk".to_string());
+                    }
+                    "cursor-desktop" => {
+                        installed.insert("cursor-desktop".to_string());
+                    }
+                    "antigravity" => {
+                        let mut added = false;
+                        for s in roots.ag_stores {
+                            if s.root.join("conversations").is_dir() || s.root.is_dir() {
+                                installed.insert(s.label.clone());
+                                added = true;
+                            }
+                        }
+                        if !added {
+                            installed.insert("antigravity-cli".to_string());
+                        }
+                    }
+                    "antigravity-ide" => {
+                        installed.insert("antigravity-ide".to_string());
+                    }
+                    "antigravity-cli" => {
+                        installed.insert("antigravity-cli".to_string());
+                    }
+                    "gemini" | "gemini-cli" | "gemini_cli" => {
+                        installed.insert("gemini".to_string());
+                    }
+                    "t3" | "t3-code" | "t3_code" => {
+                        installed.insert("t3".to_string());
+                    }
+                    other if other.starts_with("antigravity") => {
+                        installed.insert(other.to_string());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if explicit_env_list {
+        // When `AGENT_CHAT_SYNC_ENABLED_STORES` is supplied (such as inside `devcontainer`
+        // where mountpoints are pre-created empty for disabled features), avoid treating
+        // empty directories for disabled features as installed stores; only add extra stores
+        // when real session subdirectories/databases are actually present on disk.
+        if roots.claude_dir.join("projects").is_dir() {
+            installed.insert("claude".to_string());
+        }
+        if roots.codex_dir.join("sessions").is_dir() {
+            installed.insert("codex".to_string());
+        }
+        if roots.grok_dir.join("sessions").is_dir() {
+            installed.insert("grok".to_string());
+        }
+        if roots.cursor_dir.join("chats").is_dir() {
+            installed.insert("cursor-cli".to_string());
+        }
+        if roots.cursor_dir.join("acp-sessions").is_dir() {
+            installed.insert("cursor-acp".to_string());
+        }
+        if has_cursor_ide_transcripts(roots.cursor_dir) {
+            installed.insert("cursor-ide".to_string());
+        }
+        if has_cursor_sdk_stores(roots.cursor_dir) {
+            installed.insert("cursor-sdk".to_string());
+        }
+        if has_cursor_desktop_db(roots.cursor_desktop_dir) {
+            installed.insert("cursor-desktop".to_string());
+        }
+        for s in roots.ag_stores {
+            if s.root.join("conversations").is_dir() {
+                installed.insert(s.label.clone());
+            }
+        }
+        if has_gemini_cli_chats_dir(roots.gemini_dir) {
+            installed.insert("gemini".to_string());
+        }
+        if roots
+            .base_dir
+            .join("userdata")
+            .join("statev2.sqlite")
+            .is_file()
+        {
+            installed.insert("t3".to_string());
+        }
+        return installed;
+    }
+
     if roots.claude_dir.is_dir() || which("claude") {
         installed.insert("claude".to_string());
     }
@@ -146,13 +292,28 @@ pub fn detect_installed_stores(roots: &LocalStoreRoots<'_>) -> BTreeSet<String> 
             installed.insert("cursor-acp".to_string());
         }
     }
+    if has_cursor_ide_transcripts(roots.cursor_dir) {
+        installed.insert("cursor-ide".to_string());
+    }
+    if has_cursor_sdk_stores(roots.cursor_dir) {
+        installed.insert("cursor-sdk".to_string());
+    }
+    if has_cursor_desktop_db(roots.cursor_desktop_dir) {
+        installed.insert("cursor-desktop".to_string());
+    }
     for s in roots.ag_stores {
         if s.root.is_dir() {
             installed.insert(s.label.clone());
         }
     }
+    if !installed.contains("antigravity-cli") && roots.gemini_dir.join("antigravity-cli").is_dir() {
+        installed.insert("antigravity-cli".to_string());
+    }
     if !installed.iter().any(|s| s.starts_with("antigravity")) && which("agy") {
         installed.insert("antigravity-cli".to_string());
+    }
+    if has_gemini_cli_chats_dir(roots.gemini_dir) || which("gemini") {
+        installed.insert("gemini".to_string());
     }
     if roots
         .base_dir
@@ -167,8 +328,8 @@ pub fn detect_installed_stores(roots: &LocalStoreRoots<'_>) -> BTreeSet<String> 
 }
 
 /// Expand a comma-separated store/provider selector (`all`, `claude`, `codex`, `grok`, `cursor`,
-/// `cursor-cli`, `cursor-acp`, `antigravity`, `antigravity-ide`, `antigravity-cli`, `t3`, etc.)
-/// into concrete store IDs.
+/// `cursor-cli`, `cursor-acp`, `cursor-ide`, `cursor-sdk`, `cursor-desktop`, `antigravity`,
+/// `antigravity-ide`, `antigravity-cli`, `gemini`, `t3`, etc.) into concrete store IDs.
 pub fn expand_store_selector(
     raw: &str,
     roots: &LocalStoreRoots<'_>,
@@ -206,7 +367,13 @@ pub fn expand_store_selector(
             }
             "cursor" | "cursor-agent" => {
                 let mut added = false;
-                for s in ["cursor-cli", "cursor-acp"] {
+                for s in [
+                    "cursor-cli",
+                    "cursor-acp",
+                    "cursor-ide",
+                    "cursor-sdk",
+                    "cursor-desktop",
+                ] {
                     if installed.contains(s) {
                         out.insert(s.to_string());
                         added = true;
@@ -222,6 +389,15 @@ pub fn expand_store_selector(
             "cursor-acp" | "cursor_acp" => {
                 out.insert("cursor-acp".to_string());
             }
+            "cursor-ide" | "cursor_ide" | "cursor-transcripts" | "cursor_transcripts" => {
+                out.insert("cursor-ide".to_string());
+            }
+            "cursor-sdk" | "cursor_sdk" => {
+                out.insert("cursor-sdk".to_string());
+            }
+            "cursor-desktop" | "cursor_desktop" => {
+                out.insert("cursor-desktop".to_string());
+            }
             "antigravity" => {
                 let mut added = false;
                 for s in roots.ag_stores {
@@ -234,6 +410,9 @@ pub fn expand_store_selector(
                     out.insert("antigravity-cli".to_string());
                 }
             }
+            "gemini" | "gemini-cli" | "gemini_cli" => {
+                out.insert("gemini".to_string());
+            }
             "t3" | "t3-code" | "t3_code" => {
                 out.insert("t3".to_string());
             }
@@ -242,7 +421,7 @@ pub fn expand_store_selector(
             }
             other => {
                 return Err(format!(
-                    "Unknown store/provider {other:?}. Valid options: all, claude, codex, grok, cursor, cursor-cli, cursor-acp, antigravity, antigravity-ide, antigravity-cli, t3"
+                    "Unknown store/provider {other:?}. Valid options: all, claude, codex, grok, cursor, cursor-cli, cursor-acp, cursor-ide, cursor-sdk, cursor-desktop, antigravity, antigravity-ide, antigravity-cli, gemini, t3"
                 ));
             }
         }
@@ -766,6 +945,362 @@ fn read_cursor_conversations(
         });
     }
     out
+}
+
+fn read_cursor_ide_conversations(
+    cursor_dir: &Path,
+    cursor_desktop_dir: &Path,
+    base_dir: &Path,
+    recent_write_window_s: f64,
+) -> Vec<DiscoveredConversation> {
+    let projects_dir = cursor_dir.join("projects");
+    if !projects_dir.is_dir() {
+        return Vec::new();
+    }
+    let mut slug_map = build_cursor_project_slug_map(base_dir, cursor_dir, None);
+    for ws in build_cursor_desktop_workspace_map(cursor_desktop_dir).into_values() {
+        let slug = cursor_sanitize_project_slug(&ws);
+        if !slug.is_empty() {
+            slug_map.entry(slug).or_insert(ws);
+        }
+    }
+    let desktop_meta = read_cursor_desktop_header_meta(cursor_desktop_dir);
+
+    let mut by_sid: BTreeMap<String, DiscoveredConversation> = BTreeMap::new();
+    let Ok(projs) = fs::read_dir(&projects_dir) else {
+        return Vec::new();
+    };
+    let mut proj_dirs: Vec<PathBuf> = projs.flatten().map(|e| e.path()).collect();
+    proj_dirs.sort();
+
+    for proj_dir in proj_dirs {
+        if !proj_dir.is_dir() {
+            continue;
+        }
+        let slug = proj_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let ws_path = slug_map.get(&slug).cloned().unwrap_or_default();
+        if is_t3_ephemeral_workspace_uris(Some(&ws_path))
+            || slug.starts_with("tmp-")
+            || slug == "empty-window"
+        {
+            continue;
+        }
+        let transcripts_root = proj_dir.join("agent-transcripts");
+        let Ok(dirs) = fs::read_dir(&transcripts_root) else {
+            continue;
+        };
+        let mut sess_dirs: Vec<PathBuf> = dirs.flatten().map(|e| e.path()).collect();
+        sess_dirs.sort();
+        for sdir in sess_dirs {
+            if !sdir.is_dir() {
+                continue;
+            }
+            let Ok(files) = fs::read_dir(&sdir) else {
+                continue;
+            };
+            let mut fpaths: Vec<PathBuf> = files.flatten().map(|e| e.path()).collect();
+            fpaths.sort();
+            for p in fpaths {
+                // Only direct JSONL transcripts inside `<uuid>/` (never recurse into `subagents/`).
+                if !p.is_file() || p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                    continue;
+                }
+                let sid = p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if sid.is_empty() {
+                    continue;
+                }
+                let Ok(raw_bytes) = fs::read(&p) else {
+                    continue;
+                };
+                let native_sha256 = hash_bytes(&raw_bytes);
+                let Ok((auto_title, raw_turns)) = read_cursor_jsonl_transcript(&p) else {
+                    continue;
+                };
+                if raw_turns
+                    .first()
+                    .is_some_and(|(_, t)| t.contains(T3_TITLE_GEN_MARKER))
+                {
+                    continue;
+                }
+                let turns: Vec<HubCanonicalTurn> = raw_turns
+                    .into_iter()
+                    .filter_map(|(r, t)| {
+                        let norm = normalize_turn_text(&t);
+                        if norm.is_empty() {
+                            None
+                        } else {
+                            Some(HubCanonicalTurn {
+                                role: r,
+                                text: norm,
+                                timestamp: String::new(),
+                            })
+                        }
+                    })
+                    .collect();
+                let canonical_sha256 = compute_canonical_turns_sha256(&turns);
+                let mtime = file_mtime_secs(&p).unwrap_or(0.0);
+                let updated_at = iso_from_mtime(mtime);
+                let (explicit_title, desktop_ws) =
+                    desktop_meta.get(&sid).cloned().unwrap_or((None, None));
+                let title_is_explicit = explicit_title.is_some();
+                let title = explicit_title.unwrap_or(auto_title);
+                let resolved_ws = if !ws_path.is_empty() {
+                    ws_path.clone()
+                } else {
+                    desktop_ws.unwrap_or_default()
+                };
+                let is_active = is_path_recently_modified(&p, recent_write_window_s);
+
+                let conv = DiscoveredConversation {
+                    store_id: "cursor-ide".to_string(),
+                    provider_family: "cursor".to_string(),
+                    native_id: sid.clone(),
+                    title,
+                    title_is_explicit,
+                    workspace_path: resolved_ws,
+                    created_at: updated_at.clone(),
+                    updated_at,
+                    updated_epoch: mtime,
+                    is_ephemeral: turns.is_empty(),
+                    turns,
+                    canonical_sha256,
+                    native_sha256,
+                    is_active,
+                    provenance: None,
+                    linked_t3_native: None,
+                    handoff_thread_id: None,
+                };
+                let replace = by_sid.get(&sid).is_none_or(|prev| {
+                    conv.turns.len() > prev.turns.len()
+                        || (conv.turns.len() == prev.turns.len()
+                            && conv.updated_epoch > prev.updated_epoch)
+                });
+                if replace {
+                    by_sid.insert(sid, conv);
+                }
+            }
+        }
+    }
+
+    // Deduplicate identical-content checkpoint files within the same workspace, keeping the newest/richest copy.
+    let mut by_content: BTreeMap<(String, String), DiscoveredConversation> = BTreeMap::new();
+    let mut out = Vec::new();
+    for conv in by_sid.into_values() {
+        if conv.turns.is_empty() {
+            out.push(conv);
+            continue;
+        }
+        let key = (conv.workspace_path.clone(), conv.canonical_sha256.clone());
+        let replace = by_content.get(&key).is_none_or(|prev| {
+            u8::from(conv.title_is_explicit) > u8::from(prev.title_is_explicit)
+                || (conv.title_is_explicit == prev.title_is_explicit
+                    && conv.updated_epoch > prev.updated_epoch)
+        });
+        if replace {
+            by_content.insert(key, conv);
+        }
+    }
+    out.extend(by_content.into_values());
+    out
+}
+
+fn read_cursor_sdk_conversations(
+    cursor_dir: &Path,
+    cursor_desktop_dir: &Path,
+    base_dir: &Path,
+    active_native_ids: &HashSet<String>,
+    recent_write_window_s: f64,
+) -> Vec<DiscoveredConversation> {
+    let projects_dir = cursor_dir.join("projects");
+    if !projects_dir.is_dir() {
+        return Vec::new();
+    }
+    let mut slug_map = build_cursor_project_slug_map(base_dir, cursor_dir, None);
+    for ws in build_cursor_desktop_workspace_map(cursor_desktop_dir).into_values() {
+        let slug = cursor_sanitize_project_slug(&ws);
+        if !slug.is_empty() {
+            slug_map.entry(slug).or_insert(ws);
+        }
+    }
+    let mut out = Vec::new();
+    let Ok(projs) = fs::read_dir(&projects_dir) else {
+        return out;
+    };
+    let mut proj_dirs: Vec<PathBuf> = projs.flatten().map(|e| e.path()).collect();
+    proj_dirs.sort();
+    for proj_dir in proj_dirs {
+        let slug = proj_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let ws_path = slug_map.get(&slug).cloned().unwrap_or_default();
+        if is_t3_ephemeral_workspace_uris(Some(&ws_path)) {
+            continue;
+        }
+        let sdk_root = proj_dir.join("sdk-agent-store");
+        let Ok(stores) = fs::read_dir(&sdk_root) else {
+            continue;
+        };
+        let mut store_dirs: Vec<PathBuf> = stores.flatten().map(|e| e.path()).collect();
+        store_dirs.sort();
+        for store_dir in store_dirs {
+            let agents_dir = store_dir.join("agents");
+            let Ok(agents) = fs::read_dir(&agents_dir) else {
+                continue;
+            };
+            let mut agent_dirs: Vec<PathBuf> = agents.flatten().map(|e| e.path()).collect();
+            agent_dirs.sort();
+            for adir in agent_dirs {
+                let db_path = adir.join("store.db");
+                if !db_path.is_file() {
+                    continue;
+                }
+                let Some(info) = decode_cursor_store_db(&db_path, true) else {
+                    continue;
+                };
+                if info.is_subagent || info.first_user_prompt.contains(T3_TITLE_GEN_MARKER) {
+                    continue;
+                }
+                let provenance = read_cursor_meta_provenance(&db_path);
+                let turns: Vec<HubCanonicalTurn> = info
+                    .turns
+                    .into_iter()
+                    .filter_map(|(r, t)| {
+                        let norm = normalize_turn_text(&t);
+                        if norm.is_empty() {
+                            None
+                        } else {
+                            Some(HubCanonicalTurn {
+                                role: r,
+                                text: norm,
+                                timestamp: String::new(),
+                            })
+                        }
+                    })
+                    .collect();
+                let canonical_sha256 = compute_canonical_turns_sha256(&turns);
+                let updated_epoch = parse_iso_epoch(Some(&info.updated_at))
+                    .unwrap_or_else(|| file_mtime_secs(&db_path).unwrap_or(0.0));
+                let is_active = active_native_ids.contains(&info.id)
+                    || is_path_recently_modified(&db_path, recent_write_window_s);
+                out.push(DiscoveredConversation {
+                    store_id: "cursor-sdk".to_string(),
+                    provider_family: "cursor".to_string(),
+                    native_id: info.id,
+                    title: info.title,
+                    title_is_explicit: !info.raw_name.is_empty() && info.raw_name != "New Agent",
+                    workspace_path: ws_path.clone(),
+                    created_at: info.created_at,
+                    updated_at: info.updated_at,
+                    updated_epoch,
+                    is_ephemeral: turns.is_empty(),
+                    turns,
+                    canonical_sha256,
+                    native_sha256: info.blobs_sha256,
+                    is_active,
+                    provenance,
+                    linked_t3_native: None,
+                    handoff_thread_id: None,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn read_cursor_desktop_conversations(
+    cursor_desktop_dir: &Path,
+    recent_write_window_s: f64,
+) -> Vec<DiscoveredConversation> {
+    let db_path = cursor_desktop_dir
+        .join("User")
+        .join("globalStorage")
+        .join("state.vscdb");
+    let db_active = is_path_recently_modified(&db_path, recent_write_window_s);
+    discover_cursor_desktop_sessions(cursor_desktop_dir)
+        .into_iter()
+        .filter_map(|sess| {
+            if is_t3_ephemeral_workspace_uris(Some(&sess.workspace_path)) {
+                return None;
+            }
+            let turns: Vec<HubCanonicalTurn> = sess
+                .turns
+                .into_iter()
+                .filter_map(|(r, t, ts)| {
+                    let norm = normalize_turn_text(&t);
+                    if norm.is_empty() {
+                        None
+                    } else {
+                        Some(HubCanonicalTurn {
+                            role: r,
+                            text: norm,
+                            timestamp: ts,
+                        })
+                    }
+                })
+                .collect();
+            if turns
+                .first()
+                .is_some_and(|t| t.text.contains(T3_TITLE_GEN_MARKER))
+            {
+                return None;
+            }
+            let canonical_sha256 = compute_canonical_turns_sha256(&turns);
+            Some(DiscoveredConversation {
+                store_id: "cursor-desktop".to_string(),
+                provider_family: "cursor".to_string(),
+                native_id: sess.composer_id,
+                title: sess.title,
+                title_is_explicit: sess.title_is_explicit,
+                workspace_path: sess.workspace_path,
+                created_at: sess.created_at,
+                updated_at: sess.updated_at,
+                updated_epoch: sess.updated_epoch,
+                is_ephemeral: turns.is_empty(),
+                turns,
+                canonical_sha256,
+                native_sha256: sess.native_sha256,
+                is_active: db_active,
+                provenance: None,
+                linked_t3_native: None,
+                handoff_thread_id: None,
+            })
+        })
+        .collect()
+}
+
+fn read_gemini_conversations(
+    gemini_dir: &Path,
+    recent_write_window_s: f64,
+) -> Vec<DiscoveredConversation> {
+    discover_gemini_sessions(gemini_dir, recent_write_window_s)
+        .into_iter()
+        .map(|rec| DiscoveredConversation {
+            store_id: "gemini".to_string(),
+            provider_family: "gemini".to_string(),
+            native_id: rec.session_id,
+            title: rec.title,
+            title_is_explicit: rec.title_is_explicit,
+            workspace_path: rec.cwd,
+            created_at: rec.created_at,
+            updated_at: rec.updated_at,
+            updated_epoch: rec.updated_epoch,
+            is_ephemeral: rec.turns.is_empty() || rec.is_subagent,
+            turns: rec.turns,
+            canonical_sha256: rec.canonical_sha256,
+            native_sha256: rec.native_sha256,
+            is_active: rec.is_active,
+            provenance: rec.provenance,
+            linked_t3_native: None,
+            handoff_thread_id: None,
+        })
+        .collect()
 }
 
 fn read_antigravity_turns_from_db(
@@ -1879,7 +2414,8 @@ pub fn write_antigravity_session(
         let con =
             open_sqlite_rw(&tmp_db, 10).map_err(|e| format!("open antigravity tmp db: {e}"))?;
         con.execute_batch(
-            "CREATE TABLE `trajectory_meta` (`trajectory_id` text,`cascade_id` text,`trajectory_type` integer,`source` integer,PRIMARY KEY (`trajectory_id`));
+            "PRAGMA user_version = 1;
+             CREATE TABLE `trajectory_meta` (`trajectory_id` text,`cascade_id` text,`trajectory_type` integer,`source` integer,PRIMARY KEY (`trajectory_id`));
              CREATE TABLE `steps` (`idx` integer,`step_type` integer NOT NULL DEFAULT 0,`status` integer NOT NULL DEFAULT 0,`has_subtrajectory` numeric NOT NULL DEFAULT false,`metadata` blob,`error_details` blob,`permissions` blob,`task_details` blob,`render_info` blob,`step_payload` blob,`step_format` integer NOT NULL DEFAULT 0,PRIMARY KEY (`idx`));
              CREATE TABLE `gen_metadata` (`idx` integer,`data` blob,`size` integer NOT NULL DEFAULT 0,PRIMARY KEY (`idx`));
              CREATE TABLE `executor_metadata` (`idx` integer,`data` blob,PRIMARY KEY (`idx`));
@@ -2002,7 +2538,8 @@ pub fn write_antigravity_session(
         .unwrap_or(false);
     if !has_table {
         scon.execute_batch(
-            "CREATE TABLE conversation_summaries (
+            "PRAGMA user_version = 3;
+             CREATE TABLE conversation_summaries (
                conversation_id TEXT PRIMARY KEY,
                title TEXT,
                preview TEXT,
@@ -2145,15 +2682,18 @@ fn find_antigravity_store<'a>(
     ag_stores.iter().find(|s| s.label == label)
 }
 
-/// Collapse multi-store target families into one canonical target store per family for cross-product
-/// synthesis (same-family lossless sync handles intra-family mirroring).
+/// Collapse multi-store target families into one canonical writable target store per family for
+/// cross-product synthesis (same-family lossless sync handles intra-family mirroring).
 fn canonical_cross_product_targets(
     to_stores: &BTreeSet<String>,
     ag_stores: &[AntigravityStore],
 ) -> Vec<(String, String)> {
     let mut by_family: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for s in to_stores {
-        if s == "t3" {
+        if matches!(
+            s.as_str(),
+            "t3" | "cursor-ide" | "cursor-sdk" | "cursor-desktop"
+        ) {
             continue;
         }
         let fam = store_family(s).to_string();
@@ -2205,9 +2745,9 @@ pub fn run_cross_product_sync(
     all_scan_stores.extend(installed.iter().cloned());
 
     let (_, active_t3_native_ids) = read_active_t3_runs(roots.base_dir);
-    let legacy_sections = hub.load_legacy_sections().unwrap_or_default();
-    let ag_link_map = build_ag_link_pairs(&legacy_sections);
-    let ag_forked_cli_set: HashSet<String> = legacy_sections
+    let state_sections = hub.load_state_sections().unwrap_or_default();
+    let ag_link_map = build_ag_link_pairs(&state_sections);
+    let ag_forked_cli_set: HashSet<String> = state_sections
         .get("antigravity_forked_cli_cids")
         .and_then(Value::as_object)
         .map(|m| m.keys().cloned().collect())
@@ -2234,6 +2774,27 @@ pub fn run_cross_product_sync(
                 roots.base_dir,
                 store_id,
                 &active_t3_native_ids,
+                opts.recent_write_window_s,
+            )),
+            "cursor-ide" => discovered.extend(read_cursor_ide_conversations(
+                roots.cursor_dir,
+                roots.cursor_desktop_dir,
+                roots.base_dir,
+                opts.recent_write_window_s,
+            )),
+            "cursor-sdk" => discovered.extend(read_cursor_sdk_conversations(
+                roots.cursor_dir,
+                roots.cursor_desktop_dir,
+                roots.base_dir,
+                &active_t3_native_ids,
+                opts.recent_write_window_s,
+            )),
+            "cursor-desktop" => discovered.extend(read_cursor_desktop_conversations(
+                roots.cursor_desktop_dir,
+                opts.recent_write_window_s,
+            )),
+            "gemini" => discovered.extend(read_gemini_conversations(
+                roots.gemini_dir,
                 opts.recent_write_window_s,
             )),
             "t3" => discovered.extend(read_t3_conversations(roots.base_dir)),
@@ -2315,7 +2876,7 @@ pub fn run_cross_product_sync(
                 .or_default()
                 .push((fam.to_string(), canon));
         }
-        if let Some(t3_acp) = legacy_sections.get("t3_acp").and_then(Value::as_object) {
+        if let Some(t3_acp) = state_sections.get("t3_acp").and_then(Value::as_object) {
             let mut keys: Vec<&String> = t3_acp.keys().collect();
             keys.sort();
             for cli_cid in keys {
@@ -2662,6 +3223,7 @@ pub fn run_cross_product_sync(
     let mut skipped_empty: usize = 0;
     let mut wrote_antigravity = false;
     let mut wrote_cursor = false;
+    let mut t3_bridge_stores: BTreeSet<String> = BTreeSet::new();
 
     for (logical_id, copies) in &by_logical {
         // Pick the authoritative source copy: prefer native copy (most turns, then newest updated_epoch).
@@ -2839,23 +3401,109 @@ pub fn run_cross_product_sync(
             .filter(|c| c.sync_kind == "native" && c.conv.store_id != "t3")
             .map(|c| c.conv.provider_family.as_str())
             .collect();
+        let has_writable_cursor_copy = copies
+            .iter()
+            .any(|c| matches!(c.conv.store_id.as_str(), "cursor-cli" | "cursor-acp"));
+        let has_t3_copy = copies.iter().any(|c| c.conv.store_id == "t3");
+
+        // Determine per-conversation target list respecting `opts.matrix` + optional T3 bridge.
+        let mut per_conv_targets: Vec<(String, String, bool)> = Vec::new(); // (family, store_id, is_t3_bridge)
+        for (target_family, target_store_id) in &target_specs {
+            let allow_readonly_cursor_to_writable = target_family == "cursor"
+                && src_copy.conv.provider_family == "cursor"
+                && matches!(
+                    src_copy.conv.store_id.as_str(),
+                    "cursor-ide" | "cursor-sdk" | "cursor-desktop"
+                )
+                && !has_writable_cursor_copy;
+
+            if !allow_readonly_cursor_to_writable
+                && (target_family == &src_copy.conv.provider_family
+                    || native_families.contains(target_family.as_str()))
+            {
+                continue;
+            }
+            if !opts.matrix.allows(&src_copy.conv.store_id, target_store_id) {
+                continue;
+            }
+            per_conv_targets.push((target_family.clone(), target_store_id.clone(), false));
+        }
+
+        // T3 Bridge Routing: if `<src> -> t3` is allowed, T3 has no copy yet, and no native copy
+        // exists in `opts.direct_t3_families` (e.g. Cursor without Cursor ACP, Grok Build, or
+        // Gemini CLI), ensure ONE deterministic T3-importable store carries a converted copy so
+        // Phase 3 imports this conversation into T3 Code without duplicates.
+        let mut chosen_t3_bridge_store: Option<String> = None;
+        if opts.to_stores.contains("t3")
+            && !has_t3_copy
+            && opts.matrix.allows(&src_copy.conv.store_id, "t3")
+            && !native_families
+                .iter()
+                .any(|f| opts.direct_t3_families.contains(f))
+        {
+            let bridge_priority = [
+                ("antigravity", "antigravity-cli"),
+                ("claude", "claude"),
+                ("codex", "codex"),
+                ("cursor", "cursor-acp"),
+            ];
+            // First prefer a T3-importable store already in `per_conv_targets`.
+            for &(fam, sid) in &bridge_priority {
+                if !opts.direct_t3_families.contains(fam) {
+                    continue;
+                }
+                if per_conv_targets
+                    .iter()
+                    .any(|(tf, ts, _)| tf == fam && ts == sid)
+                {
+                    chosen_t3_bridge_store = Some(sid.to_string());
+                    break;
+                }
+            }
+            // Otherwise pick the highest-priority installed store in `opts.direct_t3_families`
+            // (so e.g. `cursor -> t3` works even if `cursor -> antigravity` is turned off).
+            if chosen_t3_bridge_store.is_none() {
+                for &(fam, sid) in &bridge_priority {
+                    if !opts.direct_t3_families.contains(fam) {
+                        continue;
+                    }
+                    let available = match sid {
+                        "antigravity-cli" => installed.iter().any(|s| s.starts_with("antigravity")),
+                        other => installed.contains(other),
+                    };
+                    if available {
+                        chosen_t3_bridge_store = Some(sid.to_string());
+                        if !per_conv_targets.iter().any(|(_, ts, _)| ts == sid) {
+                            per_conv_targets.push((fam.to_string(), sid.to_string(), true));
+                        }
+                        break;
+                    }
+                }
+            }
+            if let Some(ref bstore) = chosen_t3_bridge_store {
+                t3_bridge_stores.insert(bstore.clone());
+            }
+        }
 
         let mut converted_to: Vec<String> = Vec::new();
         let mut any_up_to_date_here = false;
 
-        for (target_family, target_store_id) in &target_specs {
-            // Skip same-family (handled losslessly by Antigravity/Cursor engines) and any family that already has a native copy!
-            if target_family == &src_copy.conv.provider_family
-                || native_families.contains(target_family.as_str())
-            {
-                continue;
-            }
+        for (target_family, target_store_id, is_t3_bridge) in &per_conv_targets {
             if hub.is_target_excluded(logical_id, target_store_id)? {
                 continue;
             }
 
             let existing_target = copies.iter().find(|c| {
-                c.conv.store_id == *target_store_id || c.conv.provider_family == *target_family
+                if target_family == "cursor"
+                    && matches!(
+                        src_copy.conv.store_id.as_str(),
+                        "cursor-ide" | "cursor-sdk" | "cursor-desktop"
+                    )
+                {
+                    c.conv.store_id == *target_store_id
+                } else {
+                    c.conv.store_id == *target_store_id || c.conv.provider_family == *target_family
+                }
             });
 
             if let Some(et) = existing_target {
@@ -2865,6 +3513,32 @@ pub fn run_cross_product_sync(
                 if et.conv.canonical_sha256 == src_copy.conv.canonical_sha256
                     && et.base_canonical_sha256 == src_copy.conv.canonical_sha256
                 {
+                    if !opts.dry_run {
+                        if chosen_t3_bridge_store.as_deref() == Some(target_store_id.as_str())
+                            && hub.get_t3_dedup(logical_id)?.is_none()
+                        {
+                            let _ = hub.record_t3_dedup(&T3DedupDecision {
+                                logical_id: logical_id.clone(),
+                                preferred_store_id: target_store_id.clone(),
+                                preferred_native_id: et.conv.native_id.clone(),
+                                t3_thread_id: String::new(),
+                                updated_at: HubDb::now_iso(),
+                            });
+                        }
+                        if !*is_t3_bridge
+                            && let Ok(Some(mut existing_row)) =
+                                hub.find_copy_by_store_native(target_store_id, &et.conv.native_id)
+                            && existing_row.metadata_json.contains("t3_bridge_only")
+                        {
+                            existing_row.metadata_json = "{}".to_string();
+                            let _ = hub.upsert_store_copy(&existing_row);
+                            if target_family == "antigravity" {
+                                wrote_antigravity = true;
+                            } else if target_family == "cursor" {
+                                wrote_cursor = true;
+                            }
+                        }
+                    }
                     any_up_to_date_here = true;
                     continue;
                 }
@@ -2888,7 +3562,12 @@ pub fn run_cross_product_sync(
             };
 
             if opts.dry_run {
-                converted_to.push(target_store_id.clone());
+                let label = if *is_t3_bridge {
+                    format!("{target_store_id} (t3-bridge)")
+                } else {
+                    target_store_id.clone()
+                };
+                converted_to.push(label);
                 continue;
             }
 
@@ -2929,9 +3608,31 @@ pub fn run_cross_product_sync(
                     }
                     w.native_sha256
                 }),
+                "gemini" => write_gemini_session(
+                    roots.gemini_dir,
+                    &GeminiWriteSpec {
+                        session_id: &target_native_id,
+                        cwd: &workspace_path,
+                        title: &canonical_title,
+                        created_at: &src_copy.conv.created_at,
+                        updated_at: &src_copy.conv.updated_at,
+                        turns: &src_copy.conv.turns,
+                        provenance: Some(&provenance),
+                    },
+                )
+                .map(|w| {
+                    backdate_to_source_epoch(
+                        &w.file_path,
+                        src_copy.conv.updated_epoch,
+                        opts.recent_write_window_s,
+                    );
+                    w.native_sha256
+                }),
                 "cursor" => write_cursor_session(roots.cursor_dir, target_store_id, &write_spec)
                     .map(|(_, sha)| {
-                        wrote_cursor = true;
+                        if !*is_t3_bridge {
+                            wrote_cursor = true;
+                        }
                         sha
                     }),
                 "antigravity" => {
@@ -2942,9 +3643,7 @@ pub fn run_cross_product_sync(
                             if target_store_id == "antigravity-cli" {
                                 Some(AntigravityStore {
                                     label: "antigravity-cli".to_string(),
-                                    root: crate::cli::default_home()
-                                        .join(".gemini")
-                                        .join("antigravity-cli"),
+                                    root: roots.gemini_dir.join("antigravity-cli"),
                                     app_data_dir: "antigravity-cli".to_string(),
                                 })
                             } else {
@@ -2953,7 +3652,9 @@ pub fn run_cross_product_sync(
                         });
                     match store_opt {
                         Some(st) => write_antigravity_session(&st, &write_spec).map(|(_, sha)| {
-                            wrote_antigravity = true;
+                            if !*is_t3_bridge {
+                                wrote_antigravity = true;
+                            }
                             sha
                         }),
                         None => Err(format!("Antigravity store {target_store_id} not available")),
@@ -2985,9 +3686,29 @@ pub fn run_cross_product_sync(
                         is_run_backed: false,
                         is_current_native: true,
                         is_archived: false,
-                        metadata_json: "{}".to_string(),
+                        metadata_json: if *is_t3_bridge {
+                            r#"{"t3_bridge_only":true}"#.to_string()
+                        } else {
+                            "{}".to_string()
+                        },
                     })?;
-                    converted_to.push(target_store_id.clone());
+                    if chosen_t3_bridge_store.as_deref() == Some(target_store_id.as_str())
+                        && hub.get_t3_dedup(logical_id)?.is_none()
+                    {
+                        let _ = hub.record_t3_dedup(&T3DedupDecision {
+                            logical_id: logical_id.clone(),
+                            preferred_store_id: target_store_id.clone(),
+                            preferred_native_id: target_native_id.clone(),
+                            t3_thread_id: String::new(),
+                            updated_at: HubDb::now_iso(),
+                        });
+                    }
+                    let label = if *is_t3_bridge {
+                        format!("{target_store_id} (t3-bridge)")
+                    } else {
+                        target_store_id.clone()
+                    };
+                    converted_to.push(label);
                 }
                 Err(e) => {
                     warnings.push(format!(
@@ -3029,6 +3750,7 @@ pub fn run_cross_product_sync(
         summary,
         wrote_antigravity,
         wrote_cursor,
+        t3_bridge_stores,
     })
 }
 

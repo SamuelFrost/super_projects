@@ -2226,6 +2226,22 @@ pub fn sync_antigravity_stores(
         return Err(format!("Unsupported sync direction: {}", opts.direction));
     }
 
+    let bridge_only_cli_cids: HashSet<String> = if state_file.is_file()
+        && crate::hub_db::HubDb::open_readonly(state_file).is_ok()
+        && let Ok(hub) = crate::hub_db::HubDb::open_readonly(state_file)
+    {
+        hub.list_all_copies()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| {
+                c.provider_family == "antigravity" && c.metadata_json.contains("t3_bridge_only")
+            })
+            .map(|c| c.native_id)
+            .collect()
+    } else {
+        HashSet::new()
+    };
+
     let mut store_data: HashMap<String, StoreSummaryData> = HashMap::new();
     let mut unreadable_labels: HashSet<String> = HashSet::new();
     for store in stores_in {
@@ -2558,6 +2574,13 @@ pub fn sync_antigravity_stores(
             continue;
         }
         if present.is_empty() {
+            continue;
+        }
+        // Skip mirroring bridge-only converted copies (created solely for `<src> -> t3` when
+        // `<src> -> antigravity` is disabled in `sync-targets.yaml`) into Antigravity IDE stores.
+        if bridge_only_cli_cids.contains(&lc.cli_cid)
+            && !present.iter().any(|p| is_antigravity_ide_store(&p.store))
+        {
             continue;
         }
 
@@ -3887,37 +3910,10 @@ pub fn sync_antigravity_stores(
                     let rec_ide_cid = derive_ide_cid(&rec_cli_cid);
                     let recovery_key =
                         format!("{}::branch::{}", cli_p.cid, fused.branch_fingerprint);
-                    let legacy_recovery_key = format!("{}::{}", cli_p.cid, fused.prefix_sha);
-                    let cli_prefix = format!("{}::", cli_p.cid);
 
-                    // Check saved state (new branch key, legacy prefix_sha key, or any prior
-                    // recovery for this CLI conversation covering the exact same fused boundary
-                    // before Antigravity context compaction changed `prefix_sha`).
-                    let existing_saved_pair: Option<(String, String)> = ag_recovered_forks
-                        .get(&recovery_key)
-                        .or_else(|| ag_recovered_forks.get(&legacy_recovery_key))
-                        .or_else(|| {
-                            ag_recovered_forks.iter().find_map(|(k, v)| {
-                                if !k.starts_with(&cli_prefix) {
-                                    return None;
-                                }
-                                let same_branch = v
-                                    .get("branch_fingerprint")
-                                    .and_then(Value::as_str)
-                                    .is_some_and(|fp| fp == fused.branch_fingerprint)
-                                    || v.get("trim_threshold")
-                                        .and_then(Value::as_u64)
-                                        .is_some_and(|t| t as usize == fused.trim_threshold)
-                                    || v.get("last_foreign_user_idx")
-                                        .and_then(Value::as_u64)
-                                        .is_some_and(|u| u as usize == fused.last_foreign_user_idx)
-                                    || v.get("step_count")
-                                        .and_then(Value::as_u64)
-                                        .is_some_and(|sc| sc as usize == fused.step_count);
-                                if same_branch { Some(v) } else { None }
-                            })
-                        })
-                        .and_then(|v| {
+                    // Check saved state by compaction-invariant `branch_fingerprint`.
+                    let existing_saved_pair: Option<(String, String)> =
+                        ag_recovered_forks.get(&recovery_key).and_then(|v| {
                             let c = v.get("cli_cid").and_then(Value::as_str)?;
                             let i = v
                                 .get("ide_cid")
@@ -3927,10 +3923,9 @@ pub fn sync_antigravity_stores(
                             Some((c.to_string(), i))
                         });
 
-                    // State-reset-proof & legacy-UUID-proof scan: detect any already-recovered
-                    // DB across all Antigravity stores whose `USER_INPUT` prefix matches the
-                    // compaction-invariant `branch_fingerprint` (even if its UUID came from an
-                    // older pre-compaction `prefix_sha` or if it was later continued).
+                    // State-reset-proof scan: detect any already-recovered DB across all
+                    // Antigravity stores whose `USER_INPUT` prefix matches the compaction-invariant
+                    // `branch_fingerprint` (even after a hub DB wipe or later continuation).
                     let existing_disk_pair: Option<(String, String)> = if existing_saved_pair
                         .is_some()
                     {
@@ -4419,6 +4414,8 @@ pub struct AntigravityT3ImportOptions<'a> {
     pub workspace_filter: Option<&'a str>,
     pub dry_run: bool,
     pub limit: usize,
+    pub direct_t3_families: &'a HashSet<&'a str>,
+    pub matrix: Option<&'a crate::config::SyncTargetMatrix>,
 }
 
 #[derive(Debug, Clone)]
@@ -5025,6 +5022,44 @@ pub fn sync_t3_antigravity_acp_sessions(
             .then_with(|| a.session_id.cmp(&b.session_id))
     });
 
+    // Filter work_queue by hub dedup + SyncTargetMatrix BEFORE the fast-path / dry-run check so
+    // dry-run and live-run match and unnecessary RPC sessions are skipped.
+    let hub_ro_pre = if state_file.is_file() {
+        crate::hub_db::HubDb::open_readonly(state_file).ok()
+    } else {
+        None
+    };
+    let should_skip_ag_t3 = |sid: &str, hub_opt: Option<&crate::hub_db::HubDb>| -> bool {
+        if let Some(hub) = hub_opt {
+            ag_stores.iter().any(|s| {
+                hub.should_skip_t3_import_for_copy_with_policy(
+                    &s.label,
+                    sid,
+                    opts.direct_t3_families,
+                    opts.matrix,
+                )
+            }) || hub.should_skip_t3_import_for_copy_with_policy(
+                "antigravity-cli",
+                sid,
+                opts.direct_t3_families,
+                opts.matrix,
+            )
+        } else {
+            opts.matrix.is_some_and(|m| {
+                !m.allows("antigravity-cli", "t3") && !m.allows("antigravity-ide", "t3")
+            })
+        }
+    };
+    work_queue.retain(|item| {
+        if should_skip_ag_t3(&item.session_id, hub_ro_pre.as_ref()) {
+            already_imported += 1;
+            false
+        } else {
+            true
+        }
+    });
+    drop(hub_ro_pre);
+
     // Step 3: FAST PATH — if nothing to import/finish/refresh and no ambiguous local DBs, skip RPC completely!
     let need_rpc = (!work_queue.is_empty() && !opts.dry_run) || unknown_ws_unowned_count > 0;
 
@@ -5309,9 +5344,8 @@ pub fn sync_t3_antigravity_acp_sessions(
     let mut imported_so_far = 0usize;
     let mut deferred_count = 0usize;
     let mut stop_msg: Option<String> = None;
-    let hub_db_path = crate::hub_db::resolve_hub_db_path(state_file);
-    let hub_ro = if hub_db_path.is_file() {
-        crate::hub_db::HubDb::open_readonly(&hub_db_path).ok()
+    let hub_ro = if state_file.is_file() {
+        crate::hub_db::HubDb::open_readonly(state_file).ok()
     } else {
         None
     };
@@ -5320,14 +5354,8 @@ pub fn sync_t3_antigravity_acp_sessions(
         if !usable_instances.contains(&item.inst_id) {
             continue;
         }
-        // Single-T3-thread dedupe: skip converted Antigravity copies whose logical conversation
-        // already has a native T3-importable copy or T3 thread.
-        if let Some(ref hub) = hub_ro
-            && (ag_stores
-                .iter()
-                .any(|s| hub.should_skip_t3_import_for_copy(&s.label, &item.session_id))
-                || hub.should_skip_t3_import_for_copy("antigravity-cli", &item.session_id))
-        {
+        // Single-T3-thread dedupe + policy filter (also covers items discovered via listAcpRegistrySessions).
+        if should_skip_ag_t3(&item.session_id, hub_ro.as_ref()) {
             already_imported += 1;
             continue;
         }
@@ -5490,6 +5518,22 @@ pub fn sync_t3_antigravity_acp_sessions(
                             }),
                         );
                         state_dirty = true;
+                    }
+                    if let Ok(hub_rw) = crate::hub_db::HubDb::open(state_file)
+                        && let Ok(Some(copy)) = hub_rw
+                            .find_copy_by_store_native("antigravity-cli", &item.session_id)
+                            .or_else(|_| {
+                                hub_rw
+                                    .find_copy_by_store_native("antigravity-ide", &item.session_id)
+                            })
+                    {
+                        let _ = hub_rw.record_t3_dedup(&crate::hub_db::T3DedupDecision {
+                            logical_id: copy.logical_id,
+                            preferred_store_id: copy.store_id,
+                            preferred_native_id: copy.native_id,
+                            t3_thread_id: tid.clone(),
+                            updated_at: crate::hub_db::HubDb::now_iso(),
+                        });
                     }
                 } else {
                     already_imported += 1;

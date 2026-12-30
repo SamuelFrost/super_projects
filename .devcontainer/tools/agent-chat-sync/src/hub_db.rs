@@ -118,23 +118,6 @@ pub fn default_hub_db_path() -> PathBuf {
         .join("sync.sqlite")
 }
 
-pub fn is_sqlite_path(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some("sqlite" | "sqlite3" | "db")
-    )
-}
-
-pub fn resolve_hub_db_path(state_or_db_path: &Path) -> PathBuf {
-    if is_sqlite_path(state_or_db_path) {
-        state_or_db_path.to_path_buf()
-    } else {
-        let mut os = state_or_db_path.as_os_str().to_os_string();
-        os.push(".sqlite");
-        PathBuf::from(os)
-    }
-}
-
 pub struct HubDb {
     path: PathBuf,
     con: Connection,
@@ -279,7 +262,7 @@ impl HubDb {
                    tokenize='unicode61'
                  );
 
-                 CREATE TABLE IF NOT EXISTS legacy_state_sections (
+                 CREATE TABLE IF NOT EXISTS sync_state_sections (
                    section_key TEXT PRIMARY KEY,
                    json_value TEXT NOT NULL
                  );
@@ -326,66 +309,19 @@ impl HubDb {
         Ok(())
     }
 
-    /// Migrate legacy JSON state (`super-projects-chat-sync-state.json`) into `legacy_state_sections`
-    /// once if the hub DB does not yet hold any legacy sections and has not already migrated it.
-    pub fn migrate_legacy_json_if_needed(&mut self, legacy_json: &Path) -> Result<bool, String> {
-        if !legacy_json.is_file() {
-            return Ok(false);
-        }
-        if self.get_meta("migrated_legacy_json")?.is_some() {
-            return Ok(false);
-        }
-        let existing_sections: i64 = self
-            .con
-            .query_row("SELECT COUNT(*) FROM legacy_state_sections", [], |r| {
-                r.get(0)
-            })
-            .map_err(|e| format!("count legacy_state_sections: {e}"))?;
-        if existing_sections > 0 {
-            return Ok(false);
-        }
-        let text = fs::read_to_string(legacy_json)
-            .map_err(|e| format!("read legacy state {}: {e}", legacy_json.display()))?;
-        let val: Value = serde_json::from_str(&text)
-            .map_err(|e| format!("parse legacy state {}: {e}", legacy_json.display()))?;
-        let Some(obj) = val.as_object() else {
-            return Ok(false);
-        };
-        let tx = self
-            .con
-            .transaction()
-            .map_err(|e| format!("begin migrate tx: {e}"))?;
-        for (k, v) in obj {
-            let serialized = serde_json::to_string(v)
-                .map_err(|e| format!("serialize legacy section {k}: {e}"))?;
-            tx.execute(
-                "INSERT INTO legacy_state_sections (section_key, json_value) VALUES (?1, ?2) \
-                 ON CONFLICT(section_key) DO UPDATE SET json_value = excluded.json_value",
-                params![k, serialized],
-            )
-            .map_err(|e| format!("insert legacy section {k}: {e}"))?;
-        }
-        tx.execute(
-            "INSERT INTO kv_meta (key, value) VALUES ('migrated_legacy_json', ?1) \
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [legacy_json.to_string_lossy().as_ref()],
-        )
-        .map_err(|e| format!("record migrated_legacy_json: {e}"))?;
-        tx.commit().map_err(|e| format!("commit migrate tx: {e}"))?;
-        Ok(true)
-    }
-
-    pub fn load_legacy_sections(&self) -> Result<Map<String, Value>, String> {
+    pub fn load_state_sections(&self) -> Result<Map<String, Value>, String> {
         let mut out = Map::new();
         let mut stmt = self
             .con
-            .prepare("SELECT section_key, json_value FROM legacy_state_sections ORDER BY section_key ASC")
-            .map_err(|e| format!("prepare load_legacy_sections: {e}"))?;
+            .prepare(
+                "SELECT section_key, json_value FROM sync_state_sections ORDER BY section_key ASC",
+            )
+            .map_err(|e| format!("prepare load_state_sections: {e}"))?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(|e| format!("query load_legacy_sections: {e}"))?;
+            .map_err(|e| format!("query load_state_sections: {e}"))?;
         for row in rows {
-            let (k, raw) = row.map_err(|e| format!("row load_legacy_sections: {e}"))?;
+            let (k, raw) = row.map_err(|e| format!("row load_state_sections: {e}"))?;
             if let Ok(v) = serde_json::from_str::<Value>(&raw) {
                 out.insert(k, v);
             }
@@ -397,25 +333,25 @@ impl HubDb {
         Ok(out)
     }
 
-    pub fn save_legacy_sections(&mut self, root: &Map<String, Value>) -> Result<(), String> {
+    pub fn save_state_sections(&mut self, root: &Map<String, Value>) -> Result<(), String> {
         let tx = self
             .con
             .transaction()
-            .map_err(|e| format!("begin save_legacy_sections tx: {e}"))?;
-        tx.execute("DELETE FROM legacy_state_sections", [])
-            .map_err(|e| format!("clear legacy_state_sections: {e}"))?;
+            .map_err(|e| format!("begin save_state_sections tx: {e}"))?;
+        tx.execute("DELETE FROM sync_state_sections", [])
+            .map_err(|e| format!("clear sync_state_sections: {e}"))?;
         let sorted: BTreeMap<&String, &Value> = root.iter().collect();
         for (k, v) in sorted {
             let raw = serde_json::to_string(v)
-                .map_err(|e| format!("serialize legacy section {k}: {e}"))?;
+                .map_err(|e| format!("serialize state section {k}: {e}"))?;
             tx.execute(
-                "INSERT INTO legacy_state_sections (section_key, json_value) VALUES (?1, ?2)",
+                "INSERT INTO sync_state_sections (section_key, json_value) VALUES (?1, ?2)",
                 params![k, raw],
             )
-            .map_err(|e| format!("save legacy section {k}: {e}"))?;
+            .map_err(|e| format!("save state section {k}: {e}"))?;
         }
         tx.commit()
-            .map_err(|e| format!("commit save_legacy_sections tx: {e}"))?;
+            .map_err(|e| format!("commit save_state_sections tx: {e}"))?;
         Ok(())
     }
 
@@ -943,40 +879,98 @@ impl HubDb {
         map
     }
 
-    /// Returns true if `(store_id, native_id)` is a `converted` copy whose logical conversation
-    /// is already represented in T3 Code via another copy (or whose origin family is imported via
-    /// a different preferred store so T3 Code does not create duplicate threads).
-    pub fn should_skip_t3_import_for_copy(&self, store_id: &str, native_id: &str) -> bool {
+    /// Returns true if `(store_id, native_id)` should be skipped during T3 Code import because:
+    /// 1. The configured `SyncTargetMatrix` disables `source -> t3` for this conversation's origin.
+    /// 2. Its logical conversation already has a T3 thread or another preferred T3-import slot.
+    /// 3. It is a `converted` copy and either a native sibling exists in `direct_t3_families`
+    ///    (families that actually have an enabled T3 import path), OR another converted sibling
+    ///    in `direct_t3_families` has higher priority for bridging into T3 Code.
+    pub fn should_skip_t3_import_for_copy_with_policy(
+        &self,
+        store_id: &str,
+        native_id: &str,
+        direct_t3_families: &std::collections::HashSet<&str>,
+        matrix: Option<&crate::config::SyncTargetMatrix>,
+    ) -> bool {
         let Ok(Some(copy)) = self.find_copy_by_store_native(store_id, native_id) else {
-            return false;
+            return matrix.is_some_and(|m| !m.allows(store_id, "t3"));
         };
-        if copy.sync_kind != "converted" {
-            return false;
+
+        let logical = self
+            .get_logical_conversation(&copy.logical_id)
+            .ok()
+            .flatten();
+
+        // Respect per-source target policy: check whether this conversation's origin is allowed to target T3.
+        if let Some(m) = matrix {
+            let origin_allowed = logical.as_ref().is_some_and(|l| {
+                m.allows(&l.origin_store_id, "t3") || m.allows(&l.origin_family, "t3")
+            });
+            let self_allowed = m.allows(store_id, "t3");
+            if copy.sync_kind == "converted" {
+                if !origin_allowed {
+                    return true;
+                }
+            } else if !self_allowed && !origin_allowed {
+                return true;
+            }
         }
+
+        let siblings = self
+            .list_copies_for_logical(&copy.logical_id)
+            .unwrap_or_default();
+
+        // Already represented in T3 Code via a live T3 thread copy.
+        if siblings.iter().any(|sib| sib.store_id == "t3") {
+            return copy.sync_kind == "converted";
+        }
+
         if let Ok(Some(dec)) = self.get_t3_dedup(&copy.logical_id) {
             return dec.preferred_store_id != store_id || dec.preferred_native_id != native_id;
         }
-        // If any native copy of this logical conversation exists in a T3-importable store
-        // (or a T3 copy itself already exists), prefer that over a converted copy!
-        if let Ok(siblings) = self.list_copies_for_logical(&copy.logical_id) {
-            for sib in siblings {
-                if sib.store_id == store_id && sib.native_id == native_id {
-                    continue;
-                }
-                if sib.store_id == "t3" {
-                    return true;
-                }
-                if sib.sync_kind == "native"
-                    && matches!(
-                        sib.provider_family.as_str(),
-                        "antigravity" | "claude" | "codex" | "cursor"
-                    )
-                {
-                    return true;
-                }
+
+        if copy.sync_kind != "converted" {
+            return false;
+        }
+
+        // If any native copy exists in an actively T3-importable family, prefer that native copy.
+        for sib in &siblings {
+            if sib.store_id == store_id && sib.native_id == native_id {
+                continue;
+            }
+            if sib.sync_kind == "native"
+                && direct_t3_families.contains(sib.provider_family.as_str())
+            {
+                return true;
             }
         }
-        false
+
+        // Otherwise (e.g. Cursor without Cursor ACP, Grok Build, or Gemini CLI), pick ONE
+        // deterministic winning converted store among siblings in `direct_t3_families` so at most
+        // one T3 thread is ever imported for this logical conversation.
+        let store_priority = |s: &str| -> u8 {
+            match s {
+                "antigravity-cli" => 0,
+                "antigravity-ide" => 1,
+                "claude" => 2,
+                "codex" => 3,
+                "cursor-acp" => 4,
+                _ => 9,
+            }
+        };
+        let winner = siblings
+            .iter()
+            .filter(|sib| direct_t3_families.contains(sib.provider_family.as_str()))
+            .min_by(|a, b| {
+                store_priority(&a.store_id)
+                    .cmp(&store_priority(&b.store_id))
+                    .then_with(|| a.store_id.cmp(&b.store_id))
+                    .then_with(|| a.native_id.cmp(&b.native_id))
+            });
+        match winner {
+            Some(w) => w.store_id != store_id || w.native_id != native_id,
+            None => true,
+        }
     }
 
     pub fn now_iso() -> String {

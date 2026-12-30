@@ -1,0 +1,28 @@
+# Copy this file to agent-chat-sync.config.override.yaml for machine-local overrides:
+#   cp .devcontainer/config/agent-chat-sync/agent-chat-sync.config.override.example.yaml \
+#      .devcontainer/config/agent-chat-sync/agent-chat-sync.config.override.yaml
+#
+# Do not commit agent-chat-sync.config.override.yaml (it is gitignored).
+# Uncomment any line to override the matching key in agent-chat-sync.config.yaml.
+# To customize exact agent-to-agent pairs (for example `cursor -> t3` or `t3 -> claude`),
+# edit ./sync-targets.override.yaml (see ./sync-targets.override.example.yaml) instead.
+
+# Disable automatic chat sync during container setup (keeps `agent-chat-sync` CLI installed):
+# auto_sync: false
+
+# Skip automatic `t3 project add` during setup sync:
+# create_projects: false
+
+# Adjust soft time budget (seconds; 0 for unlimited) or T3 Code startup wait:
+# time_budget: 120
+# wait_for_t3_seconds: 45
+
+# Scope automatic setup sync to a single workspace path:
+# workspace: "/workspaces"
+
+# Opt in to refreshing idle out-of-date ACP threads in T3 Code (resets T3 pins/custom titles):
+# refresh_acp_threads: true
+
+# Include 0-step/0-turn untitled stubs or allow mixed-provider T3 native imports:
+# include_empty: false
+# allow_mixed_t3_import: false

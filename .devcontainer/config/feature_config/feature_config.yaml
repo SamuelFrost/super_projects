@@ -80,7 +80,8 @@ claude_desktop: false # auto-enables: desktop_gui
 t3_code: true # auto-enables: agent_chat_sync, cloudflared, curl
 auto_start_t3_code: true # auto-enables: t3_code, agent_chat_sync, cloudflared, curl
 t3_code_desktop: false # auto-enables: desktop_gui, t3_code, agent_chat_sync, cloudflared, curl
-# Cross-product local agent chat synchronization CLI (`agent-chat-sync`, independent of T3 Code).
+# Cross-product local agent chat sync executable (`/usr/local/bin/agent-chat-sync`, built from .devcontainer/tools/agent-chat-sync/).
+# Auto-sync and directed agent sync targets live in .devcontainer/config/agent-chat-sync/ (`agent-chat-sync.config.yaml` and `sync-targets.yaml`).
 agent_chat_sync: true
 harness2: false # auto-enables: python, git, curl, nodejs, poppler_utils, docker_cli, google_cloud_cli
 

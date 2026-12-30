@@ -11,6 +11,8 @@ sh .devcontainer/config/agents/automated_configuration_processes/create_override
 sh .devcontainer/config/feature_config/automated_configuration_processes/write-compose-features
 sh .devcontainer/config/t3-code/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/t3-code/automated_configuration_processes/write-compose-t3-code
+sh .devcontainer/tools/agent-chat-sync/scripts/create_override_files_if_missing
+sh .devcontainer/tools/agent-chat-sync/scripts/write-compose-agent-chat-sync
 
 # Parse resolved-features.env as data without dot-sourcing a workspace-writable file.
 resolved_features_file=.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
@@ -40,6 +42,7 @@ if [ -r "$resolved_features_file" ] && [ ! -L "$resolved_features_file" ]; then
       FEATURE_VSCODE_REMOTE) FEATURE_VSCODE_REMOTE=$_feature_value ;;
       FEATURE_ANTIGRAVITY) FEATURE_ANTIGRAVITY=$_feature_value ;;
       FEATURE_ANTIGRAVITY_REMOTE) FEATURE_ANTIGRAVITY_REMOTE=$_feature_value ;;
+      FEATURE_AGENT_CHAT_SYNC) FEATURE_AGENT_CHAT_SYNC=$_feature_value ;;
       FEATURE_T3_CODE) FEATURE_T3_CODE=$_feature_value ;;
       FEATURE_T3_CODE_DESKTOP) FEATURE_T3_CODE_DESKTOP=$_feature_value ;;
       FEATURE_CADDY) FEATURE_CADDY=$_feature_value ;;

@@ -215,6 +215,7 @@ if [ "${FEATURE_AGENT_CHAT_SYNC:-false}" = true ]; then
   devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
 agent-chat-sync --help >/dev/null
+agent-chat-sync sync --dry-run --config-dir /workspaces/.devcontainer/config/agent-chat-sync >/dev/null
 '
 else
   # shellcheck disable=SC2016

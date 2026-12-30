@@ -2,8 +2,6 @@
 # Start the T3 Code server in the background when enabled via auto_start_t3_code.
 # Pass --connect-status (used by devcontainer.json postStartCommand) to apply the
 # environment name and handle/display T3 Connect enrollment without starting a server.
-# Pass --sync-chats (used by devcontainer.json postAttachCommand) to run automatic
-# chat synchronization on IDE attach/reopen when enabled.
 set -euo pipefail
 
 if ! command -v t3 >/dev/null 2>&1; then
@@ -11,27 +9,10 @@ if ! command -v t3 >/dev/null 2>&1; then
 fi
 
 mode="start"
-sync_time_budget=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --connect-status)
       mode="connect-status"
-      shift
-      ;;
-    --sync-chats)
-      mode="sync-chats"
-      shift
-      ;;
-    --time-budget)
-      if [ "$#" -ge 2 ]; then
-        sync_time_budget="$2"
-        shift 2
-      else
-        shift
-      fi
-      ;;
-    --time-budget=*)
-      sync_time_budget="${1#--time-budget=}"
       shift
       ;;
     *)
@@ -48,26 +29,6 @@ t3_remote_hint="${T3CODE_REMOTE_CONNECT_HINT:-false}"
 t3_auto_request_connect="${T3CODE_AUTO_REQUEST_REMOTE_CONNECT:-false}"
 t3_remote_connect_email="${T3CODE_REMOTE_CONNECT_EMAIL:-git}"
 t3_remote_connect_email_fallback="${T3CODE_REMOTE_CONNECT_EMAIL_FALLBACK:-}"
-t3_auto_sync_chats="${AGENT_CHAT_SYNC_AUTO_ON_STARTUP:-${T3_AUTO_SYNC_AGENT_CHAT_HISTORIES_ON_STARTUP:-false}}"
-
-run_startup_chat_sync() {
-  if [ "$t3_auto_sync_chats" != "true" ]; then
-    return 0
-  fi
-  if ! command -v sync-agent-chats-on-startup >/dev/null 2>&1; then
-    echo "agent-chat-sync startup sync skipped: sync-agent-chats-on-startup not available."
-    return 0
-  fi
-  local helper_mode="--startup"
-  if [ "$mode" = "sync-chats" ]; then
-    helper_mode="--attach"
-  fi
-  if [ -n "$sync_time_budget" ]; then
-    sync-agent-chats-on-startup "$helper_mode" --time-budget "$sync_time_budget" || true
-  else
-    sync-agent-chats-on-startup "$helper_mode" || true
-  fi
-}
 
 apply_environment_name() {
   if [ -z "$t3_environment_name" ]; then
@@ -163,29 +124,11 @@ if [ "$mode" = "connect-status" ]; then
   exit 0
 fi
 
-if [ "$mode" = "sync-chats" ]; then
-  if [ "$t3_auto_sync_chats" != "true" ]; then
-    exit 0
-  fi
-  # Wait briefly if T3 Code is still booting right after container start.
-  if [ "${SUPER_PROJECTS_AUTO_START_T3_CODE:-false}" = "true" ] && command -v curl >/dev/null 2>&1; then
-    for _ in $(seq 1 20); do
-      if curl -fsS -o /dev/null "http://127.0.0.1:${t3_port}/" 2>/dev/null; then
-        break
-      fi
-      sleep 0.5
-    done
-  fi
-  run_startup_chat_sync
-  exit 0
-fi
-
 apply_environment_name
 
 # Skip starting if something is already listening on the configured port.
 if command -v curl >/dev/null 2>&1 && curl -fsS -o /dev/null "http://127.0.0.1:${t3_port}/" 2>/dev/null; then
   echo "T3 Code already running: http://localhost:${t3_port}"
-  run_startup_chat_sync
   handle_t3_connect
   exit 0
 fi
@@ -220,7 +163,6 @@ fi
 
 if [ "$ready" = "true" ]; then
   echo "T3 Code ready: http://localhost:${t3_port}"
-  run_startup_chat_sync
 else
   echo "T3 Code starting (pid ${t3_pid}; logs: /tmp/t3-code.log): http://localhost:${t3_port}"
 fi

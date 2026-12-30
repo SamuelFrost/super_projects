@@ -481,7 +481,8 @@ RUN case "$TARGETARCH" in \
   && rm -rf /tmp/t3-download
 FROM t3-code-download-${INSTALL_T3_CODE} AS t3-code-download
 
-# Compiled Rust agent-chat-sync binary (bundled SQLite; independent of T3 Code; zero Python runtime dependency).
+# Compiled Rust agent-chat-sync executable (bundled SQLite; independent of T3 Code and coding tools; zero Python runtime dependency).
+# Built from .devcontainer/tools/agent-chat-sync/ (which also ships a standalone executable-only Dockerfile) and installed into `devcontainer`.
 # Unreachable when INSTALL_AGENT_CHAT_SYNC=false so minimal builds stay < 100 MB without pulling Rust.
 FROM empty-dir AS agent-chat-sync-build-false
 FROM rust:${RUST_VERSION}-slim-bookworm AS agent-chat-sync-build-true
@@ -1017,7 +1018,6 @@ ARG INSTALL_CHROME=false
 ARG INSTALL_DESKTOP_GUI=false
 ARG INSTALL_LOCAL_LLM=false
 ARG INSTALL_T3_CODE=false
-ARG INSTALL_AGENT_CHAT_SYNC=false
 ARG INSTALL_HARNESS2=false
 ARG INSTALL_GEMINI_CLI=false
 ARG INSTALL_ANTIGRAVITY_CLI=false
@@ -1062,7 +1062,6 @@ COPY --chmod=0755 \
   .devcontainer/scripts/dockerfile/print-grok-build-worker-hint \
   .devcontainer/scripts/dockerfile/start-vnc \
   .devcontainer/scripts/dockerfile/start-t3-code \
-  .devcontainer/scripts/dockerfile/sync-agent-chats-on-startup \
   .devcontainer/scripts/dockerfile/report-desktop-launcher-errors \
   .devcontainer/scripts/dockerfile/start-desktop-browser \
   /usr/local/bin/
@@ -1070,7 +1069,6 @@ COPY --chmod=0755 \
 RUN if [ "$INSTALL_CHROME" != "true" ]; then rm -f /usr/local/bin/chrome /usr/local/bin/start-desktop-browser; fi \
   && if [ "$INSTALL_LOCAL_LLM" != "true" ]; then rm -f /usr/local/bin/lllm; fi \
   && if [ "$INSTALL_T3_CODE" != "true" ]; then rm -f /usr/local/bin/start-t3-code; fi \
-  && if [ "$INSTALL_AGENT_CHAT_SYNC" != "true" ]; then rm -f /usr/local/bin/sync-agent-chats-on-startup; fi \
   && if [ "$INSTALL_GROK_BUILD_CLI" != "true" ]; then rm -f /usr/local/bin/print-grok-build-worker-hint; fi \
   && if [ "$INSTALL_DESKTOP_GUI" != "true" ]; then rm -f /usr/local/bin/start-vnc /usr/local/bin/report-desktop-launcher-errors; fi
 

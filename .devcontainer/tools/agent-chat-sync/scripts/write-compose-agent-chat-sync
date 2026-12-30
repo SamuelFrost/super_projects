@@ -1,0 +1,295 @@
+#!/bin/sh
+# Generate .devcontainer/config/agent-chat-sync/automated_configuration_processes/compose.agent-chat-sync.yaml
+# from resolved-features.env, agent-chat-sync.config.yaml, and optional agent-chat-sync.config.override.yaml.
+# Pure POSIX sh so host machines need no YAML parser or extra runtime installed.
+set -eu
+
+script_dir=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
+repo_root=$(CDPATH='' cd -- "${script_dir}/../../../.." && pwd)
+cfg_dir="${repo_root}/.devcontainer/config/agent-chat-sync"
+automation_dir="${cfg_dir}/automated_configuration_processes"
+resolved_features="${repo_root}/.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env"
+base_config="${cfg_dir}/agent-chat-sync.config.yaml"
+override_config="${cfg_dir}/agent-chat-sync.config.override.yaml"
+out_file="${automation_dir}/compose.agent-chat-sync.yaml"
+
+for path_check in "$cfg_dir" "$automation_dir" "$resolved_features" "$base_config" "$override_config" "$out_file"; do
+  if [ -L "$path_check" ]; then
+    printf 'agent-chat-sync: refusing to read/write through symlink %s\n' "$path_check" >&2
+    exit 1
+  fi
+done
+
+if [ ! -r "$resolved_features" ]; then
+  printf 'agent-chat-sync: missing %s (run write-compose-features first)\n' "$resolved_features" >&2
+  exit 1
+fi
+
+FEATURE_AGENT_CHAT_SYNC=false
+FEATURE_T3_CODE=false
+FEATURE_CLAUDE_CLI=false
+FEATURE_CLAUDE_DESKTOP=false
+FEATURE_CODEX_CLI=false
+FEATURE_CHATGPT_DESKTOP=false
+FEATURE_VSCODE=false
+FEATURE_VSCODE_REMOTE=false
+FEATURE_CURSOR=false
+FEATURE_CURSOR_REMOTE=false
+FEATURE_GROK_BUILD_CLI=false
+FEATURE_GEMINI_CLI=false
+FEATURE_ANTIGRAVITY=false
+FEATURE_ANTIGRAVITY_REMOTE=false
+FEATURE_ANTIGRAVITY_CLI=false
+
+# Parse resolved-features.env as data without dot-sourcing a workspace-writable file.
+while IFS='=' read -r _k _v || [ -n "$_k" ]; do
+  case "$_v" in
+    true | false) ;;
+    *) continue ;;
+  esac
+  case "$_k" in
+    FEATURE_AGENT_CHAT_SYNC) FEATURE_AGENT_CHAT_SYNC=$_v ;;
+    FEATURE_T3_CODE) FEATURE_T3_CODE=$_v ;;
+    FEATURE_CLAUDE_CLI) FEATURE_CLAUDE_CLI=$_v ;;
+    FEATURE_CLAUDE_DESKTOP) FEATURE_CLAUDE_DESKTOP=$_v ;;
+    FEATURE_CODEX_CLI) FEATURE_CODEX_CLI=$_v ;;
+    FEATURE_CHATGPT_DESKTOP) FEATURE_CHATGPT_DESKTOP=$_v ;;
+    FEATURE_VSCODE) FEATURE_VSCODE=$_v ;;
+    FEATURE_VSCODE_REMOTE) FEATURE_VSCODE_REMOTE=$_v ;;
+    FEATURE_CURSOR) FEATURE_CURSOR=$_v ;;
+    FEATURE_CURSOR_REMOTE) FEATURE_CURSOR_REMOTE=$_v ;;
+    FEATURE_GROK_BUILD_CLI) FEATURE_GROK_BUILD_CLI=$_v ;;
+    FEATURE_GEMINI_CLI) FEATURE_GEMINI_CLI=$_v ;;
+    FEATURE_ANTIGRAVITY) FEATURE_ANTIGRAVITY=$_v ;;
+    FEATURE_ANTIGRAVITY_REMOTE) FEATURE_ANTIGRAVITY_REMOTE=$_v ;;
+    FEATURE_ANTIGRAVITY_CLI) FEATURE_ANTIGRAVITY_CLI=$_v ;;
+  esac
+done <"$resolved_features"
+
+# Tracked defaults (overridden by agent-chat-sync.config.yaml and .override.yaml).
+auto_sync="true"
+create_projects="true"
+time_budget="90"
+wait_for_t3_seconds="30"
+include_empty="false"
+refresh_acp_threads="false"
+allow_mixed_t3_import="false"
+workspace=""
+
+trim_ws() {
+  _tw=$1
+  _tw=${_tw#"${_tw%%[![:space:]]*}"}
+  _tw=${_tw%"${_tw##*[![:space:]]}"}
+  printf '%s' "$_tw"
+}
+
+strip_unquoted_comment() {
+  _sc=$1
+  case "$_sc" in
+    *" #"*) _sc=${_sc%% \#*} ;;
+  esac
+  trim_ws "$_sc"
+}
+
+parse_yaml_scalar() {
+  _val=$(trim_ws "$1")
+  case "$_val" in
+    \"*)
+      YAML_SCALAR=$_val awk 'BEGIN {
+        s = ENVIRON["YAML_SCALAR"]; out = ""; i = 2; n = length(s)
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (c == "\\" && i < n) {
+            nxt = substr(s, i + 1, 1)
+            if (nxt == "\"" || nxt == "\\") { out = out nxt } else { out = out c nxt }
+            i += 2
+          } else if (c == "\"") {
+            rest = substr(s, i + 1)
+            if (rest == "" || rest ~ /^[ \t]*(#.*)?$/) { printf "%s", out }
+            exit 0
+          } else {
+            out = out c; i++
+          }
+        }
+      }'
+      ;;
+    \'*)
+      YAML_SCALAR=$_val awk 'BEGIN {
+        s = ENVIRON["YAML_SCALAR"]; out = ""; i = 2; n = length(s)
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (c == "\047") {
+            if (i < n && substr(s, i + 1, 1) == "\047") {
+              out = out "\047"; i += 2
+            } else {
+              rest = substr(s, i + 1)
+              if (rest == "" || rest ~ /^[ \t]*(#.*)?$/) { printf "%s", out }
+              exit 0
+            }
+          } else {
+            out = out c; i++
+          }
+        }
+      }'
+      ;;
+    *)
+      strip_unquoted_comment "$_val"
+      ;;
+  esac
+}
+
+load_config_file() {
+  _cfg=$1
+  [ -r "$_cfg" ] || return 0
+  _lineno=0
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    _lineno=$((_lineno + 1))
+    _line=$(printf '%s' "$_line" | tr -d '\r')
+    _trimmed=$(trim_ws "$_line")
+    case "$_trimmed" in
+      "" | "#"*) continue ;;
+    esac
+    case "$_trimmed" in
+      *:*) ;;
+      *)
+        printf 'agent-chat-sync: invalid line %s in %s: expected key: value\n' "$_lineno" "$_cfg" >&2
+        exit 1
+        ;;
+    esac
+    _key=$(trim_ws "${_trimmed%%:*}")
+    _val=$(parse_yaml_scalar "${_trimmed#*:}")
+    case "$_key" in
+      auto_sync) auto_sync=$_val ;;
+      create_projects) create_projects=$_val ;;
+      time_budget) time_budget=$_val ;;
+      wait_for_t3_seconds) wait_for_t3_seconds=$_val ;;
+      include_empty) include_empty=$_val ;;
+      refresh_acp_threads) refresh_acp_threads=$_val ;;
+      allow_mixed_t3_import) allow_mixed_t3_import=$_val ;;
+      workspace) workspace=$_val ;;
+      *)
+        printf 'agent-chat-sync: unknown key "%s" in %s:%s\n' "$_key" "$_cfg" "$_lineno" >&2
+        exit 1
+        ;;
+    esac
+  done <"$_cfg"
+}
+
+if [ ! -r "$base_config" ]; then
+  printf 'agent-chat-sync: missing %s\n' "$base_config" >&2
+  exit 1
+fi
+load_config_file "$base_config"
+if [ -e "$override_config" ]; then
+  load_config_file "$override_config"
+fi
+
+for _bool_pair in \
+  "auto_sync:${auto_sync}" \
+  "create_projects:${create_projects}" \
+  "include_empty:${include_empty}" \
+  "refresh_acp_threads:${refresh_acp_threads}" \
+  "allow_mixed_t3_import:${allow_mixed_t3_import}"; do
+  _bname=${_bool_pair%%:*}
+  _bval=${_bool_pair#*:}
+  case "$_bval" in
+    true | false) ;;
+    *)
+      printf 'agent-chat-sync: %s must be true or false (got "%s")\n' "$_bname" "$_bval" >&2
+      exit 1
+      ;;
+  esac
+done
+
+for _num_pair in \
+  "time_budget:${time_budget}" \
+  "wait_for_t3_seconds:${wait_for_t3_seconds}"; do
+  _nname=${_num_pair%%:*}
+  _nval=${_num_pair#*:}
+  case "$_nval" in
+    "" | *[!0-9]*)
+      printf 'agent-chat-sync: %s must be a non-negative integer (got "%s")\n' "$_nname" "$_nval" >&2
+      exit 1
+      ;;
+  esac
+done
+# Keep shellcheck aware validated values are parsed here (consumed by Rust CLI from YAML).
+: "$create_projects" "$time_budget" "$wait_for_t3_seconds" "$include_empty" "$refresh_acp_threads" "$allow_mixed_t3_import" "$workspace"
+
+# Build enabled store list from resolved-features.env so `agent-chat-sync` inside
+# `devcontainer` does not treat pre-created empty mountpoints for disabled features as installed.
+enabled_stores=""
+add_store() {
+  if [ -z "$enabled_stores" ]; then
+    enabled_stores=$1
+  else
+    enabled_stores="${enabled_stores},$1"
+  fi
+}
+
+if [ "$FEATURE_CLAUDE_CLI" = true ] || [ "$FEATURE_CLAUDE_DESKTOP" = true ]; then
+  add_store claude
+fi
+
+if [ "$FEATURE_CODEX_CLI" = true ] || [ "$FEATURE_CHATGPT_DESKTOP" = true ] ||
+  [ "$FEATURE_VSCODE" = true ] || [ "$FEATURE_VSCODE_REMOTE" = true ] ||
+  [ "$FEATURE_CURSOR" = true ] || [ "$FEATURE_CURSOR_REMOTE" = true ] ||
+  [ "$FEATURE_ANTIGRAVITY" = true ] || [ "$FEATURE_ANTIGRAVITY_REMOTE" = true ]; then
+  add_store codex
+fi
+
+if [ "$FEATURE_GROK_BUILD_CLI" = true ]; then
+  add_store grok
+fi
+
+if [ "$FEATURE_GROK_BUILD_CLI" = true ] || [ "$FEATURE_CURSOR" = true ] || [ "$FEATURE_CURSOR_REMOTE" = true ]; then
+  add_store cursor
+fi
+
+if [ "$FEATURE_CURSOR" = true ]; then
+  add_store cursor-desktop
+fi
+
+if [ "$FEATURE_GEMINI_CLI" = true ]; then
+  add_store gemini
+fi
+
+if [ "$FEATURE_ANTIGRAVITY" = true ] || [ "$FEATURE_ANTIGRAVITY_REMOTE" = true ]; then
+  add_store antigravity-ide
+fi
+
+if [ "$FEATURE_ANTIGRAVITY_CLI" = true ]; then
+  add_store antigravity-cli
+fi
+
+if [ "$FEATURE_T3_CODE" = true ]; then
+  add_store t3
+fi
+
+mkdir -p "$automation_dir"
+tmp_file=$(mktemp "${automation_dir}/.compose.agent-chat-sync.XXXXXX")
+trap 'rm -f "$tmp_file"' EXIT
+
+if [ "$FEATURE_AGENT_CHAT_SYNC" != true ]; then
+  {
+    printf '%s\n' '# Written by tools/agent-chat-sync/scripts/write-compose-agent-chat-sync. Do not edit.'
+    printf '%s\n' '# agent_chat_sync is disabled (agent_chat_sync: false in feature_config).'
+  } >"$tmp_file"
+else
+  {
+    printf '%s\n' '# Written by tools/agent-chat-sync/scripts/write-compose-agent-chat-sync. Do not edit.'
+    printf '%s\n' '# Edit ../agent-chat-sync.config.yaml (or ../agent-chat-sync.config.override.yaml) and ../sync-targets.yaml (or ../sync-targets.override.yaml) instead.'
+    printf '%s\n' 'services:'
+    printf '%s\n' '  devcontainer:'
+    printf '%s\n' '    environment:'
+    printf '      AGENT_CHAT_SYNC_AUTO_SYNC: "%s"\n' "$auto_sync"
+    printf '%s\n' '      AGENT_CHAT_SYNC_CONFIG_DIR: "/workspaces/.devcontainer/config/agent-chat-sync"'
+    if [ -n "$enabled_stores" ]; then
+      printf '      AGENT_CHAT_SYNC_ENABLED_STORES: "%s"\n' "$enabled_stores"
+    fi
+  } >"$tmp_file"
+fi
+
+chmod 644 "$tmp_file"
+mv -f "$tmp_file" "$out_file"
+trap - EXIT

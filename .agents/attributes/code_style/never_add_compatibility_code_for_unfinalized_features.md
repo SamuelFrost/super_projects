@@ -1,0 +1,3 @@
+# Constraint — never add legacy or compatibility code for unfinalized features
+
+Never add legacy or backwards-compatibility code (such as fallback paths, deprecated aliases, migration shims, or legacy format support) for features that have not been finalized (for example, unmerged or still-in-development changes). If a later commit changes an in-development feature, configuration, or interface, update it directly instead of keeping compatibility code, and provide a thorough explanation in the commit message (including what changed, why, and any local configuration or state updates needed) so the commit history documents the transition.

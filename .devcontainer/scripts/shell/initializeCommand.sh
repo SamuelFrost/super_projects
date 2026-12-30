@@ -35,6 +35,8 @@ if [ -r "$resolved_features_file" ] && [ ! -L "$resolved_features_file" ]; then
       FEATURE_VSCODE_REMOTE) FEATURE_VSCODE_REMOTE=$_feature_value ;;
       FEATURE_ANTIGRAVITY) FEATURE_ANTIGRAVITY=$_feature_value ;;
       FEATURE_ANTIGRAVITY_REMOTE) FEATURE_ANTIGRAVITY_REMOTE=$_feature_value ;;
+      FEATURE_ANDROID_EMULATOR) FEATURE_ANDROID_EMULATOR=$_feature_value ;;
+      FEATURE_ARTEMIS) FEATURE_ARTEMIS=$_feature_value ;;
     esac
   done <"$resolved_features_file"
 fi
@@ -48,6 +50,7 @@ sh .devcontainer/config/automated_configuration_processes/host_filesystem_compat
 sh .devcontainer/config/automated_configuration_processes/host_filesystem_compatibility/write-compose-project-directory
 sh .devcontainer/config/automated_configuration_processes/host_ide_settings/write-compose-host-ide-settings
 sh .devcontainer/config/automated_configuration_processes/ssh_known_hosts/write-compose-ssh-known-hosts
+sh .devcontainer/config/automated_configuration_processes/android_kvm/write-compose-android-kvm
 
 # Create only the .devcontainer/persist/ mount-point directories needed by enabled features.
 if [ -L ".devcontainer/persist" ]; then
@@ -99,4 +102,9 @@ if [ "${FEATURE_ANTIGRAVITY:-false}" = true ]; then
   create_persist_dir antigravity-ide-profile
 fi
 [ "${FEATURE_ANTIGRAVITY_REMOTE:-false}" = true ] && create_persist_dir antigravity-ide-server
+[ "${FEATURE_ANDROID_EMULATOR:-false}" = true ] && create_persist_dir android-sdk
+if [ "${FEATURE_ANDROID_EMULATOR:-false}" = true ] || [ "${FEATURE_ARTEMIS:-false}" = true ]; then
+  create_persist_dir android-avd
+fi
+[ "${FEATURE_ARTEMIS:-false}" = true ] && create_persist_dir artemis
 exit 0

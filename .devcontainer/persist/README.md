@@ -26,6 +26,9 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `c
 | `gh/` | `<name>_gh-data` | `~/.config/gh` | GitHub CLI authentication |
 | `git/` | `<name>_git-config` | `~/.config/git` | Git configuration |
 | `mise/` | `<name>_mise-data` | `~/.local/share/mise` | Runtime/tool installations and caches |
+| `android-sdk/` | `<name>_android-sdk-state` | `~/Android/Sdk` | Lazily downloaded Android SDK packages (`platform-tools`, `emulator`, system images, licenses) |
+| `android-avd/` | `<name>_android-avd-state` | `~/.android` | Android Virtual Devices (AVDs) and ADB RSA keys (shared by `android_emulator` and `artemis`) |
+| `artemis/` | `<name>_artemis-state` | `~/.artemis` | Google Artemis configuration (`.env`), traces, replay data, and SQLite database |
 | No devcontainer shortcut | `<name>_local-llm` | `/root/.ollama` in `local-llm` | Ollama downloaded models and model metadata |
 
 ## Application storage

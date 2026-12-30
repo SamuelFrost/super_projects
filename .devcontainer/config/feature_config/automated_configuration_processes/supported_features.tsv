@@ -34,3 +34,5 @@ cursor_cli	INSTALL_CURSOR_CLI
 claude_cli	INSTALL_CLAUDE_CLI
 chatgpt_desktop	INSTALL_CHATGPT
 claude_desktop	INSTALL_CLAUDE_DESKTOP
+android_emulator	INSTALL_ANDROID_EMULATOR
+artemis	INSTALL_ARTEMIS

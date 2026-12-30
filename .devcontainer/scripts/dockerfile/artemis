@@ -1,0 +1,56 @@
+#!/bin/sh
+# Wrapper for Google Artemis installed in /opt/artemis.
+# Keeps mutable state in ARTEMIS_APP_DIR (~/.artemis, persisted volume) and
+# synchronizes ADB_SERVER_SOCKET (used by adb) with ADB_HOST/ADB_PORT (used by
+# Artemis) and ANDROID_ADB_SERVER_HOST/PORT (used by adbutils).
+set -eu
+
+export ARTEMIS_APP_DIR="${ARTEMIS_APP_DIR:-/home/developer/.artemis}"
+mkdir -p "$ARTEMIS_APP_DIR"
+
+# If only ADB_SERVER_SOCKET=tcp:<host>:<port> is set, expose ADB_HOST/ADB_PORT.
+if [ -z "${ADB_HOST:-}" ] && [ -n "${ADB_SERVER_SOCKET:-}" ]; then
+  case "$ADB_SERVER_SOCKET" in
+    tcp:\[*]:*)
+      _socket_body=${ADB_SERVER_SOCKET#tcp:\[}
+      _socket_host=${_socket_body%%\]:*}
+      _socket_port=${_socket_body#*\]:}
+      ;;
+    tcp:*:*)
+      _socket_body=${ADB_SERVER_SOCKET#tcp:}
+      _socket_host=${_socket_body%:*}
+      _socket_port=${_socket_body##*:}
+      ;;
+    *)
+      _socket_host=
+      _socket_port=
+      ;;
+  esac
+  if [ -n "$_socket_host" ]; then
+    export ADB_HOST="$_socket_host"
+    if [ -z "${ADB_PORT:-}" ] && [ -n "$_socket_port" ]; then
+      export ADB_PORT="$_socket_port"
+    fi
+  fi
+fi
+
+# If ADB_HOST is set, expose matching ADB_SERVER_SOCKET and adbutils variables.
+if [ -n "${ADB_HOST:-}" ]; then
+  _adb_port=${ADB_PORT:-5037}
+  if [ -z "${ADB_SERVER_SOCKET:-}" ]; then
+    case "$ADB_HOST" in
+      \[*\]) _socket_host="$ADB_HOST" ;;
+      *:*) _socket_host="[${ADB_HOST}]" ;;
+      *) _socket_host="$ADB_HOST" ;;
+    esac
+    export ADB_SERVER_SOCKET="tcp:${_socket_host}:${_adb_port}"
+  fi
+  if [ -z "${ANDROID_ADB_SERVER_HOST:-}" ]; then
+    export ANDROID_ADB_SERVER_HOST="$ADB_HOST"
+  fi
+  if [ -z "${ANDROID_ADB_SERVER_PORT:-}" ]; then
+    export ANDROID_ADB_SERVER_PORT="$_adb_port"
+  fi
+fi
+
+exec /opt/artemis/bin/artemis "$@"

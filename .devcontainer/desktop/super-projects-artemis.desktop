@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Artemis Web UI
+Comment=Start the Artemis mobile automation web console on port 8080
+Exec=xfce4-terminal --working-directory=/workspaces --title="Artemis Web UI" --execute bash -lc "exec artemis ui --port 8080"
+TryExec=xfce4-terminal
+Icon=phone
+Terminal=false
+Categories=Development;
+StartupNotify=false

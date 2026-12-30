@@ -12,6 +12,7 @@ This index lists the available agent attributes by category. Link text uses each
 ## Code style
 
 - [Coding behavior guideline — avoid unnecessary complexity](code_style/avoid_unnecessary_complexity.md)
+- [Constraint — never add legacy or compatibility code for unfinalized features](code_style/never_add_compatibility_code_for_unfinalized_features.md)
 - [Coding behavior guideline — refactor shared behavior before duplicating](code_style/consider_refactoring_shared_behavior.md)
 - [Coding behavior guideline — keep things mostly DRY](code_style/keep_things_mostly_dry.md)
 - [Coding behavior guideline — prefer existing project patterns](code_style/prefer_existing_project_patterns.md)

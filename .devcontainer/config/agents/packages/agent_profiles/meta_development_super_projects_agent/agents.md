@@ -31,6 +31,7 @@ Local compose overrides (not committed) give this wrapper and the nested templat
 ## Strong rules
 
 - Avoid unnecessary complexity.
+- Never add legacy or backwards-compatibility code (such as fallback paths, deprecated aliases, migration shims, or legacy format support) for features that have not been finalized (for example, unmerged or still-in-development changes). If a later commit changes an in-development feature, configuration, or interface, update it directly instead of keeping compatibility code, and provide a thorough explanation in the commit message (including what changed, why, and any local configuration or state updates needed) so the commit history documents the transition.
 - Use informative variable and function names. Do not omit important context just to make names shorter.
 - Run formatters and linters for modified files before making commits. Never commit without checking that the modified lines pass the relevant formatters and linters.
 - Run faster checks before heavier ones: linters, spot tests, unit tests, integration tests, then end-to-end or acceptance tests when relevant.

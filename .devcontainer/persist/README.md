@@ -17,13 +17,15 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `c
 | `cursor-server/` | `<name>_cursor-server-state` | `~/.cursor-server` | Cursor remote server, extensions, settings, and remote workspace state |
 | `vscode-profile/` | `<name>_vscode-profile-state` | `~/.config/Code` | VS Code settings, workspace state, chat history, and account profile |
 | `vscode-extensions/` | `<name>_vscode-extensions-state` | `~/.vscode` | VS Code desktop CLI state and previously installed local extensions |
-| `vscode-server/` | `<name>_vscode-server-state` | `~/.vscode-server` | VS Code remote server, extensions, settings, and remote workspace state |
+| `vscode-server/` | `<name>_vscode-server-state` | `~/.vscode-server` | VS Code remote server, extensions, settings, user MCP config, and remote workspace state |
+| `copilot/` | `<name>_copilot-data` | `~/.copilot` | GitHub Copilot user-global skills installed when `vscode` or `vscode_remote` is enabled |
 | `antigravity-ide-profile/` | `<name>_antigravity-ide-profile-state` | `~/.config/Antigravity IDE` | Antigravity IDE settings, workspace state, chat history, and account profile |
 | `antigravity-ide/` | `<name>_antigravity-ide-state` | `~/.antigravity-ide` | Antigravity IDE local extensions and CLI state |
 | `antigravity-ide-server/` | `<name>_antigravity-ide-server-state` | `~/.antigravity-ide-server` | Antigravity IDE remote server, extensions, settings, and remote workspace state |
 | `antigravity-config/` | `<name>_antigravity-config-state` | `~/.config/antigravity` | Antigravity CLI, desktop, and remote IDE file-based plugin secrets and credential scope state |
 | `gemini/` | `<name>_gemini-data` | `~/.gemini` | Gemini CLI, Antigravity CLI (`agy`), and Antigravity IDE conversations, sessions, settings, and caches |
 | `agent-chat-sync/` | `<name>_agent-chat-sync-data` | `~/.local/share/agent-chat-sync` | Neutral `agent-chat-sync` SQLite hub (`sync.sqlite`) storing conversation lineage, canonical turns, FTS5 search index, and sync state (`agent_chat_sync: true`) |
+| `agent-config-sync/` | `<name>_agent-config-sync-data` | `~/.local/share/agent-config-sync` | Managed user-global package state (`managed-user-packages.json`) written by `agent-config-sync install-packages` (`use_agents_package: true`) |
 | `t3/` | `<name>_t3-data` | `~/.t3` | T3 Code server runtime, SQLite database, pairing sessions, T3 Connect login, and `userdata/settings.json` |
 | `t3-desktop/` | `<name>_t3-desktop-state` | `~/.config/t3code-v2` | T3 Code Linux desktop app profile and separate `t3-home/` runtime (when `t3_code_desktop: true`) |
 | `chrome/` | `<name>_chrome-devtools-mcp-profile` | `~/chrome-profile` | Browser logins, profiles, extensions; Gemini web app; separate `pwa/` profile |

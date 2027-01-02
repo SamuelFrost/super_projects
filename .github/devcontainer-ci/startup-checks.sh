@@ -40,7 +40,6 @@ if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
       FEATURE_GOOGLE_CLOUD_CLI) FEATURE_GOOGLE_CLOUD_CLI=$_feature_value ;;
       FEATURE_CADDY) FEATURE_CADDY=$_feature_value ;;
       FEATURE_HARNESS2) FEATURE_HARNESS2=$_feature_value ;;
-      FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE) FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE=$_feature_value ;;
       FEATURE_USE_AGENTS_PACKAGE) FEATURE_USE_AGENTS_PACKAGE=$_feature_value ;;
     esac
   done <"$resolved_features"
@@ -132,27 +131,31 @@ fi
 '
 fi
 
-if [ "${FEATURE_COPY_AGENT_PROFILE_TO_WORKSPACE:-false}" = true ]; then
-  # shellcheck disable=SC2016
-  devcontainer exec --workspace-folder . bash -c '
+# Verify tracked root AGENTS.md is a regular file (never overwritten by devcontainer-init).
+# shellcheck disable=SC2016
+devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
-test -f /workspaces/agents.md
-test -L /workspaces/AGENTS.md
-test -L /workspaces/CLAUDE.md
-test -L /workspaces/GEMINI.md
+test -f /workspaces/AGENTS.md
+test ! -L /workspaces/AGENTS.md
 '
-fi
 
 if [ "${FEATURE_USE_AGENTS_PACKAGE:-false}" = true ]; then
   # shellcheck disable=SC2016
   devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
-test -f /workspaces/.mcp.json
-test -f /workspaces/.cursor/mcp.json
-test -f /workspaces/.codex/config.toml
-test -f /workspaces/.gemini/settings.json
-test -f /workspaces/.vscode/mcp.json
-test -d /workspaces/.agents/skills
+agent-config-sync --help >/dev/null
+agent-config-sync inspect --json >/dev/null
+agent-config-sync diff --json >/dev/null
+test -f "$HOME/.local/share/agent-config-sync/managed-user-packages.json"
+'
+else
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+if command -v agent-config-sync >/dev/null 2>&1; then
+  echo "agent-config-sync should not be installed when use_agents_package is false" >&2
+  exit 1
+fi
 '
 fi
 
@@ -161,18 +164,17 @@ case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
     # shellcheck disable=SC2016
     devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
-test -f /workspaces/.agents/skills/pstack-poteto-mode/SKILL.md
-test -f /workspaces/.claude/skills/pstack-poteto-mode/SKILL.md
-grep -Fq "name: pstack-poteto-mode" /workspaces/.agents/skills/pstack-poteto-mode/SKILL.md
-test -f /workspaces/.agents/agents/pstack-poteto-agent.md
-grep -Fq "name: pstack-poteto-agent" /workspaces/.agents/agents/pstack-poteto-agent.md
-test -f /workspaces/.claude/agents/pstack-poteto-agent.md
-grep -Fq "name: pstack-poteto-agent" /workspaces/.claude/agents/pstack-poteto-agent.md
-test -L /workspaces/.claude/packages
-test -f /workspaces/.agents/packages/pstack/README.md
-test -f /workspaces/.agents/skills/pstack-poteto-help/../../packages/pstack/docs/guide/01-setup.md
-test -f /workspaces/.agents/skills/pstack-poteto-help/../pstack-poteto-mode/SKILL.md
-test -f /workspaces/.claude/skills/pstack-poteto-help/../../packages/pstack/docs/guide/01-setup.md
+test -f "$HOME/.gemini/config/skills/pstack-poteto-mode/SKILL.md"
+grep -Fq "name: pstack-poteto-mode" "$HOME/.gemini/config/skills/pstack-poteto-mode/SKILL.md"
+test -f "$HOME/.gemini/config/agents/pstack-poteto-agent.md"
+grep -Fq "name: pstack-poteto-agent" "$HOME/.gemini/config/agents/pstack-poteto-agent.md"
+test -f "$HOME/.codex/agents/pstack-poteto-agent.toml"
+grep -Fq "name = \"pstack-poteto-agent\"" "$HOME/.codex/agents/pstack-poteto-agent.toml"
+test -f "$HOME/.cursor/skills/pstack-poteto-mode/SKILL.md"
+test -f "$HOME/.copilot/skills/pstack-poteto-mode/SKILL.md"
+test -f "$HOME/.gemini/config/packages/pstack/README.md"
+test -f "$HOME/.gemini/config/skills/pstack-poteto-help/../../packages/pstack/docs/guide/01-setup.md"
+test -f "$HOME/.gemini/config/skills/pstack-poteto-help/../pstack-poteto-mode/SKILL.md"
 '
     ;;
 esac
@@ -182,7 +184,7 @@ case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
     # shellcheck disable=SC2016
     devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
-test -f /workspaces/.agents/skills/modern-web-guidance/SKILL.md
+test -f "$HOME/.gemini/config/skills/modern-web-guidance/SKILL.md"
 modern-web-guidance search "light dismiss dialog" >/dev/null
 '
     ;;
@@ -193,8 +195,9 @@ case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
     # shellcheck disable=SC2016
     devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
-grep -Fq "\"chrome-devtools-web\"" /workspaces/.mcp.json
-grep -Fq "\"chrome-devtools-web\"" /workspaces/.cursor/mcp.json
+grep -Fq "\"chrome-devtools-web\"" "$HOME/.cursor/mcp.json"
+grep -Fq "[mcp_servers.chrome-devtools-web]" "$HOME/.codex/config.toml"
+test -f "$HOME/.gemini/config/plugins/chrome-devtools-web/mcp_config.json"
 '
     ;;
 esac
@@ -204,8 +207,19 @@ case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
     # shellcheck disable=SC2016
     devcontainer exec --workspace-folder . bash -c '
 set -euo pipefail
-test -f /workspaces/.agents/skills/sync-agent-chats/SKILL.md
-test -f /workspaces/.claude/skills/sync-agent-chats/SKILL.md
+test -f "$HOME/.gemini/config/skills/sync-agent-chats/SKILL.md"
+test -f "$HOME/.cursor/skills/sync-agent-chats/SKILL.md"
+'
+    ;;
+esac
+
+case " ${FEATURE_ACTIVE_AGENT_PACKAGES:-} " in
+  *" skills/manage_agent_configs "*)
+    # shellcheck disable=SC2016
+    devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+test -f "$HOME/.gemini/config/skills/manage-agent-configs/SKILL.md"
+test -f "$HOME/.cursor/skills/manage-agent-configs/SKILL.md"
 '
     ;;
 esac

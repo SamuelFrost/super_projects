@@ -12,9 +12,9 @@ Ask your AI agent to interview you and build `/workspaces/agents.md` from these 
 
 Or copy-paste selected attribute files and ask your agent to combine them into `/workspaces/agents.md` alongside notes about the tools you have enabled.
 
-### Method 2: Edit an existing copied profile
+### Method 2: Edit tracked `AGENTS.md` directly
 
-When `copy_agent_profile_to_workspace: true` in `feature_config.yaml`, container startup copies the profile selected in `.devcontainer/config/agents/target_package.config.yaml` (`agent_profile:`, overridable by an active package's `agents.md` / `agent_profile:` or by gitignored `target_package.config.override.yaml`) to `/workspaces/agents.md` only if `/workspaces/agents.md` does not already exist. Once present, `/workspaces/agents.md` is never overwritten, so edit it freely.
+Root `/workspaces/AGENTS.md` is tracked directly in Git and is never overwritten by container startup (`devcontainer-init` installs packages into user-global directories only). Edit `/workspaces/AGENTS.md` directly, or add provider-specific overrides (`CLAUDE.md`, `GEMINI.md`, `.agents/rules/`, etc.) and manage cross-provider syncing or local-only extraction via `agent-config-sync`.
 
 ### Method 3: Use the attributes directly in your prompts
 

@@ -94,15 +94,15 @@ Check [`VERSION`](VERSION) and [`CHANGELOG.md`](CHANGELOG.md) before rebuilding 
 
 | Path | Purpose |
 |---|---|
-| `.devcontainer/` | Dockerfile, Compose layers, feature flags, agent packages, and helper tools |
-| `.vscode/settings.json`, `.vscode/extensions.json` | Tracked VS Code workspace defaults (`.vscode/mcp.json` is generated and ignored) |
+| `.devcontainer/` | Dockerfile, Compose layers, feature flags, user-global agent packages, and helper tools (`agent-chat-sync`, `agent-config-sync`) |
+| `AGENTS.md` | Tracked root agent instructions (never overwritten by container startup) |
+| `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.grok/`, `.mcp.json`, `.vscode/`, `.github/`, `CLAUDE.md`, `GEMINI.md` | Standard workspace agent and IDE config paths (tracked when present so provider self-updates like `/learn` show normal Git diffs; plans, `.claude/settings.local.json`, `CLAUDE.local.md`, and `AGENTS.override.md` stay ignored) |
 | `.mise.toml` | Workspace fallback lazy tool versions |
-| `AGENTS.md` | Tracked symlink to untracked root `agents.md` (`CLAUDE.md` and `GEMINI.md` symlinks are created on startup when absent) |
 | `not_devcontainer` | Runs Docker Compose with the exact `devcontainer.json` file chain and host init |
 | `ide` | Opens the running devcontainer directly in a host VS Code–compatible IDE |
 | `README.md`, `CHANGELOG.md`, `VERSION`, `LICENSE` | Overview, release notes, semantic version, and license |
 
-Cloned project subdirectories, root `agents.md`, and generated AI tool configs (`.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.mcp.json`, `.vscode/mcp.json`) are untracked.
+Cloned project subdirectories and personal/localized packages under `.devcontainer/config/agents/packages/<category>/` stay untracked by default.
 
 ## License
 

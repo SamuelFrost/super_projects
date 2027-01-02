@@ -6,7 +6,7 @@ Human-readable reference for every optional `super_projects` feature.
 - **Shared team configuration:** [`feature_config.yaml`](feature_config.yaml) (flat single-level `feature: true|false` YAML).
 - **Machine-local overrides:** copy [`feature_config.override.example.yaml`](feature_config.override.example.yaml) to gitignored `feature_config.override.yaml`. Any feature omitted from both files stays `false`.
 
-Setting all 36 build-time features to `false` selects the `minimal` Ubuntu 24.04 Dockerfile target (zero `apt-get` runs; ~78 MB unpacked image size). When all 45 features (including runtime-only `*_remote` flags) are `false`, zero named volumes and zero sidecars are created; enabling any runtime-only remote IDE flag still keeps the `minimal` target while mounting that IDE's server volume. Enabling any build-time feature switches the target to `devcontainer`.
+Setting all 37 build-time features to `false` selects the `minimal` Ubuntu 24.04 Dockerfile target (zero `apt-get` runs; ~78 MB unpacked image size). When all 44 features (including runtime-only `*_remote` flags) are `false`, zero named volumes and zero sidecars are created; enabling any runtime-only remote IDE flag still keeps the `minimal` target while mounting that IDE's server volume. Enabling any build-time feature switches the target to `devcontainer`.
 
 *Note: Each "Files referencing" dropdown lists every tracked repository file outside `feature_information.md` that references that feature.*
 
@@ -1188,7 +1188,7 @@ Installs the unified Grok Build CLI (`grok`, with `agent` and `cursor-agent` com
 - [`.devcontainer/devcontainer.json`](../../devcontainer.json)
 - [`.devcontainer/scripts/shell/initializeCommand.sh`](../../scripts/shell/initializeCommand.sh)
 - [`.devcontainer/scripts/dockerfile/super-projects-startup`](../../scripts/dockerfile/super-projects-startup)
-- [`.devcontainer/config/agents/automated_configuration_processes/sync-agent-tooling.py`](../agents/automated_configuration_processes/sync-agent-tooling.py)
+- [`.devcontainer/tools/agent-config-sync/src/user_install.rs`](../../tools/agent-config-sync/src/user_install.rs)
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
 - [`.devcontainer/scripts/dockerfile/.directory_information.md`](../../scripts/dockerfile/.directory_information.md)
@@ -1308,7 +1308,7 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 
 ## Agent workspace initialization, T3 Code, and Harness² (`0.3.0`)
 
-`feature_config.yaml` exposes only two boolean flags for agent workspace initialization. Target selection lives in [`.devcontainer/config/agents/target_package.config.yaml`](../agents/target_package.config.yaml) (with gitignored `target_package.config.override.yaml`).
+`feature_config.yaml` exposes a single `use_agents_package` flag for user-global agent package installation and the `agent-config-sync` CLI. Target selection lives in [`.devcontainer/config/agents/target_package.config.yaml`](../agents/target_package.config.yaml) (with gitignored `target_package.config.override.yaml`), while root `AGENTS.md` and standard workspace provider paths stay tracked directly in Git.
 
 | Feature key | Build arg / Source | Default | Auto-enables | Notes |
 |---|---|---|---|---|
@@ -1318,19 +1318,19 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 | `t3_code_desktop` | `INSTALL_T3_CODE_DESKTOP` (`0.1.17`, SHA-512 verified) | `false` | `desktop_gui`, `t3_code` | Installs T3 Code Linux desktop `.deb` app (`t3code.desktop`, `~/.config/t3code-v2` persisted in `t3-desktop-state`; launches with `env -u T3CODE_PORT -u T3CODE_HOST T3CODE_HOME=/home/developer/.config/t3code-v2/t3-home` so it persists inside the same volume without colliding with `auto_start_t3_code`). |
 | `caddy` | None (runtime-only, `caddy:2.10.2-alpine`) | `false` | — | Opt-in Caddy HTTPS reverse-proxy sidecar (`network_mode: service:devcontainer`) configured in [`../caddy/`](../caddy/.directory_information.md). Defaults to proxying T3 Code on HTTPS port `3774` → `127.0.0.1:3773` and exports only the public root CA to `.devcontainer/persist/caddy/root.crt`. |
 | `harness2` | `INSTALL_HARNESS2` (pinned commit SHA) | `false` | `python`, `git`, `curl`, `nodejs`, `poppler_utils`, `docker_cli`, `google_cloud_cli` | Editable install (`-e "/opt/harness2/src[render,bridge]"`) of Google Research Harness² CLI (`harness2`, `harness2-demo`, `harness2-setup`, `harness2-check`, `harness2-judge`, `harness2-report`, `harness2-bridge`) + pinned `uv`, `unzip`, and `pandoc`. Owned by `developer` with persisted `harness2-dependencies` (`/opt/harness2/src/dependencies`) and `harness2-runs` (`/opt/harness2/src/runs`) named volumes. |
-| `copy_agent_profile_to_workspace` | — (`config/agents/target_package.config.yaml`) | `true` | — | Copies the winning `agents.md` profile to `/workspaces/agents.md` only if missing; never overwrites. |
-| `use_agents_package` | — (`config/agents/target_package.config.yaml`) | `true` | package `requires:` | Activates the target agent package(s) under `.devcontainer/config/agents/packages/<category>/`, expands `inherits:`, and projects skills, subagents, plugins, and MCP configs. |
+| `use_agents_package` | `INSTALL_USE_AGENTS_PACKAGE` (compiled from `.devcontainer/tools/agent-config-sync/`) | `true` | package `requires:` | Builds `/usr/local/bin/agent-config-sync` (zero Python dependency), mounts enabled provider user-global volumes + `agent-config-sync-data` (`~/.local/share/agent-config-sync`) into `devcontainer-init`, and installs active packages strictly into user-global provider directories without touching Git-tracked workspace files (`AGENTS.md`, `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.grok/`, `.mcp.json`, `.vscode/mcp.json`). Supports `inspect`, `diff`, `sync`, `localize`, and `promote` mid-session. |
 
 ### Built-in packages (selected via `target_package.config.yaml`, not `feature_config.yaml`)
 
 | Category | Package | Default | Auto-enables | Notes |
 |---|---|---|---|---|
-| `agent_profiles/` | `default_super_projects_agent` | Active (`agent_profile:`) | — | Default `/workspaces/agents.md` template. |
-| `agent_profiles/` | `meta_development_super_projects_agent` | Opt-in | — | Meta-development `/workspaces/agents.md` template. |
-| `custom_packages/` | `super_projects_default` | Active (`target_package:`) | 6 packages below | Composite default package inheriting `build_customized_agent_profile_from_attributes`, `sync_agent_chats`, `pstack`, `modern_web_guidance`, `chrome_extensions_guidance`, and `chrome_devtools_web_mcp`. |
+| `agent_profiles/` | `default_super_projects_agent` | Reference (matches tracked `AGENTS.md`) | — | Reference default profile template. |
+| `agent_profiles/` | `meta_development_super_projects_agent` | Opt-in | — | Meta-development user-global profile template. |
+| `custom_packages/` | `super_projects_default` | Active (`target_package:`) | 7 packages below | Composite default package inheriting `pstack`, `build_customized_agent_profile_from_attributes`, `manage_agent_configs`, `sync_agent_chats`, `modern_web_guidance`, `chrome_extensions_guidance`, and `chrome_devtools_web_mcp`. |
 | `custom_packages/` | `super_projects_meta_development` | Opt-in | `super_projects_default`, `meta_development_super_projects_agent` | Inherits `super_projects_default` and `meta_development_super_projects_agent`. |
-| `custom_packages/` | `pstack` | Via default | `skills/pstack`, `agents/pstack` | Bundle inheriting both split `pstack` packages (shares one cached/staged archive and `.agents/packages/pstack/` dir). |
-| `skills/` | `build_customized_agent_profile_from_attributes` | Via default | — | On-demand skill (root `SKILL.md`) for interactively crafting `/workspaces/agents.md` from `packages/agent_profiles/attributes/`. |
+| `custom_packages/` | `pstack` | Via default | `skills/pstack`, `agents/pstack` | Bundle inheriting both split `pstack` packages (shares one cached/staged archive). |
+| `skills/` | `build_customized_agent_profile_from_attributes` | Via default | — | On-demand skill (root `SKILL.md`) for interactively crafting `/workspaces/AGENTS.md` from `packages/agent_profiles/attributes/`. |
+| `skills/` | `manage_agent_configs` | Via default | — | On-demand skill (root `SKILL.md`) driving `agent-config-sync` for `inspect`, `diff`, selective cross-provider `sync`, `localize` (make `/learn` edits local-only), and `promote`. |
 | `skills/` | `sync_agent_chats` | Via default | `agent_chat_sync` | On-demand skill (root `SKILL.md`) driving `agent-chat-sync` for standalone same-family and cross-product chat sync (Claude Code, Codex, Grok Build CLI, Cursor IDE/Desktop/SDK/CLI/ACP, Antigravity IDE/CLI, Gemini CLI, and optional T3 Code) using `.devcontainer/config/agent-chat-sync/sync-targets.yaml`, plus cross-provider transcript lookup/handoff. |
 | `skills/` | `pstack` | Via `pstack` | — | Pinned `cursor/plugins` SHA: 60 on-demand engineering skills (`pstack-*`). |
 | `skills/` | `modern_web_guidance` | Via default | `nodejs` | Pinned SHA + npm `1.0.5`: on-demand `modern-web-guidance` skill + pinned global CLI. |

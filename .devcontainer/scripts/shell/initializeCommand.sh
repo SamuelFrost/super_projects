@@ -7,6 +7,7 @@ set -eu
 cd "$(dirname "$0")/../../.."
 
 sh .devcontainer/config/feature_config/automated_configuration_processes/create_override_file_if_missing
+sh .devcontainer/config/agents/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/feature_config/automated_configuration_processes/write-compose-features
 sh .devcontainer/config/t3-code/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/t3-code/automated_configuration_processes/write-compose-t3-code
@@ -42,6 +43,7 @@ if [ -r "$resolved_features_file" ] && [ ! -L "$resolved_features_file" ]; then
       FEATURE_ANTIGRAVITY) FEATURE_ANTIGRAVITY=$_feature_value ;;
       FEATURE_ANTIGRAVITY_REMOTE) FEATURE_ANTIGRAVITY_REMOTE=$_feature_value ;;
       FEATURE_AGENT_CHAT_SYNC) FEATURE_AGENT_CHAT_SYNC=$_feature_value ;;
+      FEATURE_USE_AGENTS_PACKAGE) FEATURE_USE_AGENTS_PACKAGE=$_feature_value ;;
       FEATURE_T3_CODE) FEATURE_T3_CODE=$_feature_value ;;
       FEATURE_T3_CODE_DESKTOP) FEATURE_T3_CODE_DESKTOP=$_feature_value ;;
       FEATURE_CADDY) FEATURE_CADDY=$_feature_value ;;
@@ -111,12 +113,16 @@ if [ "${FEATURE_VSCODE:-false}" = true ]; then
   create_persist_dir vscode-extensions
 fi
 [ "${FEATURE_VSCODE_REMOTE:-false}" = true ] && create_persist_dir vscode-server
+if [ "${FEATURE_VSCODE:-false}" = true ] || [ "${FEATURE_VSCODE_REMOTE:-false}" = true ]; then
+  create_persist_dir copilot
+fi
 if [ "${FEATURE_ANTIGRAVITY:-false}" = true ]; then
   create_persist_dir antigravity-ide
   create_persist_dir antigravity-ide-profile
 fi
 [ "${FEATURE_ANTIGRAVITY_REMOTE:-false}" = true ] && create_persist_dir antigravity-ide-server
 [ "${FEATURE_AGENT_CHAT_SYNC:-false}" = true ] && create_persist_dir agent-chat-sync
+[ "${FEATURE_USE_AGENTS_PACKAGE:-false}" = true ] && create_persist_dir agent-config-sync
 [ "${FEATURE_T3_CODE:-false}" = true ] && create_persist_dir t3
 [ "${FEATURE_T3_CODE_DESKTOP:-false}" = true ] && create_persist_dir t3-desktop
 [ "${FEATURE_CADDY:-false}" = true ] && create_persist_dir caddy

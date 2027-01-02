@@ -1,0 +1,18 @@
+# Target user-global agent package(s) installed by `devcontainer-init`
+# (`agent-config-sync install-packages`) when `use_agents_package: true` in
+# `.devcontainer/config/feature_config/feature_config.yaml`.
+#
+# Packages install strictly into each enabled provider's user-global directories
+# (`~/.gemini/config/`, `~/.claude/`, `~/.codex/`, `~/.cursor/`, `~/.grok/`,
+# `~/.gemini/`, `~/.copilot/`, `~/.vscode-server/data/User/`, `~/.t3/userdata/`),
+# leaving Git-tracked workspace configs (`AGENTS.md`, `.agents/`, `.claude/`,
+# `.codex/`, `.cursor/`, `.gemini/`, `.grok/`, `.mcp.json`, `.vscode/mcp.json`)
+# untouched for normal provider self-updates (such as `/learn`).
+#
+# Group entries by category (`agent_profiles`, `mcps`, `skills`, `agents`,
+# `rules`, `custom_packages`), or set `target_package: none`. Entries run in
+# declared category and list order; later entries overwrite earlier ones.
+# Optional `providers:` restricts any entry to a subset of providers.
+target_package:
+  custom_packages:
+    - super_projects_default

@@ -1,0 +1,7 @@
+description: Google Chrome Modern Web Guidance skill and CLI for up-to-date HTML/CSS/JS best practices
+requires: nodejs
+source: https://github.com/GoogleChrome/modern-web-guidance
+revision: f86bda736bdb4cf7391e097b74adb0c2c8b700d0
+npm_package: modern-web-guidance@1.0.5
+skills:
+  - modern-web-guidance

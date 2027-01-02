@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "chrome-devtools-web": {
+      "displayName": "Chrome DevTools MCP (Web Browsing)",
+      "description": "Attach Chrome DevTools MCP to the devcontainer desktop Chrome in safe browsing mode (redacted headers, no CrUX).",
+      "antigravityServerKey": "mcp",
+      "type": "stdio",
+      "command": ".devcontainer/scripts/shell/chrome-devtools-mcp",
+      "args": ["browsing"],
+      "startupTimeoutSec": 60,
+      "toolTimeoutSec": 120
+    }
+  }
+}

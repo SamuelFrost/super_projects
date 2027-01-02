@@ -40,7 +40,10 @@ ARG INSTALL_CLAUDE_DESKTOP=false
 ARG INSTALL_T3_CODE=false
 ARG INSTALL_T3_CODE_DESKTOP=false
 ARG INSTALL_AGENT_CHAT_SYNC=false
+ARG INSTALL_USE_AGENTS_PACKAGE=false
 ARG INSTALL_HARNESS2=false
+ARG ENABLED_AGENT_PACKAGES=""
+ARG ENABLED_NPM_AGENT_PACKAGES=""
 ARG T3_CODE_VERSION=0.1.17
 ARG T3_CODE_SHA256_AMD64=bf4f5fb427ccc44d980f67884252febc8f34f5902ac07734c1cac2b2b33f332e
 ARG T3_CODE_SHA256_ARM64=16e3f22dcad0a3263d8c8908961ab085a7ccdfcbc69abd9400f262a7def0f931
@@ -83,6 +86,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.cursor \
        /home/developer/.config/cursor \
        /home/developer/.grok \
+       /home/developer/.copilot \
        /home/developer/.config/antigravity \
        /home/developer/.t3 \
   && touch /home/developer/.ssh/known_hosts \
@@ -497,6 +501,24 @@ RUN --mount=type=cache,id=super-projects-cargo-registry,target=/usr/local/cargo/
   && /stage/usr/local/bin/agent-chat-sync --help >/dev/null
 FROM agent-chat-sync-build-${INSTALL_AGENT_CHAT_SYNC} AS agent-chat-sync-build
 
+# Compiled Rust agent-config-sync executable (user-global package installer + workspace config inspect/sync/localize/promote CLI).
+# Built from .devcontainer/tools/agent-config-sync/ with zero Python runtime dependency.
+# Unreachable when INSTALL_USE_AGENTS_PACKAGE=false so minimal builds stay < 100 MB without pulling Rust.
+FROM empty-dir AS agent-config-sync-build-false
+FROM rust:${RUST_VERSION}-slim-bookworm AS agent-config-sync-build-true
+ARG TARGETARCH
+WORKDIR /build/agent-config-sync
+COPY .devcontainer/tools/agent-config-sync/Cargo.toml .devcontainer/tools/agent-config-sync/Cargo.lock ./
+COPY .devcontainer/tools/agent-config-sync/src ./src
+RUN --mount=type=cache,id=super-projects-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=super-projects-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=super-projects-agent-config-sync-target-${TARGETARCH},target=/build/agent-config-sync/target,sharing=locked \
+    cargo build --release --locked \
+  && install -d -m 0755 /stage/usr/local/bin \
+  && install -m 0755 /build/agent-config-sync/target/release/agent-config-sync /stage/usr/local/bin/agent-config-sync \
+  && /stage/usr/local/bin/agent-config-sync --help >/dev/null
+FROM agent-config-sync-build-${INSTALL_USE_AGENTS_PACKAGE} AS agent-config-sync-build
+
 # T3 Code Linux desktop .deb package (SHA-512 verified against electron-builder metadata).
 FROM empty-dir AS t3-code-desktop-download-false
 FROM installer-base AS t3-code-desktop-download-true
@@ -589,6 +611,48 @@ RUN case "$TARGETARCH" in \
        ln -sf "/opt/harness2/venv/bin/${bin}" "/stage/usr/local/bin/${bin}"; \
      done
 FROM harness2-${INSTALL_HARNESS2} AS harness2
+
+# Pinned external agent packages (fetched generically from package.yaml manifests).
+FROM installer-base AS agent-packages
+ARG ENABLED_AGENT_PACKAGES=""
+COPY .devcontainer/config/agents/packages/ /src/packages/
+COPY --chmod=0755 .devcontainer/config/agents/automated_configuration_processes/fetch-agent-packages /usr/local/bin/fetch-agent-packages
+RUN --mount=type=cache,id=super-projects-agent-packages-cache,target=/tmp/agent-pkg-cache,sharing=locked \
+    ENABLED_AGENT_PACKAGES="${ENABLED_AGENT_PACKAGES}" \
+    PACKAGES_DIR=/src/packages \
+    STAGE_DIR=/stage \
+    CACHE_DIR=/tmp/agent-pkg-cache \
+    /usr/local/bin/fetch-agent-packages
+
+# Short-lived environment initialization container running feature-gated setup tasks.
+# Reuses ubuntu:${UBUNTU_VERSION} (already pulled for runtime) with zero apt-get runs
+# and zero Python dependency — runs the compiled Rust `agent-config-sync` binary.
+FROM ubuntu:${UBUNTU_VERSION} AS devcontainer-init
+ARG DEVELOPER_UID=501
+RUN userdel --remove ubuntu 2>/dev/null || true \
+  && groupadd --system developer \
+  && useradd --uid "${DEVELOPER_UID}" --gid developer --create-home --shell /bin/sh developer \
+  && install -d -m 0700 -o developer -g developer \
+       /home/developer/.gemini \
+       /home/developer/.claude \
+       /home/developer/.codex \
+       /home/developer/.cursor \
+       /home/developer/.grok \
+       /home/developer/.copilot \
+       /home/developer/.config/Code/User \
+       /home/developer/.vscode-server/data/User \
+       /home/developer/.t3 \
+       /home/developer/.local/share/agent-config-sync \
+  && chown -R developer:developer /home/developer
+ENV CLAUDE_CONFIG_DIR=/home/developer/.claude
+COPY --from=agent-packages /stage/ /
+COPY --from=agent-config-sync-build /stage/ /
+COPY --chmod=0755 \
+  .devcontainer/scripts/dockerfile/super-projects-init \
+  /usr/local/bin/
+USER developer:developer
+WORKDIR /workspaces
+CMD ["super-projects-init"]
 
 # ------------------------------------------------------------------------------
 # Modular Ubuntu 24.04 runtime image.
@@ -873,6 +937,18 @@ RUN if [ "$INSTALL_DEVCONTAINERS_CLI" = "true" ]; then \
       && npm cache clean --force; \
     fi
 
+# Pinned npm CLIs declared by enabled agent packages (for example modern-web-guidance@1.0.5).
+ARG ENABLED_NPM_AGENT_PACKAGES=""
+RUN if [ -n "$ENABLED_NPM_AGENT_PACKAGES" ]; then \
+      for pkg_spec in $ENABLED_NPM_AGENT_PACKAGES; do \
+        case "$pkg_spec" in \
+          -* | *[!A-Za-z0-9@._/:+-]*) echo "Invalid npm package spec: $pkg_spec" >&2; exit 1 ;; \
+        esac; \
+      done \
+      && npm install --global --prefix /usr $ENABLED_NPM_AGENT_PACKAGES \
+      && npm cache clean --force; \
+    fi
+
 # Google Cloud CLI (gcloud), placed late so toggling it keeps desktop and Node layers cached.
 # Skip postinst's multi-process .pyc recompilation (Google's postinst supports
 # CLOUDSDK_SKIP_PY_COMPILATION=1 to avoid BrokenProcessPool OOM crashes on constrained VMs).
@@ -929,6 +1005,7 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.cursor \
        /home/developer/.config/cursor \
        /home/developer/.grok \
+       /home/developer/.copilot \
        /home/developer/.config/antigravity \
        /home/developer/.t3 \
        /home/developer/.config/Cursor \
@@ -940,12 +1017,11 @@ RUN userdel --remove ubuntu 2>/dev/null || true \
        /home/developer/.vscode-server \
        /home/developer/.antigravity-ide \
        /home/developer/.antigravity-ide-server \
-       /home/developer/.config/antigravity \
        "/home/developer/.config/Antigravity IDE" \
        "/home/developer/.config/Antigravity IDE/User" \
-       /home/developer/.t3 \
        /home/developer/.config/t3code-v2 \
        /home/developer/.local/share/agent-chat-sync \
+       /home/developer/.local/share/agent-config-sync \
   && touch /home/developer/.config/git/config /home/developer/.ssh/known_hosts \
   && chown -R developer:developer /home/developer
 
@@ -959,9 +1035,11 @@ COPY --link --from=google-adk /stage/ /
 COPY --link --from=ollama-bin /stage/ /
 COPY --link --from=t3-code-download /stage/ /
 COPY --link --from=agent-chat-sync-build /stage/ /
+COPY --link --from=agent-config-sync-build /stage/ /
 COPY --link --from=cloudflared-download /stage/ /
 COPY --from=harness2 --chown=developer:developer /stage/opt/ /opt/
 COPY --link --from=harness2 /stage/usr/ /usr/
+COPY --link --from=agent-packages /stage/ /
 
 ARG INSTALL_NODEJS=false
 ARG INSTALL_MISE=false
@@ -1003,6 +1081,7 @@ RUN if [ "$INSTALL_NODEJS" = "true" ]; then \
 COPY --chmod=0755 \
   .devcontainer/scripts/dockerfile/ensure-auth \
   .devcontainer/scripts/dockerfile/super-projects-startup \
+  .devcontainer/scripts/dockerfile/super-projects-init \
   /usr/local/bin/
 
 # Optional helper scripts copied only when their feature is enabled.

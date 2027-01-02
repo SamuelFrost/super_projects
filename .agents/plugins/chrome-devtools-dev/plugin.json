@@ -1,6 +1,0 @@
-{
-  "name": "chrome-devtools-dev",
-  "displayName": "Chrome DevTools MCP (Development - Insecure)",
-  "description": "Attach Chrome DevTools MCP to the devcontainer desktop Chrome with experimental DevTools, vision, memory, and WebMCP tools for trusted app testing.",
-  "disabled": true
-}

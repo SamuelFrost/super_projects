@@ -98,6 +98,9 @@ compose_tmp=$(mktemp "${COMPOSE_DIR}/.compose.project-directory.XXXXXX")
     "      HOST_WORKSPACE_DIR: ${_env}" \
     '    volumes:' \
     "      - ${_mount}" \
+    '  devcontainer-init:' \
+    '    volumes:' \
+    "      - ${_mount}" \
     '  caddy:' \
     '    volumes:' \
     "      - ${_caddy_mount}"

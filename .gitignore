@@ -2,31 +2,50 @@
 # not any of the projects that live inside this directory.
 *
 
-# Unignore the dev environment and tracked IDE/root config files
+# Unignore the dev environment and tracked IDE/root/agent config files
 !.gitignore
 !.devcontainer/
 !.devcontainer/**
+!.agents/
+!.agents/**
+!.claude/
+!.claude/**
+!.codex/
+!.codex/**
+!.cursor/
+!.cursor/**
+!.gemini/
+!.gemini/**
+!.grok/
+!.grok/**
+!.mcp.json
 !.vscode/
-!.vscode/extensions.json
-!.vscode/settings.json
+!.vscode/**
 !README.md
 !CHANGELOG.md
 !VERSION
 !AGENTS.md
+!CLAUDE.md
+!GEMINI.md
 !LICENSE
 !.mise.toml
 !not_devcontainer
 !ide
 !.github/
-!.github/workflows/
-!.github/workflows/**
-!.github/devcontainer-ci/
-!.github/devcontainer-ci/**
+!.github/**
 !.samples/
 !.samples/**
 
-# Generated workspace agent configs (.agents/, .claude/, .codex/, .cursor/, .gemini/,
-# .mcp.json, .vscode/mcp.json, and copied agents.md) stay ignored above.
+# Ignore agent-generated plans and machine-local provider overrides
+.cursor/plans/**
+.claude/plans/**
+.codex/plans/**
+.gemini/plans/**
+.grok/plans/**
+.vscode/plans/**
+.claude/settings.local.json
+CLAUDE.local.md
+AGENTS.override.md
 
 # Always ignore local-only files, including under otherwise whitelisted dirs.
 **/.local_only/
@@ -57,7 +76,8 @@
 .devcontainer/config/agent-chat-sync/automated_configuration_processes/compose.agent-chat-sync.yaml
 .devcontainer/config/agents/target_package.config.override.yaml
 # Agent packages inside each category are ignored by default so personal/local
-# packages can live directly under .devcontainer/config/agents/packages/<category>/<package_name>/.
+# and `agent-config-sync localize` packages can live directly under
+# .devcontainer/config/agents/packages/<category>/<package_name>/.
 # Add `!` exceptions below for any packages you want to track and share in Git.
 .devcontainer/config/agents/packages/agent_profiles/*
 !.devcontainer/config/agents/packages/agent_profiles/.directory_information.md
@@ -83,6 +103,8 @@
 !.devcontainer/config/agents/packages/skills/.directory_information.md
 !.devcontainer/config/agents/packages/skills/build_customized_agent_profile_from_attributes/
 !.devcontainer/config/agents/packages/skills/build_customized_agent_profile_from_attributes/**
+!.devcontainer/config/agents/packages/skills/manage_agent_configs/
+!.devcontainer/config/agents/packages/skills/manage_agent_configs/**
 !.devcontainer/config/agents/packages/skills/sync_agent_chats/
 !.devcontainer/config/agents/packages/skills/sync_agent_chats/**
 !.devcontainer/config/agents/packages/skills/modern_web_guidance/
@@ -95,6 +117,8 @@
 !.devcontainer/config/agents/packages/agents/.directory_information.md
 !.devcontainer/config/agents/packages/agents/pstack/
 !.devcontainer/config/agents/packages/agents/pstack/**
+.devcontainer/config/agents/packages/rules/*
+!.devcontainer/config/agents/packages/rules/.directory_information.md
 .devcontainer/config/agents/packages/custom_packages/*
 !.devcontainer/config/agents/packages/custom_packages/.directory_information.md
 !.devcontainer/config/agents/packages/custom_packages/pstack/

@@ -8,15 +8,14 @@
 #   4. Optional INSTALL_* environment variable overrides
 # Features omitted from every source stay false (no built-in default config).
 #
-# When `use_agents_package: true` or `copy_agent_profile_to_workspace: true`,
-# reads `agent_profile` and `target_package` from
+# When `use_agents_package: true`, reads `target_package` from
 # .devcontainer/config/agents/target_package.config.yaml (and
-# .override.yaml / SUPER_PROJECTS_AGENT_PROFILE / SUPER_PROJECTS_TARGET_PACKAGE),
-# discovers packages under
+# .override.yaml / SUPER_PROJECTS_TARGET_PACKAGE), discovers packages under
 # .devcontainer/config/agents/packages/<category>/<package>/package.yaml,
 # transitively expands `inherits:` (rejecting cycles), auto-enables `requires:`
-# container features, and passes deduplicated pinned external/npm agent packages
-# to Docker builds.
+# container features, mounts enabled provider user-global volumes into
+# `devcontainer-init`, and passes deduplicated pinned external/npm agent
+# packages to Docker builds.
 #
 # Writes:
 #   - feature_config/automated_configuration_processes/resolved-features.env
@@ -54,7 +53,7 @@ fi
 ALL_FEATURES=""
 CATALOG_FEATURES=""
 BUILD_TIME_FEATURES=""
-VALID_AGENT_CATEGORIES="agent_profiles mcps skills agents custom_packages"
+VALID_AGENT_CATEGORIES="agent_profiles mcps skills agents rules custom_packages"
 AGENT_PACKAGES=""
 TARGET_AGENT_PACKAGES=""
 ACTIVE_AGENT_PACKAGES=""
@@ -495,13 +494,11 @@ discover_agent_packages() {
   set -f
 }
 
-# Reads category-grouped `target_package` and `agent_profile` from target_package.config(.override).yaml.
+# Reads category-grouped `target_package` from target_package.config(.override).yaml.
 read_target_package_file() {
   _cfg=$1
   TARGET_PARSED_SET=false
   TARGET_PARSED_VALUE=""
-  PROFILE_PARSED_SET=false
-  PROFILE_PARSED_VALUE=""
   if [ -L "$_cfg" ]; then
     printf 'feature_config: refusing to read symlinked config %s\n' "$_cfg" >&2
     exit 1
@@ -640,13 +637,8 @@ read_target_package_file() {
           _in_options=false
         fi
         ;;
-      agent_profile:*)
-        PROFILE_PARSED_SET=true
-        _val=$(strip_quotes "$(trim_ws "${_clean#agent_profile:}")")
-        PROFILE_PARSED_VALUE="$_val"
-        ;;
       *:*)
-        printf 'feature_config: unexpected key in %s: %s (expected agent_profile: or target_package:)\n' "$_cfg" "$_trimmed" >&2
+        printf 'feature_config: unexpected key in %s: %s (expected target_package:)\n' "$_cfg" "$_trimmed" >&2
         exit 1
         ;;
       *)
@@ -660,52 +652,20 @@ read_target_package_file() {
     exit 1
   fi
   TARGET_PARSED_VALUE=$(trim_ws "$TARGET_PARSED_VALUE")
-  PROFILE_PARSED_VALUE=$(trim_ws "$PROFILE_PARSED_VALUE")
 }
 
-TARGET_AGENT_PROFILE=""
 load_target_packages() {
   _resolved_targets=""
-  _resolved_profile=""
   read_target_package_file "$target_package_file"
   if [ "$TARGET_PARSED_SET" = true ]; then
     _resolved_targets="$TARGET_PARSED_VALUE"
-  fi
-  if [ "$PROFILE_PARSED_SET" = true ]; then
-    _resolved_profile="$PROFILE_PARSED_VALUE"
   fi
   read_target_package_file "$target_package_override_file"
   if [ "$TARGET_PARSED_SET" = true ]; then
     _resolved_targets="$TARGET_PARSED_VALUE"
   fi
-  if [ "$PROFILE_PARSED_SET" = true ]; then
-    _resolved_profile="$PROFILE_PARSED_VALUE"
-  fi
   if [ -n "${SUPER_PROJECTS_TARGET_PACKAGE:-}" ]; then
     _resolved_targets="$SUPER_PROJECTS_TARGET_PACKAGE"
-  fi
-  if [ -n "${SUPER_PROJECTS_AGENT_PROFILE:-}" ]; then
-    _resolved_profile="$SUPER_PROJECTS_AGENT_PROFILE"
-  fi
-  if [ "$(get_feature copy_agent_profile_to_workspace)" = true ]; then
-    TARGET_AGENT_PROFILE="$_resolved_profile"
-    if [ -n "$TARGET_AGENT_PROFILE" ]; then
-      case "$TARGET_AGENT_PROFILE" in
-        none | NONE) TARGET_AGENT_PROFILE="" ;;
-        *)
-          _profile_stem=${TARGET_AGENT_PROFILE%.md}
-          case "$_profile_stem" in
-            */*) _profile_id="$_profile_stem" ;;
-            *) _profile_id="agent_profiles/${_profile_stem}" ;;
-          esac
-          if ! is_in_list "$_profile_id" "$AGENT_PACKAGES"; then
-            printf 'feature_config: agent_profile "%s" (%s) not found under %s\n' "$TARGET_AGENT_PROFILE" "$_profile_id" "$agents_packages_directory" >&2
-            exit 1
-          fi
-          TARGET_AGENT_PROFILE="$_profile_id"
-          ;;
-      esac
-    fi
   fi
   TARGET_AGENT_PACKAGES=""
   if [ "$(get_feature use_agents_package)" = true ]; then
@@ -849,13 +809,11 @@ done
 apply_env_override INSTALL_GH github_cli
 apply_env_override INSTALL_CHATGPT_DESKTOP chatgpt_desktop
 
-# 2. When use_agents_package or copy_agent_profile_to_workspace is enabled, resolve packages.
-if [ "$(get_feature use_agents_package)" = true ] || [ "$(get_feature copy_agent_profile_to_workspace)" = true ]; then
+# 2. When use_agents_package is enabled, resolve packages.
+if [ "$(get_feature use_agents_package)" = true ]; then
   discover_agent_packages
   load_target_packages
-  if [ "$(get_feature use_agents_package)" = true ]; then
-    expand_active_packages
-  fi
+  expand_active_packages
 fi
 
 # 3. Resolve direct and transitive prerequisites until fixed point.
@@ -983,10 +941,46 @@ if [ -n "$enabled_npm_agent_packages" ]; then
 fi
 
 any_devcontainer_init=false
-if [ "$(get_feature copy_agent_profile_to_workspace)" = true ] \
-  || [ "$(get_feature use_agents_package)" = true ] \
-  || [ -f ".agents/.super-projects-managed.json" ]; then
+if [ "$(get_feature use_agents_package)" = true ]; then
   any_devcontainer_init=true
+fi
+
+# Build enabled provider list for agent-config-sync so it only installs packages into
+# enabled providers' user-global directories.
+enabled_config_providers=""
+add_config_provider() {
+  if [ -z "$enabled_config_providers" ]; then
+    enabled_config_providers=$1
+  else
+    enabled_config_providers="${enabled_config_providers},$1"
+  fi
+}
+if [ "$(get_feature antigravity)" = true ] || [ "$(get_feature antigravity_remote)" = true ] || [ "$(get_feature antigravity_cli)" = true ]; then
+  add_config_provider antigravity
+fi
+if [ "$(get_feature claude_cli)" = true ] || [ "$(get_feature claude_desktop)" = true ]; then
+  add_config_provider claude
+fi
+if [ "$(get_feature codex_cli)" = true ] || [ "$(get_feature chatgpt_desktop)" = true ] ||
+  [ "$(get_feature vscode)" = true ] || [ "$(get_feature vscode_remote)" = true ] ||
+  [ "$(get_feature cursor)" = true ] || [ "$(get_feature cursor_remote)" = true ] ||
+  [ "$(get_feature antigravity)" = true ] || [ "$(get_feature antigravity_remote)" = true ]; then
+  add_config_provider codex
+fi
+if [ "$(get_feature cursor)" = true ] || [ "$(get_feature cursor_remote)" = true ] || [ "$(get_feature grok_build_cli)" = true ]; then
+  add_config_provider cursor
+fi
+if [ "$(get_feature grok_build_cli)" = true ]; then
+  add_config_provider grok
+fi
+if [ "$(get_feature gemini_cli)" = true ]; then
+  add_config_provider gemini
+fi
+if [ "$(get_feature vscode)" = true ] || [ "$(get_feature vscode_remote)" = true ]; then
+  add_config_provider vscode
+fi
+if [ "$(get_feature t3_code)" = true ] || [ "$(get_feature t3_code_desktop)" = true ]; then
+  add_config_provider t3
 fi
 
 build_target=minimal
@@ -1010,15 +1004,16 @@ env_tmp=$(mktemp "${automation_directory}/.resolved-features.XXXXXX")
   done
   printf 'FEATURE_ANY_DESKTOP_IDE=%s\n' "$any_desktop_ide"
   printf 'FEATURE_ANY_DEVCONTAINER_INIT=%s\n' "$any_devcontainer_init"
-  printf 'FEATURE_TARGET_AGENT_PROFILE=%s\n' "$TARGET_AGENT_PROFILE"
   printf 'FEATURE_TARGET_AGENT_PACKAGES=%s\n' "$TARGET_AGENT_PACKAGES"
   printf 'FEATURE_ACTIVE_AGENT_PACKAGES=%s\n' "$ACTIVE_AGENT_PACKAGES"
+  printf 'FEATURE_ENABLED_CONFIG_PROVIDERS=%s\n' "$enabled_config_providers"
   printf 'FEATURE_BUILD_TARGET=%s\n' "$build_target"
 } >"$env_tmp"
 
 # 5. Collect enabled named volumes.
 declared_volumes=""
 devcontainer_volume_lines=""
+init_volume_lines=""
 
 add_dual_volume() {
   volume_name=$1
@@ -1027,6 +1022,11 @@ add_dual_volume() {
   declared_volumes="${declared_volumes} ${volume_name}"
   devcontainer_volume_lines="${devcontainer_volume_lines}      - \"${volume_name}:${container_path}\"
       - \"${volume_name}:/workspaces/.devcontainer/persist/${persist_subdir}\"
+"
+}
+
+add_init_volume() {
+  init_volume_lines="${init_volume_lines}      - \"${1}:${2}\"
 "
 }
 
@@ -1055,6 +1055,7 @@ if [ "$(get_feature chrome)" = true ]; then
 fi
 if [ "$(get_feature gemini_cli)" = true ] || [ "$(get_feature antigravity_cli)" = true ] || [ "$(get_feature antigravity)" = true ] || [ "$(get_feature antigravity_remote)" = true ]; then
   add_dual_volume gemini-data /home/developer/.gemini gemini
+  add_init_volume gemini-data /home/developer/.gemini
 fi
 if [ "$(get_feature antigravity_cli)" = true ] || [ "$(get_feature antigravity)" = true ] || [ "$(get_feature antigravity_remote)" = true ]; then
   add_dual_volume antigravity-config-state /home/developer/.config/antigravity antigravity-config
@@ -1064,21 +1065,25 @@ if [ "$(get_feature codex_cli)" = true ] || [ "$(get_feature chatgpt_desktop)" =
   [ "$(get_feature cursor)" = true ] || [ "$(get_feature cursor_remote)" = true ] ||
   [ "$(get_feature antigravity)" = true ] || [ "$(get_feature antigravity_remote)" = true ]; then
   add_dual_volume codex-state /home/developer/.codex codex
+  add_init_volume codex-state /home/developer/.codex
 fi
 if [ "$(get_feature chatgpt_desktop)" = true ]; then
   add_dual_volume chatgpt-state /home/developer/.config/Codex chatgpt
 fi
 if [ "$(get_feature claude_cli)" = true ] || [ "$(get_feature claude_desktop)" = true ]; then
   add_dual_volume claude-code-state /home/developer/.claude claude-code
+  add_init_volume claude-code-state /home/developer/.claude
 fi
 if [ "$(get_feature claude_desktop)" = true ]; then
   add_dual_volume claude-desktop-state /home/developer/.config/Claude claude-desktop
 fi
 if [ "$(get_feature grok_build_cli)" = true ]; then
   add_dual_volume grok-data /home/developer/.grok grok
+  add_init_volume grok-data /home/developer/.grok
 fi
 if [ "$(get_feature grok_build_cli)" = true ] || [ "$(get_feature cursor)" = true ] || [ "$(get_feature cursor_remote)" = true ]; then
   add_dual_volume cursor-data /home/developer/.cursor cursor
+  add_init_volume cursor-data /home/developer/.cursor
   add_dual_volume cursor-config-state /home/developer/.config/cursor cursor-config
 fi
 if [ "$(get_feature cursor)" = true ]; then
@@ -1089,10 +1094,16 @@ if [ "$(get_feature cursor_remote)" = true ]; then
 fi
 if [ "$(get_feature vscode)" = true ]; then
   add_dual_volume vscode-profile-state /home/developer/.config/Code vscode-profile
+  add_init_volume vscode-profile-state /home/developer/.config/Code
   add_dual_volume vscode-extensions-state /home/developer/.vscode vscode-extensions
 fi
 if [ "$(get_feature vscode_remote)" = true ]; then
   add_dual_volume vscode-server-state /home/developer/.vscode-server vscode-server
+  add_init_volume vscode-server-state /home/developer/.vscode-server
+fi
+if [ "$(get_feature vscode)" = true ] || [ "$(get_feature vscode_remote)" = true ]; then
+  add_dual_volume copilot-data /home/developer/.copilot copilot
+  add_init_volume copilot-data /home/developer/.copilot
 fi
 if [ "$(get_feature antigravity)" = true ]; then
   add_dual_volume antigravity-ide-state /home/developer/.antigravity-ide antigravity-ide
@@ -1103,6 +1114,10 @@ if [ "$(get_feature antigravity_remote)" = true ]; then
 fi
 if [ "$(get_feature agent_chat_sync)" = true ]; then
   add_dual_volume agent-chat-sync-data /home/developer/.local/share/agent-chat-sync agent-chat-sync
+fi
+if [ "$(get_feature use_agents_package)" = true ]; then
+  add_dual_volume agent-config-sync-data /home/developer/.local/share/agent-config-sync agent-config-sync
+  add_init_volume agent-config-sync-data /home/developer/.local/share/agent-config-sync
 fi
 if [ "$(get_feature caddy)" = true ]; then
   devcontainer_volume_lines="${devcontainer_volume_lines}      - \"caddy-data:/workspaces/.devcontainer/persist/caddy:ro\"
@@ -1138,6 +1153,9 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
     printf '%s\n' '      EDITOR: "code"'
   elif [ "$(get_feature vim)" = true ]; then
     printf '%s\n' '      EDITOR: "vim"'
+  fi
+  if [ "$(get_feature use_agents_package)" = true ]; then
+    printf '      AGENT_CONFIG_SYNC_ENABLED_PROVIDERS: "%s"\n' "${enabled_config_providers:-none}"
   fi
   if [ "$(get_feature local_llm)" = true ]; then
     printf '%s\n' '      OLLAMA_HOST: "http://local-llm:11434"'
@@ -1183,7 +1201,15 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
     if [ "$(get_feature use_agents_package)" = true ]; then
       printf '%s\n' '    build:'
       printf '%s\n' '      args:'
+      printf '%s\n' '        INSTALL_USE_AGENTS_PACKAGE: "true"'
       printf '        ENABLED_AGENT_PACKAGES: "%s"\n' "$enabled_external_agent_packages"
+      printf '%s\n' '    environment:'
+      printf '      AGENT_CONFIG_SYNC_ENABLED_PROVIDERS: "%s"\n' "${enabled_config_providers:-none}"
+      printf '%s\n' '      CLAUDE_CONFIG_DIR: "/home/developer/.claude"'
+    fi
+    if [ -n "$init_volume_lines" ]; then
+      printf '%s\n' '    volumes:'
+      printf '%s' "$init_volume_lines"
     fi
   fi
 

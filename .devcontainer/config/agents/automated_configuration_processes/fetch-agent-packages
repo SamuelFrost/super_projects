@@ -48,7 +48,7 @@ strip_quotes() {
 
 validate_package_id() {
   case "$1" in
-    agent_profiles/* | mcps/* | skills/* | agents/* | custom_packages/*) ;;
+    agent_profiles/* | mcps/* | skills/* | agents/* | rules/* | custom_packages/*) ;;
     *)
       printf 'fetch-agent-packages: package id "%s" must be "<category>/<name>"\n' "$1" >&2
       exit 1

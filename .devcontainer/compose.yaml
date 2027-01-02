@@ -51,8 +51,9 @@ services:
 
   # Short-lived environment initialization container activated automatically by
   # compose.features.yaml when any init task is enabled (currently
-  # copy_agent_profile_to_workspace or use_agents_package). Additional tasks can
-  # be moved here in later releases.
+  # use_agents_package, which installs user-global packages via agent-config-sync
+  # without modifying tracked workspace files). Additional tasks can be moved
+  # here in later releases.
   devcontainer-init:
     build:
       context: ..

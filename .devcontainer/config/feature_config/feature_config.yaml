@@ -85,8 +85,8 @@ t3_code_desktop: false # auto-enables: desktop_gui, t3_code, agent_chat_sync, cl
 agent_chat_sync: true
 harness2: false # auto-enables: python, git, curl, nodejs, poppler_utils, docker_cli, google_cloud_cli
 
-# Agent workspace initialization
-# Configure targets in .devcontainer/config/agents/target_package.config.yaml
-# (or target_package.config.override.yaml).
-copy_agent_profile_to_workspace: true
-use_agents_package: true # auto-enables: active packages' required features. (the default configuration requires: chrome, mise, nodejs, curl, desktop_gui)
+# Agent user-global packages and config sync CLI (`/usr/local/bin/agent-config-sync`).
+# Installs target packages from .devcontainer/config/agents/target_package.config.yaml
+# (and target_package.config.override.yaml) strictly into user-global provider dirs
+# without touching Git-tracked workspace configs (`AGENTS.md`, `.agents/`, `.claude/`, etc.).
+use_agents_package: true # auto-enables: active packages' required features (default requires: agent_chat_sync, chrome, mise, nodejs, curl, desktop_gui)

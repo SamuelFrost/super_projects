@@ -74,7 +74,6 @@
 # claude_cli: false
 # chatgpt_desktop: false
 # claude_desktop: false
-# copy_agent_profile_to_workspace: false
 # use_agents_package: false
 # t3_code: false
 # auto_start_t3_code: false

@@ -1,9 +1,6 @@
 # Local override example for target_package.config.yaml.
 # Copy to target_package.config.override.yaml (gitignored) and uncomment to customize.
 #
-# agent_profile: meta_development_super_projects_agent
-# agent_profile: none
-#
 # target_package:
 #   custom_packages:
 #     - super_projects_meta_development
@@ -16,9 +13,17 @@
 #         include:
 #           - poteto-mode
 #         disable_model_invocation: false
+#         providers:
+#           - antigravity
+#           - claude
 #   mcps:
 #     - chrome_devtools_web_mcp:
 #         autoload: false
+#     - chrome_devtools_dev_mcp:
+#         autoload: true
+#         providers:
+#           - claude
+#           - antigravity
 #     - figma_mcp:
 #         autoload: true
 #

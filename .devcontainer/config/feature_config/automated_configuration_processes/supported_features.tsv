@@ -42,5 +42,4 @@ auto_start_t3_code	-
 t3_code_desktop	INSTALL_T3_CODE_DESKTOP
 agent_chat_sync	INSTALL_AGENT_CHAT_SYNC
 harness2	INSTALL_HARNESS2
-copy_agent_profile_to_workspace	-
-use_agents_package	-
+use_agents_package	INSTALL_USE_AGENTS_PACKAGE

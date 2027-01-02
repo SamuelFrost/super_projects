@@ -1,11 +1,13 @@
 #!/bin/sh
 # Host initializeCommand hook.
-# Reads the feature catalog and flat single-level feature YAML files under feature_config/:
-#   1. automated_configuration_processes/supported_features.tsv (catalog of valid features and Dockerfile build arguments)
+# Reads the container feature catalog and flat single-level feature YAML files
+# under feature_config/:
+#   1. automated_configuration_processes/supported_features.tsv (container features and build args)
 #   2. feature_config.yaml (or SUPER_PROJECTS_CONFIG)
 #   3. feature_config.override.yaml (or SUPER_PROJECTS_CONFIG_OVERRIDE)
 #   4. Optional INSTALL_* environment variable overrides
 # Features omitted from every source stay false (no built-in default config).
+#
 # Writes:
 #   - feature_config/automated_configuration_processes/resolved-features.env
 #   - feature_config/automated_configuration_processes/compose.features.yaml
@@ -36,6 +38,7 @@ if [ -L "$features_directory" ] || [ -L "$automation_directory" ]; then
 fi
 
 ALL_FEATURES=""
+CATALOG_FEATURES=""
 BUILD_TIME_FEATURES=""
 
 set_feature() {
@@ -59,14 +62,41 @@ get_build_arg_name() {
   eval "printf '%s' \"\${build_arg_${1}:-}\""
 }
 
-is_known_feature() {
-  candidate=$1
-  for known_feature in $ALL_FEATURES; do
-    if [ "$candidate" = "$known_feature" ]; then
+is_in_list() {
+  needle=$1
+  haystack=$2
+  for item in $haystack; do
+    if [ "$needle" = "$item" ]; then
       return 0
     fi
   done
   return 1
+}
+
+is_known_feature() {
+  is_in_list "$1" "$ALL_FEATURES"
+}
+
+trim_ws() {
+  _val=$1
+  _val=${_val#"${_val%%[! 	]*}"}
+  _val=${_val%"${_val##*[! 	]}"}
+  printf '%s' "$_val"
+}
+
+strip_quotes() {
+  raw_value=$1
+  case "$raw_value" in
+    \"*\")
+      raw_value=${raw_value#\"}
+      raw_value=${raw_value%\"}
+      ;;
+    \'*\')
+      raw_value=${raw_value#\'}
+      raw_value=${raw_value%\'}
+      ;;
+  esac
+  printf '%s' "$raw_value"
 }
 
 load_feature_catalog() {
@@ -111,27 +141,13 @@ load_feature_catalog() {
         ;;
     esac
     ALL_FEATURES="${ALL_FEATURES} ${feature_key}"
+    CATALOG_FEATURES="${CATALOG_FEATURES} ${feature_key}"
     eval "feature_${feature_key}=false"
     if [ "$arg_name" != "-" ]; then
       BUILD_TIME_FEATURES="${BUILD_TIME_FEATURES} ${feature_key}"
       eval "build_arg_${feature_key}=${arg_name}"
     fi
   done <"$catalog_file"
-}
-
-strip_quotes() {
-  raw_value=$1
-  case "$raw_value" in
-    \"*\")
-      raw_value=${raw_value#\"}
-      raw_value=${raw_value%\"}
-      ;;
-    \'*\')
-      raw_value=${raw_value#\'}
-      raw_value=${raw_value%\'}
-      ;;
-  esac
-  printf '%s' "$raw_value"
 }
 
 load_config_file() {
@@ -144,8 +160,7 @@ load_config_file() {
     line_number=$((line_number + 1))
     clean_line=${raw_line%"$cr"}
     clean_line=${clean_line%%#*}
-    trimmed_line=${clean_line#"${clean_line%%[! 	]*}"}
-    trimmed_line=${trimmed_line%"${trimmed_line##*[! 	]}"}
+    trimmed_line=$(trim_ws "$clean_line")
     [ -n "$trimmed_line" ] || continue
 
     case "$clean_line" in
@@ -154,13 +169,8 @@ load_config_file() {
         exit 1
         ;;
       *:*)
-        entry_key=${clean_line%%:*}
-        entry_key=${entry_key#"${entry_key%%[! 	]*}"}
-        entry_key=${entry_key%"${entry_key##*[! 	]}"}
-        entry_value=${clean_line#*:}
-        entry_value=${entry_value#"${entry_value%%[! 	]*}"}
-        entry_value=${entry_value%"${entry_value##*[! 	]}"}
-        entry_value=$(strip_quotes "$entry_value")
+        entry_key=$(trim_ws "${clean_line%%:*}")
+        entry_value=$(strip_quotes "$(trim_ws "${clean_line#*:}")")
         if ! is_known_feature "$entry_key"; then
           printf 'feature_config: unknown feature "%s" at %s:%s (see %s)\n' "$entry_key" "$config_file" "$line_number" "$catalog_file" >&2
           exit 1
@@ -190,10 +200,13 @@ enable_dependency() {
   if [ "$(get_feature "$required_feature")" != true ]; then
     set_feature "$required_feature" true
     printf 'feature_config: enabling %s (required by %s)\n' "$required_feature" "$requester_feature" >&2
+    dep_changed=true
   fi
 }
 
-# 1. Load catalog from supported_features.tsv (all false), then layer config, override, and env overrides.
+# 1. Load container feature catalog (all false), then layer config, override, and env overrides.
+# Note: `false` means non-opt-in (not an explicit opt-out); step 2 enables any dependencies
+# required by enabled features.
 load_feature_catalog
 load_config_file "${SUPER_PROJECTS_CONFIG:-${features_directory}/feature_config.yaml}"
 load_config_file "${SUPER_PROJECTS_CONFIG_OVERRIDE:-${features_directory}/feature_config.override.yaml}"
@@ -211,51 +224,84 @@ done
 apply_env_override INSTALL_GH github_cli
 apply_env_override INSTALL_CHATGPT_DESKTOP chatgpt_desktop
 
-# 2. Resolve direct prerequisites.
-if [ "$(get_feature docker_buildx)" = true ]; then
-  enable_dependency docker_cli docker_buildx
-fi
-if [ "$(get_feature devcontainers_cli)" = true ]; then
-  enable_dependency nodejs devcontainers_cli
-fi
-if [ "$(get_feature gemini_cli)" = true ]; then
-  enable_dependency nodejs gemini_cli
-fi
-if [ "$(get_feature antigravity_cli)" = true ]; then
-  enable_dependency curl antigravity_cli
-fi
-if [ "$(get_feature codex_cli)" = true ]; then
-  enable_dependency nodejs codex_cli
-fi
-if [ "$(get_feature vscode)" = true ]; then
-  enable_dependency desktop_gui vscode
-  enable_dependency vscode_remote vscode
-fi
-if [ "$(get_feature cursor)" = true ]; then
-  enable_dependency desktop_gui cursor
-  enable_dependency cursor_remote cursor
-fi
-if [ "$(get_feature antigravity)" = true ]; then
-  enable_dependency desktop_gui antigravity
-  enable_dependency antigravity_remote antigravity
-fi
-if [ "$(get_feature chatgpt_desktop)" = true ]; then
-  enable_dependency desktop_gui chatgpt_desktop
-fi
-if [ "$(get_feature claude_desktop)" = true ]; then
-  enable_dependency desktop_gui claude_desktop
-fi
-if [ "$(get_feature auto_start_chrome)" = true ]; then
-  enable_dependency chrome auto_start_chrome
-  enable_dependency desktop_gui auto_start_chrome
-fi
-if [ "$(get_feature chrome)" = true ]; then
-  enable_dependency curl chrome
-  enable_dependency desktop_gui chrome
-fi
-if [ "$(get_feature local_llm)" = true ]; then
-  enable_dependency python local_llm
-fi
+# 2. Resolve direct and transitive prerequisites until fixed point.
+dep_changed=true
+while [ "$dep_changed" = true ]; do
+  dep_changed=false
+
+  if [ "$(get_feature docker_buildx)" = true ]; then
+    enable_dependency docker_cli docker_buildx
+  fi
+  if [ "$(get_feature devcontainers_cli)" = true ]; then
+    enable_dependency nodejs devcontainers_cli
+  fi
+  if [ "$(get_feature gemini_cli)" = true ]; then
+    enable_dependency nodejs gemini_cli
+  fi
+  if [ "$(get_feature antigravity_cli)" = true ]; then
+    enable_dependency curl antigravity_cli
+  fi
+  if [ "$(get_feature codex_cli)" = true ]; then
+    enable_dependency nodejs codex_cli
+  fi
+  if [ "$(get_feature vscode)" = true ]; then
+    enable_dependency desktop_gui vscode
+    enable_dependency vscode_remote vscode
+  fi
+  if [ "$(get_feature cursor)" = true ]; then
+    enable_dependency desktop_gui cursor
+    enable_dependency cursor_remote cursor
+  fi
+  if [ "$(get_feature antigravity)" = true ]; then
+    enable_dependency desktop_gui antigravity
+    enable_dependency antigravity_remote antigravity
+  fi
+  if [ "$(get_feature chatgpt_desktop)" = true ]; then
+    enable_dependency desktop_gui chatgpt_desktop
+  fi
+  if [ "$(get_feature claude_desktop)" = true ]; then
+    enable_dependency desktop_gui claude_desktop
+  fi
+  if [ "$(get_feature auto_start_chrome)" = true ]; then
+    enable_dependency chrome auto_start_chrome
+    enable_dependency desktop_gui auto_start_chrome
+  fi
+  if [ "$(get_feature chrome)" = true ]; then
+    enable_dependency curl chrome
+    enable_dependency desktop_gui chrome
+  fi
+  if [ "$(get_feature local_llm)" = true ]; then
+    enable_dependency python local_llm
+  fi
+  if [ "$(get_feature auto_start_t3_code)" = true ]; then
+    enable_dependency t3_code auto_start_t3_code
+  fi
+  if [ "$(get_feature t3_code_desktop)" = true ]; then
+    enable_dependency desktop_gui t3_code_desktop
+    enable_dependency t3_code t3_code_desktop
+  fi
+  if [ "$(get_feature t3_code)" = true ]; then
+    enable_dependency curl t3_code
+    enable_dependency cloudflared t3_code
+    enable_dependency agent_chat_sync t3_code
+  fi
+  if [ "$(get_feature google_cloud_cli)" = true ]; then
+    enable_dependency curl google_cloud_cli
+  fi
+  if [ "$(get_feature harness2)" = true ]; then
+    enable_dependency python harness2
+    enable_dependency git harness2
+    enable_dependency curl harness2
+    enable_dependency nodejs harness2
+    enable_dependency poppler_utils harness2
+    enable_dependency docker_cli harness2
+    enable_dependency google_cloud_cli harness2
+  fi
+  if [ "$(get_feature cloudflared)" = true ]; then
+    enable_dependency curl cloudflared
+  fi
+
+done
 
 any_desktop_ide=false
 if [ "$(get_feature vscode)" = true ] || [ "$(get_feature cursor)" = true ] || [ "$(get_feature antigravity)" = true ]; then
@@ -306,6 +352,13 @@ fi
 if [ "$(get_feature github_cli)" = true ]; then
   add_dual_volume gh-data /home/developer/.config/gh gh
 fi
+if [ "$(get_feature google_cloud_cli)" = true ]; then
+  add_dual_volume gcloud-config /home/developer/.config/gcloud gcloud
+fi
+if [ "$(get_feature harness2)" = true ]; then
+  add_dual_volume harness2-dependencies /opt/harness2/src/dependencies harness2-dependencies
+  add_dual_volume harness2-runs /opt/harness2/src/runs harness2-runs
+fi
 if [ "$(get_feature mise)" = true ]; then
   add_dual_volume mise-data /home/developer/.local/share/mise mise
 fi
@@ -333,7 +386,10 @@ fi
 if [ "$(get_feature claude_desktop)" = true ]; then
   add_dual_volume claude-desktop-state /home/developer/.config/Claude claude-desktop
 fi
-if [ "$(get_feature cursor_cli)" = true ] || [ "$(get_feature cursor)" = true ] || [ "$(get_feature cursor_remote)" = true ]; then
+if [ "$(get_feature grok_build_cli)" = true ]; then
+  add_dual_volume grok-data /home/developer/.grok grok
+fi
+if [ "$(get_feature grok_build_cli)" = true ] || [ "$(get_feature cursor)" = true ] || [ "$(get_feature cursor_remote)" = true ]; then
   add_dual_volume cursor-data /home/developer/.cursor cursor
   add_dual_volume cursor-config-state /home/developer/.config/cursor cursor-config
 fi
@@ -356,6 +412,13 @@ if [ "$(get_feature antigravity)" = true ]; then
 fi
 if [ "$(get_feature antigravity_remote)" = true ]; then
   add_dual_volume antigravity-ide-server-state /home/developer/.antigravity-ide-server antigravity-ide-server
+fi
+if [ "$(get_feature agent_chat_sync)" = true ]; then
+  add_dual_volume agent-chat-sync-data /home/developer/.local/share/agent-chat-sync agent-chat-sync
+fi
+if [ "$(get_feature caddy)" = true ]; then
+  devcontainer_volume_lines="${devcontainer_volume_lines}      - \"caddy-data:/workspaces/.devcontainer/persist/caddy:ro\"
+"
 fi
 
 # 5. Write compose.features.yaml.
@@ -420,6 +483,11 @@ compose_tmp=$(mktemp "${automation_directory}/.compose.features.XXXXXX")
 
   if [ "$(get_feature localhost_forward_proxy)" = true ]; then
     printf '%s\n' '  localhost_forward_proxy:'
+    printf '%s\n' '    profiles: !reset []'
+  fi
+
+  if [ "$(get_feature caddy)" = true ]; then
+    printf '%s\n' '  caddy:'
     printf '%s\n' '    profiles: !reset []'
   fi
 

@@ -10,7 +10,8 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `c
 | `chatgpt/` | `<name>_chatgpt-state` | `~/.config/Codex` | ChatGPT desktop profile |
 | `claude-code/` | `<name>_claude-code-state` | `~/.claude` | Claude Code CLI and Claude Desktop shared config and sessions |
 | `claude-desktop/` | `<name>_claude-desktop-state` | `~/.config/Claude` | Claude Desktop profile |
-| `cursor/` | `<name>_cursor-data` | `~/.cursor` | Cursor Agent, desktop, and remote IDE state, plans, and sessions |
+| `grok/` | `<name>_grok-data` | `~/.grok` | Unified Grok Build CLI (`grok` / `agent`) login, config, unpacked runtime, logs, and sessions (`grok_build_cli: true`) |
+| `cursor/` | `<name>_cursor-data` | `~/.cursor` | Grok Build SDK (`@cursor/sdk`), Cursor desktop, and remote IDE state, plans, and sessions |
 | `cursor-config/` | `<name>_cursor-config-state` | `~/.config/cursor` | Cursor Agent, desktop, and remote IDE Linux login and configuration |
 | `cursor-desktop/` | `<name>_cursor-desktop-state` | `~/.config/Cursor` | Cursor IDE profile |
 | `cursor-server/` | `<name>_cursor-server-state` | `~/.cursor-server` | Cursor remote server, extensions, settings, and remote workspace state |
@@ -22,10 +23,17 @@ Volume names are prefixed by the Compose project name. Set a distinct name in `c
 | `antigravity-ide-server/` | `<name>_antigravity-ide-server-state` | `~/.antigravity-ide-server` | Antigravity IDE remote server, extensions, settings, and remote workspace state |
 | `antigravity-config/` | `<name>_antigravity-config-state` | `~/.config/antigravity` | Antigravity CLI, desktop, and remote IDE file-based plugin secrets and credential scope state |
 | `gemini/` | `<name>_gemini-data` | `~/.gemini` | Gemini CLI, Antigravity CLI (`agy`), and Antigravity IDE conversations, sessions, settings, and caches |
+| `agent-chat-sync/` | `<name>_agent-chat-sync-data` | `~/.local/share/agent-chat-sync` | Neutral `agent-chat-sync` SQLite hub (`sync.sqlite`) storing conversation lineage, canonical turns, FTS5 search index, and sync state (`agent_chat_sync: true`) |
+| `t3/` | `<name>_t3-data` | `~/.t3` | T3 Code server runtime, SQLite database, pairing sessions, T3 Connect login, and `userdata/settings.json` |
+| `t3-desktop/` | `<name>_t3-desktop-state` | `~/.config/t3code-v2` | T3 Code Linux desktop app profile and separate `t3-home/` runtime (when `t3_code_desktop: true`) |
 | `chrome/` | `<name>_chrome-devtools-mcp-profile` | `~/chrome-profile` | Browser logins, profiles, extensions; Gemini web app; separate `pwa/` profile |
 | `gh/` | `<name>_gh-data` | `~/.config/gh` | GitHub CLI authentication |
+| `gcloud/` | `<name>_gcloud-config` | `~/.config/gcloud` | Google Cloud CLI (`gcloud`) config and Application Default Credentials (`google_cloud_cli: true`) |
+| `harness2-dependencies/` | `<name>_harness2-dependencies` | `/opt/harness2/src/dependencies` | Harness² benchmark checkouts, Bun/Python venvs, datasets, and Codex bridge state (`harness2: true`) |
+| `harness2-runs/` | `<name>_harness2-runs` | `/opt/harness2/src/runs` | Harness² default benchmark runs and evaluation results (`harness2: true`) |
 | `git/` | `<name>_git-config` | `~/.config/git` | Git configuration |
 | `mise/` | `<name>_mise-data` | `~/.local/share/mise` | Runtime/tool installations and caches |
+| `caddy/` | `<name>_caddy-data` | `.devcontainer/persist/caddy` (`:ro` in `devcontainer`, `/data` in `caddy`) | Caddy sidecar state (`caddy: true`); public root CA is exported to `caddy/root.crt` (private keys stay root-only) |
 | No devcontainer shortcut | `<name>_local-llm` | `/root/.ollama` in `local-llm` | Ollama downloaded models and model metadata |
 
 ## Application storage
@@ -42,7 +50,7 @@ Opening a terminal and container startup diagnostics do not access GitHub creden
 
 `~/.config/git/config` is pre-created inside the `git-config` volume so `git config --global` writes there instead of an ephemeral `~/.gitconfig`. This keeps your Git `user.name` and `user.email` across container rebuilds even for editors like Antigravity IDE that do not copy host `~/.gitconfig` on attach.
 
-Gemini's GUI uses the shared Chrome profile rather than a separate native desktop store. Host IDE installations have their own profiles. The local `lllm` database and transcripts remain on the workspace bind mount under `.devcontainer/lllm/.adk/` and `.devcontainer/lllm/.local_only/`; Ollama models and metadata persist in the separate `local-llm` service’s volume across service recreation and image rebuilds. Changing `GEMMA_MODEL` retains previously downloaded models; use `ollama rm` in that service to remove models no longer needed.
+Gemini's GUI uses the shared Chrome profile rather than a separate native desktop store. Host IDE installations have their own profiles. The local `lllm` database and transcripts remain on the workspace bind mount under `.devcontainer/tools/lllm/.adk/` and `.devcontainer/tools/lllm/.local_only/`; Ollama models and metadata persist in the separate `local-llm` service’s volume across service recreation and image rebuilds. Changing `GEMMA_MODEL` retains previously downloaded models; use `ollama rm` in that service to remove models no longer needed.
 
 Changing `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `CURSOR_CONFIG_DIR`, `GEMINI_CLI_HOME`, or XDG paths requires corresponding storage changes. Environment-provided API keys must still be supplied after rebuilding. Apps can expire logins or prune old sessions according to their retention settings. Volumes persist on the selected Docker daemon; they do not automatically synchronize between machines.
 
@@ -57,9 +65,11 @@ to the container application; your account password need not enter the container
 | --- | --- | --- |
 | Codex | `codex login --device-auth` | Open the URL and enter the one-time code. Device login must be enabled in your account or workspace settings. |
 | Claude Code | `claude auth login` (or `/login` inside Claude) | Open the supplied URL and approve access. If shown an authorization code, paste it into Claude's terminal prompt. |
-| Cursor CLI | `NO_OPEN_BROWSER=1 agent login` | Open the printed URL and approve access. |
+| Grok Build CLI | `grok login --device-auth` | Open the printed URL and enter the one-time code (or run `grok` in a container browser session). |
 | Gemini CLI | `NO_BROWSER=true gemini` | Select Google login and follow the manual URL/code prompts. |
 | Antigravity CLI | `agy login --no-browser` | Open the printed URL, sign in, and paste the authorization code (or full callback URL) into the prompt. |
+| T3 Connect | `t3 connect link --headless` (or `t3 connect`) | Open the printed sign-in link on any device to link this environment (depends on `cloudflared`, auto-enabled by `t3_code: true` so `/usr/local/bin/cloudflared` is installed in the image; set `remote_connect_hint: true` in `.devcontainer/config/t3-code/t3-code.config.override.yaml` for a startup hint). |
+| Google Cloud (`gcloud`) | `gcloud auth application-default login --no-browser` (or `gcloud auth login --no-browser`) | Run the printed auth command on a machine with a browser (or open the sign-in flow) and paste the response into the container; credentials persist in `gcloud-config` (`~/.config/gcloud`). |
 
 The resulting login state uses the volumes listed above and survives rebuilds.
 Applications refresh credentials according to provider behavior; expired or revoked
@@ -69,7 +79,7 @@ callback handling.
 
 Sources: [Codex authentication](https://learn.chatgpt.com/docs/auth),
 [Claude Code authentication](https://code.claude.com/docs/en/authentication),
-[Cursor CLI authentication](https://cursor.com/docs/cli/reference/authentication),
+[Grok Build CLI documentation](https://docs.grok.com/build/overview),
 [Gemini's manual authorization implementation](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/code_assist/oauth2.ts),
 and [Antigravity authentication](https://antigravity.google/docs/install).
 
@@ -171,18 +181,26 @@ account training settings.
 
 ## Reset a store
 
-Deleting an application volume deletes the state stored in that directory. Ordinary `docker compose down` preserves volumes; `down --volumes`, volume pruning, or explicit volume removal can delete them. Stop the containers before intentionally removing a store, for example:
+Ordinary `./not_devcontainer down` preserves all named volumes. Stop the containers before removing one store:
 
 ```sh
 docker volume rm <name>_codex-state
+```
+
+### Full container, volume, and image cleanup
+
+Run per Compose project name if you use multiple clones:
+
+```sh
+# Stop services and delete this project's network and all named volumes (keeps built images):
+./not_devcontainer down -v
+
+# Also delete built images and orphaned containers for this project:
+./not_devcontainer down -v --rmi all --remove-orphans
 ```
 
 Sources: [Docker volumes](https://docs.docker.com/engine/storage/volumes/), [Gemini sessions](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/session-management.md), [Codex authentication](https://learn.chatgpt.com/docs/auth), [Claude configuration](https://code.claude.com/docs/en/settings), [Cursor installation](https://cursor.com/docs/get-started/quickstart), [ChatGPT Linux installation](https://learn.chatgpt.com/docs/linux/linux-app), [Claude Desktop installation](https://support.claude.com/en/articles/10065433-install-claude-desktop).
 
 ## SSH (host agent — keys not in the container)
 
-Private keys are **not** mounted. Compose forwards a host `ssh-agent` socket to `/ssh-agent.sock`.
-
-`initializeCommand` runs `.devcontainer/scripts/shell/initializeCommand.sh` (which calls `write-compose-ssh-agent-socket`, `write-compose-user-ids`, `write-compose-project-directory`, and `write-compose-ssh-known-hosts`) to write those Compose files. The name comes from `compose.naming.yaml`, replaced by `compose.naming.override.yaml` when that file exists. Key unlock may prompt once (TTY, Keychain, or askpass). Prefer macOS `UseKeychain yes`, 1Password’s SSH agent, or `gh auth login` (HTTPS) to avoid repeated prompts. To run Compose directly, use `./not_devcontainer <command>` (for example `./not_devcontainer down`).
-
-`known_hosts` is bind-mounted read-only from the host.
+Private keys are never mounted into the container; host initialization forwards the host `ssh-agent` socket to `/ssh-agent.sock` and bind-mounts `~/.ssh/known_hosts` read-only. See [`../config/automated_configuration_processes/.directory_information.md`](../config/automated_configuration_processes/.directory_information.md) for macOS, Linux, and WSL2 SSH setup details.

@@ -54,6 +54,6 @@ volumes:
 
 ## Browser access from the devcontainer
 
-After `docker compose up`, open **http://localhost:3000** in the devcontainer desktop Chrome (and chrome-devtools-mcp). Published `ports:` are mirrored onto super_projects default network localhost (`127.0.0.1` and `::1`). That localhost URL does not need a Compose network entry or a Rails `config.hosts` change.
+With `localhost_forward_proxy: true` enabled in `.devcontainer/config/feature_config/feature_config.override.yaml` (off by default), published `ports:` are mirrored onto container `localhost` (`127.0.0.1` and `::1`). After `docker compose up`, open **http://localhost:3000** in devcontainer Chrome (or `chrome-devtools-mcp`) without any extra Compose network entry or Rails `config.hosts` change.
 
-Details: [`.devcontainer/scripts/localhost_forward_proxy/.directory_information.md`](../../.devcontainer/scripts/localhost_forward_proxy/.directory_information.md).
+Details: [`.devcontainer/tools/localhost_forward_proxy/.directory_information.md`](../../.devcontainer/tools/localhost_forward_proxy/.directory_information.md).

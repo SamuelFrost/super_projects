@@ -6,7 +6,7 @@ Human-readable reference for every optional `super_projects` feature.
 - **Shared team configuration:** [`feature_config.yaml`](feature_config.yaml) (flat single-level `feature: true|false` YAML).
 - **Machine-local overrides:** copy [`feature_config.override.example.yaml`](feature_config.override.example.yaml) to gitignored `feature_config.override.yaml`. Any feature omitted from both files stays `false`.
 
-Setting all 30 build-time features to `false` selects the `minimal` Ubuntu 24.04 Dockerfile target (zero `apt-get` runs; ~78 MB unpacked image size). When all 35 features (including runtime-only `*_remote` flags) are `false`, zero named volumes and zero sidecars are created; enabling any runtime-only remote IDE flag still keeps the `minimal` target while mounting that IDE's server volume. Enabling any build-time feature switches the target to `devcontainer`.
+Setting all 36 build-time features to `false` selects the `minimal` Ubuntu 24.04 Dockerfile target (zero `apt-get` runs; ~78 MB unpacked image size). When all 43 features (including runtime-only `*_remote` flags) are `false`, zero named volumes and zero sidecars are created; enabling any runtime-only remote IDE flag still keeps the `minimal` target while mounting that IDE's server volume. Enabling any build-time feature switches the target to `devcontainer`.
 
 *Note: Each "Files referencing" dropdown lists every tracked repository file outside `feature_information.md` that references that feature.*
 
@@ -21,6 +21,7 @@ Setting all 30 build-time features to `false` selects the `minimal` Ubuntu 24.04
 - [Optional sidecar services](#optional-sidecar-services)
 - [IDEs](#ides)
 - [AI CLIs and desktop apps](#ai-clis-and-desktop-apps)
+- [T3 Code, chat sync, and Harness² (0.3.0)](#t3-code-chat-sync-and-harness²-030)
 
 ---
 
@@ -39,7 +40,7 @@ Installs `ca-certificates`, `curl`, and `gnupg` for HTTPS downloads and package 
 
 - Installs `ca-certificates`, `curl`, and `gnupg` via `apt-get` in the `runtime` image stage.
 - Switches the Dockerfile build target from `minimal` to `devcontainer` when `true`.
-- Automatically enabled when `chrome` or `antigravity_cli` is `true` (used by `/usr/local/bin/chrome` to poll the DevTools endpoint and provides `ca-certificates` for HTTPS requests in `agy`).
+- Automatically enabled when `chrome`, `antigravity_cli`, `t3_code`, `cloudflared`, `google_cloud_cli`, or `harness2` is `true` (used by `/usr/local/bin/chrome` to poll the DevTools endpoint and provides `ca-certificates` for HTTPS requests in `agy`, `t3`, `cloudflared`, `gcloud`, and Harness²).
 - Adds no named volumes or sidecar services.
 
 </details>
@@ -364,6 +365,90 @@ Installs the Microsoft Azure CLI (`az`).
 
 </details>
 
+### `google_cloud_cli`
+
+Installs the Google Cloud CLI (`gcloud`) from Google's official APT repository (`packages.cloud.google.com`) with persisted credentials in `~/.config/gcloud`. Dependency for Harness² Vertex AI authentication; also usable standalone.
+
+| Feature key | Build argument | Approx. size | Purpose | Auto-enables |
+|---|---|---|---|---|
+| `google_cloud_cli` | `INSTALL_GOOGLE_CLOUD_CLI` | ~433 MB | Cloud service provider tool / Harness² dependency | `curl` |
+
+<details>
+<summary>Environment effects</summary>
+
+- Runs the `gcloud-package` BuildKit stage to download and install `google-cloud-cli` plus Google's APT repo and keyring in a late conditional layer (so toggling it keeps desktop and Node layers cached).
+- Sets `CLOUDSDK_CORE_DISABLE_USAGE_REPORTING=true` in the image environment.
+- Declares and dual-mounts the `gcloud-config` named volume at `/home/developer/.config/gcloud` and `.devcontainer/persist/gcloud` (created by `initializeCommand.sh`).
+- Automatically enabled when `harness2` is `true`.
+- Automatically enables `curl` (for `ca-certificates` and HTTPS requests).
+- Verified by CI `startup-checks.sh` (`gcloud --version` when `true`; absent when `false`).
+- Switches the Dockerfile build target from `minimal` to `devcontainer`.
+
+</details>
+
+<details>
+<summary>Files referencing <code>google_cloud_cli</code> (14)</summary>
+
+- [`.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv`](automated_configuration_processes/supported_features.tsv)
+- [`.devcontainer/config/feature_config/feature_config.yaml`](feature_config.yaml)
+- [`.devcontainer/config/feature_config/feature_config.override.example.yaml`](feature_config.override.example.yaml)
+- [`.devcontainer/config/feature_config/automated_configuration_processes/write-compose-features`](automated_configuration_processes/write-compose-features)
+- [`.devcontainer/Dockerfile`](../../Dockerfile)
+- [`.devcontainer/scripts/shell/initializeCommand.sh`](../../scripts/shell/initializeCommand.sh)
+- [`.github/devcontainer-ci/startup-checks.sh`](../../../.github/devcontainer-ci/startup-checks.sh)
+- [`.devcontainer/persist/README.md`](../../persist/README.md)
+- [`.devcontainer/privacy/README.md`](../../privacy/README.md)
+- [`README.md`](../../../README.md)
+- [`CHANGELOG.md`](../../../CHANGELOG.md)
+- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.agents/agent_profiles/default_super_projects_agent.md`](../../../.agents/agent_profiles/default_super_projects_agent.md)
+- [`.agents/agent_profiles/meta_development_super_projects_agent.md`](../../../.agents/agent_profiles/meta_development_super_projects_agent.md)
+
+</details>
+
+### `cloudflared`
+
+Installs the Cloudflare Tunnel CLI (`cloudflared`, pinned `2026.10.4`, SHA-256 verified) to `/usr/local/bin/cloudflared`. Dependency for T3 Connect; also usable standalone.
+
+| Feature key | Build argument | Approx. size | Purpose | Auto-enables |
+|---|---|---|---|---|
+| `cloudflared` | `INSTALL_CLOUDFLARED` | ~40 MB | Tunnel / T3 Connect dependency | `curl` |
+
+<details>
+<summary>Environment effects</summary>
+
+- Downloads and SHA-256-verifies `cloudflared-linux-{amd64,arm64}` (`2026.10.4`) in the `cloudflared-download` BuildKit stage and copies it to `/usr/local/bin/cloudflared`.
+- Satisfies T3 Connect's relay client dependency on `PATH` so `t3 connect link --headless` (or `t3 connect`) runs without prompting to download a binary into `~/.t3/tools/cloudflared/`.
+- Automatically enabled when `t3_code` is `true` (and transitively by `auto_start_t3_code` and `t3_code_desktop`).
+- Automatically enables `curl` (for `ca-certificates` TLS root certificates).
+- Verified by CI `startup-checks.sh` (`cloudflared --version` when `true`; absent when `false`).
+- Switches the Dockerfile build target from `minimal` to `devcontainer`.
+- Adds no named volumes or sidecar services.
+
+</details>
+
+<details>
+<summary>Files referencing <code>cloudflared</code> (16)</summary>
+
+- [`.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv`](automated_configuration_processes/supported_features.tsv)
+- [`.devcontainer/config/feature_config/feature_config.yaml`](feature_config.yaml)
+- [`.devcontainer/config/feature_config/feature_config.override.example.yaml`](feature_config.override.example.yaml)
+- [`.devcontainer/config/feature_config/automated_configuration_processes/write-compose-features`](automated_configuration_processes/write-compose-features)
+- [`.devcontainer/Dockerfile`](../../Dockerfile)
+- [`.devcontainer/scripts/dockerfile/start-t3-code`](../../scripts/dockerfile/start-t3-code)
+- [`.github/devcontainer-ci/startup-checks.sh`](../../../.github/devcontainer-ci/startup-checks.sh)
+- [`.devcontainer/config/t3-code/t3-code.config.yaml`](../t3-code/t3-code.config.yaml)
+- [`.devcontainer/config/t3-code/t3-code.config.override.example.yaml`](../t3-code/t3-code.config.override.example.yaml)
+- [`.devcontainer/config/t3-code/.directory_information.md`](../t3-code/.directory_information.md)
+- [`.devcontainer/persist/README.md`](../../persist/README.md)
+- [`README.md`](../../../README.md)
+- [`CHANGELOG.md`](../../../CHANGELOG.md)
+- [`.agents/attributes/tools/available_tools/devcontainer_available_tools.md`](../../../.agents/attributes/tools/available_tools/devcontainer_available_tools.md)
+- [`.agents/agent_profiles/default_super_projects_agent.md`](../../../.agents/agent_profiles/default_super_projects_agent.md)
+- [`.agents/agent_profiles/meta_development_super_projects_agent.md`](../../../.agents/agent_profiles/meta_development_super_projects_agent.md)
+
+</details>
+
 ---
 
 ## Language runtimes
@@ -411,7 +496,7 @@ Installs Python 3 and the `venv` module.
 <summary>Environment effects</summary>
 
 - Installs `python3` and `python3-venv` in the `runtime` image stage.
-- Automatically enabled by `local_llm` (required to run `/opt/google-adk` for `lllm`).
+- Automatically enabled by `local_llm` (required to run `/opt/google-adk` for `lllm`) and `harness2` (required by `/opt/harness2/venv`).
 - Switches the Dockerfile build target from `minimal` to `devcontainer`.
 - Adds no named volumes or sidecar services.
 
@@ -649,13 +734,13 @@ Enables the Ruby sidecar that mirrors published ports of workspace Docker Compos
 
 - Runtime-only flag (no devcontainer Dockerfile build argument; does not force the `devcontainer` build target on its own).
 - Emits `localhost_forward_proxy: { profiles: !reset [] }` in `compose.features.yaml` to activate the profiled sidecar defined in `.devcontainer/compose.yaml`.
-- Builds and runs `.devcontainer/scripts/localhost_forward_proxy/Dockerfile` sharing `network_mode: service:devcontainer` with `/var/run/docker.sock` mounted so Chrome and CLI tools inside `devcontainer` can reach nested stack ports on `127.0.0.1` / `::1`.
+- Builds and runs `.devcontainer/tools/localhost_forward_proxy/Dockerfile` sharing `network_mode: service:devcontainer` with `/var/run/docker.sock` mounted so Chrome and CLI tools inside `devcontainer` can reach nested stack ports on `127.0.0.1` / `::1`.
 - When `false`, the sidecar image is neither built nor started (can still be enabled ad-hoc with `COMPOSE_PROFILES=localhost-forward-proxy`).
 
 </details>
 
 <details>
-<summary>Files referencing <code>localhost_forward_proxy</code> (13)</summary>
+<summary>Files referencing <code>localhost_forward_proxy</code> (14)</summary>
 
 - [`.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv`](automated_configuration_processes/supported_features.tsv)
 - [`.devcontainer/config/feature_config/feature_config.yaml`](feature_config.yaml)
@@ -666,6 +751,7 @@ Enables the Ruby sidecar that mirrors published ports of workspace Docker Compos
 - [`.devcontainer/config/miscellaneous_overrides/compose.miscellaneous.override.example.yaml`](../miscellaneous_overrides/compose.miscellaneous.override.example.yaml)
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
+- [`.devcontainer/tools/.directory_information.md`](../../tools/.directory_information.md)
 - [`.devcontainer/config/feature_config/automated_configuration_processes/.directory_information.md`](automated_configuration_processes/.directory_information.md)
 - [`.devcontainer/scripts/.directory_information.md`](../../scripts/.directory_information.md)
 - [`.devcontainer/scripts/dockerfile/.directory_information.md`](../../scripts/dockerfile/.directory_information.md)
@@ -694,7 +780,7 @@ Enables the opt-in Ollama sidecar, `ollama` CLI, and Google ADK runtime for `lll
 </details>
 
 <details>
-<summary>Files referencing <code>local_llm</code> (16)</summary>
+<summary>Files referencing <code>local_llm</code> (17)</summary>
 
 - [`.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv`](automated_configuration_processes/supported_features.tsv)
 - [`.devcontainer/config/feature_config/feature_config.yaml`](feature_config.yaml)
@@ -708,6 +794,7 @@ Enables the opt-in Ollama sidecar, `ollama` CLI, and Google ADK runtime for `lll
 - [`.github/devcontainer-ci/startup-checks.sh`](../../../.github/devcontainer-ci/startup-checks.sh)
 - [`README.md`](../../../README.md)
 - [`.devcontainer/.directory_information.md`](../../.directory_information.md)
+- [`.devcontainer/tools/.directory_information.md`](../../tools/.directory_information.md)
 - [`.devcontainer/config/.directory_information.md`](../.directory_information.md)
 - [`.devcontainer/config/feature_config/automated_configuration_processes/.directory_information.md`](automated_configuration_processes/.directory_information.md)
 - [`.devcontainer/scripts/dockerfile/.directory_information.md`](../../scripts/dockerfile/.directory_information.md)
@@ -1071,27 +1158,27 @@ Installs the OpenAI Codex CLI (`@openai/codex`) with a persisted state volume.
 
 </details>
 
-### `cursor_cli`
+### `grok_build_cli`
 
-Installs the Cursor Agent CLI (`agent`) with persisted login and session volumes.
+Installs the unified Grok Build CLI (`grok`, with `agent` and `cursor-agent` compatibility symlinks) from the official unified installer (`https://x.ai/cli/unified/install.sh`) with persisted login and session volumes.
 
 | Feature key | Build argument | Approx. size | Purpose | Auto-enables |
 |---|---|---|---|---|
-| `cursor_cli` | `INSTALL_CURSOR_CLI` | ~566 MB | AI CLI | — |
+| `grok_build_cli` | `INSTALL_GROK_BUILD_CLI` | ~330 MB | AI CLI | — |
 
 <details>
 <summary>Environment effects</summary>
 
-- Runs the `cursor-cli` native installer stage into `/home/developer/.local/`.
-- Installs `/usr/local/bin/print-cursor-worker-hint` (invoked by `super-projects-startup` and `devcontainer.json` `postStartCommand`).
-- Keeps `super-projects-cursor.desktop` when `desktop_gui` is `true`.
-- Declares and dual-mounts `cursor-data` (`~/.cursor`) and `cursor-config-state` (`~/.config/cursor`), shared with `cursor` and `cursor_remote`, and creates `.devcontainer/persist/cursor` and `.devcontainer/persist/cursor-config` during host init.
+- Runs the `grok-build-cli` native installer stage (`https://x.ai/cli/unified/install.sh`) into `/home/developer/.local/share/grok-build-cli/` and links `grok`, `agent`, `cursor-agent`, `agent-host`, and `gork` in `/home/developer/.local/bin/`.
+- Installs `/usr/local/bin/print-grok-build-worker-hint` (invoked by `super-projects-startup` and `devcontainer.json` `postStartCommand`).
+- Keeps `super-projects-grok-build.desktop` (with `grok-build.svg`) when `desktop_gui` is `true`.
+- Declares and dual-mounts `grok-data` (`~/.grok`, `.devcontainer/persist/grok`), plus `cursor-data` (`~/.cursor`) and `cursor-config-state` (`~/.config/cursor`, shared with `cursor` and `cursor_remote`), and creates the matching `.devcontainer/persist/` directories during host init. On startup, `super-projects-startup` seeds `~/.grok/config.toml` from `/home/developer/.local/share/grok-build-cli/config.toml` if missing so `grok update` stays on the official `unified` channel.
 - Switches the Dockerfile build target from `minimal` to `devcontainer`.
 
 </details>
 
 <details>
-<summary>Files referencing <code>cursor_cli</code> (14)</summary>
+<summary>Files referencing <code>grok_build_cli</code> (14)</summary>
 
 - [`.devcontainer/config/feature_config/automated_configuration_processes/supported_features.tsv`](automated_configuration_processes/supported_features.tsv)
 - [`.devcontainer/config/feature_config/feature_config.yaml`](feature_config.yaml)
@@ -1215,3 +1302,16 @@ Installs the Claude Desktop Linux app inside VNC with a persisted profile volume
 - [`.agents/agent_profiles/meta_development_super_projects_agent.md`](../../../.agents/agent_profiles/meta_development_super_projects_agent.md)
 
 </details>
+
+---
+
+## T3 Code, chat sync, and Harness² (`0.3.0`)
+
+| Feature key | Build arg / Source | Default | Auto-enables | Notes |
+|---|---|---|---|---|
+| `agent_chat_sync` | `INSTALL_AGENT_CHAT_SYNC` (compiled from `.devcontainer/tools/agent-chat-sync/`) | `true` | — | Compiled Rust `/usr/local/bin/agent-chat-sync` installed into `devcontainer` (bundled SQLite, zero Python or coding-tool dependencies; hub DB in `agent-chat-sync-data` at `~/.local/share/agent-chat-sync/sync.sqlite`). Synchronizes installed local agents (Claude Code, Codex, Grok Build CLI, Cursor, Antigravity, Gemini CLI, optional T3 Code) once on container startup when `auto_sync: true` (never on IDE attach). Config and sync matrix live in [`../agent-chat-sync/`](../agent-chat-sync/.directory_information.md); tool details in [`../../tools/agent-chat-sync/`](../../tools/agent-chat-sync/.directory_information.md). |
+| `t3_code` | `INSTALL_T3_CODE` (`0.1.17`, pinned SHA-256 verified) | `true` | `curl`, `cloudflared`, `agent_chat_sync` | T3 Code CLI/server control plane (`~/.t3` persisted in `t3-data`). T3 Connect depends on `cloudflared` (automatically enabled), and `t3_code` also auto-enables `agent_chat_sync`. Runtime settings, host port (`127.0.0.1:3773:3773` default), startup command, T3 Connect hint/auto-enrollment, and `NODE_EXTRA_CA_CERTS` live in [`../t3-code/t3-code.config.yaml`](../t3-code/t3-code.config.yaml). |
+| `auto_start_t3_code` | — | `true` | `t3_code` | Runs `T3CODE_START_COMMAND` from `../t3-code/t3-code.config.yaml` (default `t3 serve --host 0.0.0.0 --port 3773`) in the background on container boot. Because `false` flags are non-opt-in rather than explicit opt-outs, turning off T3 Code requires setting both `auto_start_t3_code: false` and `t3_code: false`. |
+| `t3_code_desktop` | `INSTALL_T3_CODE_DESKTOP` (`0.1.17`, SHA-512 verified) | `false` | `desktop_gui`, `t3_code` | Installs T3 Code Linux desktop `.deb` app (`t3code.desktop`, `~/.config/t3code-v2` persisted in `t3-desktop-state`; launches with `env -u T3CODE_PORT -u T3CODE_HOST T3CODE_HOME=/home/developer/.config/t3code-v2/t3-home` so it persists inside the same volume without colliding with `auto_start_t3_code`). |
+| `caddy` | None (runtime-only, `caddy:2.10.2-alpine`) | `false` | — | Opt-in Caddy HTTPS reverse-proxy sidecar (`network_mode: service:devcontainer`) configured in [`../caddy/`](../caddy/.directory_information.md). Defaults to proxying T3 Code on HTTPS port `3774` → `127.0.0.1:3773` and exports only the public root CA to `.devcontainer/persist/caddy/root.crt`. |
+| `harness2` | `INSTALL_HARNESS2` (pinned commit SHA) | `false` | `python`, `git`, `curl`, `nodejs`, `poppler_utils`, `docker_cli`, `google_cloud_cli` | Editable install (`-e "/opt/harness2/src[render,bridge]"`) of Google Research Harness² CLI (`harness2`, `harness2-demo`, `harness2-setup`, `harness2-check`, `harness2-judge`, `harness2-report`, `harness2-bridge`) + pinned `uv`, `unzip`, and `pandoc`. Owned by `developer` with persisted `harness2-dependencies` (`/opt/harness2/src/dependencies`) and `harness2-runs` (`/opt/harness2/src/runs`) named volumes. |

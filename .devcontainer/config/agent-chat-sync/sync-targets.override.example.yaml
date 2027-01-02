@@ -1,0 +1,35 @@
+# Copy this file to sync-targets.override.yaml for machine-local overrides:
+#   cp .devcontainer/config/agent-chat-sync/sync-targets.override.example.yaml \
+#      .devcontainer/config/agent-chat-sync/sync-targets.override.yaml
+#
+# Do not commit sync-targets.override.yaml (it is gitignored).
+#
+# Sync direction: tree root -> branch (top-level key is the SOURCE, each indented
+# child key is a DESTINATION that receives conversations from that source, NOT
+# branch -> tree root).
+#
+# Entries in sync-targets.override.yaml layer on top of sync-targets.yaml per source:
+#   - `<target>: true|false` enables or disables one destination (`claude`, `codex`,
+#     `grok`, `cursor`, `cursor-cli`, `cursor-acp`, `antigravity`, `antigravity-ide`,
+#     `antigravity-cli`, `gemini`, `t3`).
+#   - `default: true|false` resets all destinations for that source before applying
+#     subsequent keys under the same source.
+#   - `enabled: false` disables all outgoing sync from that source.
+#   - Fine-grained sources (such as `cursor-ide` or `antigravity-ide`) take precedence
+#     over their family entry for that specific store.
+
+# Example 1: Disable T3 -> Claude Code only:
+# t3:
+#   claude: false
+
+# Example 2: Sync Cursor ONLY to T3 Code and Gemini CLI, plus Codex for Cursor IDE:
+# cursor:
+#   default: false
+#   t3: true
+#   gemini: true
+# cursor-ide:
+#   codex: true
+
+# Example 3: Disable all outgoing sync from Grok Build CLI:
+# grok:
+#   enabled: false

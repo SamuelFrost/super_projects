@@ -90,7 +90,7 @@
 
 ### Git
 
-- GitHub CLI auth persists in the `gh-data` volume (`~/.config/gh` / `persist/gh`). Run `gh auth login` **inside the container** once when needed. Wipe with `docker volume rm ${SUPER_PROJECTS_NAME}_gh-data` as needed.
+- GitHub CLI auth persists in the `gh-data` volume (`~/.config/gh` / `persist/gh`). Run `gh auth login` **inside the container** once when needed. Wipe with `docker volume rm <project_name>_gh-data` as needed.
 - Attach local images and videos to issues, pull requests, and comments with `gh --attach` (`gh pr create`, `gh pr edit`, `gh pr comment`, and the matching `gh issue` commands). Reference the local path in the Markdown body so GitHub CLI rewrites it to the uploaded URL. Do not commit the file.
 
 ### Devcontainer
@@ -101,12 +101,14 @@
 
 ### Other available tools
 
-The devcontainer installs or configures these tools through `.devcontainer/Dockerfile`, `.devcontainer/compose.yaml`, `.devcontainer/devcontainer.json`, and workspace mise config.
+This profile is a template copied to `/workspaces/agents.md`. Edit `/workspaces/agents.md` directly to add notes about the tools, MCP (Model Context Protocol) servers, and skills you enable in `.devcontainer/config/feature_config/feature_config.yaml` (or `feature_config.override.yaml`). See `.devcontainer/config/feature_config/feature_information.md` for the full feature reference.
+
+The devcontainer configures tools through `.devcontainer/config/feature_config/feature_config.yaml` (and gitignored `feature_config.override.yaml`), `.devcontainer/Dockerfile`, `.devcontainer/compose.yaml`, `.devcontainer/devcontainer.json`, and workspace `.mise.toml`.
 
 #### Docker Compose
 
-- One service (`devcontainer`) built from `.devcontainer/Dockerfile`; workspace at `/workspaces`, Docker socket mounted for docker-outside-of-docker.
-- Host `initializeCommand` (`.devcontainer/scripts/shell/initializeCommand.sh`) writes `.env` (`DEVELOPER_UID`, `DOCKER_GID`, `HOST_HOME_DIR`, `HOST_SSH_AUTH_SOCK`, `HOST_WORKSPACE_DIR`, `SUPER_PROJECTS_NAME`, mirrored `COMPOSE_PROJECT_NAME`) and may unlock SSH keys; startup then runs `ensure-auth`, VNC, and `mise install`; noVNC on host port `6080`.
+- Core service (`devcontainer`) built from `.devcontainer/Dockerfile` (`minimal` or `devcontainer` target); workspace at `/workspaces`, Docker socket mounted when `docker_cli: true`.
+- Host `initializeCommand` (`.devcontainer/scripts/shell/initializeCommand.sh`) resolves feature flags and host/SSH/architecture Compose files, and may unlock SSH keys; startup then runs `super-projects-startup` (which skips eager `mise install`).
 - Do not mount whole `/home/developer` — that freezes image-owned installs after the first named-volume create.
 
 #### Persisted files
@@ -159,25 +161,31 @@ The devcontainer installs or configures these tools through `.devcontainer/Docke
 - `docker`: Docker CLI from `docker-ce-cli`, using the host Docker daemon through `/var/run/docker.sock`.
 - `docker compose`: Docker Compose plugin from `docker-compose-plugin`.
 - `docker buildx`: Docker Buildx plugin from `docker-buildx-plugin`.
-- `az`: Azure CLI.
+- `az`: Azure CLI (`azure_cli: true`, off by default).
+- `gcloud`: Google Cloud CLI (`google_cloud_cli: true`, off by default; auto-enabled by `harness2: true`, with auth persisted in the `gcloud-config` Docker volume).
+- `cloudflared`: Cloudflare Tunnel CLI (dependency for T3 Connect; auto-enabled when `t3_code: true`, opt-in standalone).
 - `node`: Node.js 24 LTS from NodeSource in the base image.
 - `npm`: bundled with the NodeSource Node.js install.
 - `mise`: system-installed runtime/version manager; interactive terminals use mise shims.
-- `gemini`: Google Gemini CLI installed globally with npm as `@google/gemini-cli`.
-- `agy`: Google Antigravity CLI installed through the official native installer (`antigravity_cli` / `INSTALL_ANTIGRAVITY_CLI`, off by default).
-- `agent`: Cursor Agent CLI installed through the official native installer.
-- `codex`: OpenAI Codex CLI installed globally with npm as `@openai/codex`.
-- Native GUI apps: VS Code (with Copilot Chat), Cursor, and Antigravity IDE are installed by default (disable with `INSTALL_VSCODE`, `INSTALL_CURSOR`, or `INSTALL_ANTIGRAVITY`). ChatGPT and Claude Desktop install when `INSTALL_CHATGPT` or `INSTALL_CLAUDE_DESKTOP` is `true`. Gemini CLI, Codex CLI, Cursor CLI, and Claude Code install by default (disable with `INSTALL_GEMINI_CLI`, `INSTALL_CODEX_CLI`, `INSTALL_CURSOR_CLI`, or `INSTALL_CLAUDE_CLI`). Gemini's web app opens in Chrome. See `.devcontainer/persist/README.md` for storage and `.devcontainer/privacy/README.md` for privacy controls.
-- `claude`: Claude Code CLI installed through the official native installer (stable channel).
+- `gemini`: Google Gemini CLI installed globally with npm as `@google/gemini-cli` (`gemini_cli: true`, off by default).
+- `agy`: Google Antigravity CLI installed through the official native installer (`antigravity_cli: true`, off by default).
+- `grok` (with `agent` / `cursor-agent` symlinks): unified Grok Build CLI installed through the official native installer (`https://x.ai/cli/unified/install.sh`; `grok_build_cli: true`, off by default).
+- `codex`: OpenAI Codex CLI installed globally with npm as `@openai/codex` (`codex_cli: true`, off by default).
+- `claude`: Claude Code CLI installed through the official native installer (`claude_cli: true`, off by default).
+- `t3`: T3 Code CLI/server control plane (`t3_code: true` and `auto_start_t3_code: true` by default; `t3_code_desktop` is opt-in; port publishing, startup command, `remote_connect_hint`, and `extra_ca_certs` live in `.devcontainer/config/t3-code/t3-code.config.yaml`).
+- `agent-chat-sync`: standalone cross-product agent chat sync, search, and handoff CLI (`agent_chat_sync: true` by default; config and directed sync matrix in `.devcontainer/config/agent-chat-sync/`).
+- `harness2`: Google Research Harness² CLI (`harness2: true`, off by default; editable `[render,bridge]` install in `/opt/harness2` with `uv`, `unzip`, `pandoc`, auto-enabled official dependencies including `gcloud`, and persisted `harness2-dependencies` / `harness2-runs` volumes).
+- Desktop IDEs (`vscode`, `cursor`, `antigravity`) and AI desktop apps (`chatgpt_desktop`, `claude_desktop`) are off by default; remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`) are enabled by default. See `.devcontainer/persist/README.md` for storage and `.devcontainer/privacy/README.md` for privacy controls.
 
-#### mise-managed Workspace Runtimes
+#### mise-managed Workspace Runtimes (installed lazily on first use)
 
 - `ruby`: workspace fallback version `4.0` from `.mise.toml`.
-- `node`: workspace fallback version `24` from `.mise.toml`, installed into the persisted `mise-data` volume.
 - `npm:chrome-devtools-mcp`: version `1.12.0` from `.mise.toml` (pinned for agent MCP configs).
-- `python`: supported by the image build dependencies and mise, but currently commented out in `.mise.toml`.
-- `go`: supported by mise, but currently commented out in `.mise.toml`.
-- `java`: supported by mise, but currently commented out in `.mise.toml`.
+- `npm:playwright`: version `1.64.0` from `.mise.toml`.
+- `biome`: version `2.6.8` from `.mise.toml`.
+- `conda:tesseract`: version `5.5.3` from `.mise.toml` (Tesseract OCR for virtual-desktop labels).
+- `node`: provided by the image when `nodejs: true` (commented out in `.mise.toml`).
+- `python`, `go`, `java`: supported by mise, commented out in `.mise.toml`.
 
 #### Browser, GUI, And VNC Stack
 

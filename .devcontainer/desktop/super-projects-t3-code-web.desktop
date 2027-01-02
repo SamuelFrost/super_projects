@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=T3 Code (Web)
+Comment=Open the local T3 Code web interface in Chrome
+Exec=google-chrome --user-data-dir=/home/developer/chrome-profile --new-window http://127.0.0.1:3773
+TryExec=google-chrome
+Icon=applications-internet
+Terminal=false
+Categories=Development;Network;
+StartupNotify=false

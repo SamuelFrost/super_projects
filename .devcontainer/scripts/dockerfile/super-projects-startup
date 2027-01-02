@@ -8,8 +8,15 @@ if command -v ensure-auth >/dev/null 2>&1; then
   ensure-auth
 fi
 
-if command -v print-cursor-worker-hint >/dev/null 2>&1; then
-  print-cursor-worker-hint
+if [ -f /home/developer/.local/share/grok-build-cli/config.toml ] \
+  && [ -d /home/developer/.grok ] \
+  && [ -w /home/developer/.grok ] \
+  && [ ! -e /home/developer/.grok/config.toml ]; then
+  install -m 0600 /home/developer/.local/share/grok-build-cli/config.toml /home/developer/.grok/config.toml || true
+fi
+
+if command -v print-grok-build-worker-hint >/dev/null 2>&1; then
+  print-grok-build-worker-hint
 fi
 
 if command -v report-desktop-launcher-errors >/dev/null 2>&1; then
@@ -22,6 +29,21 @@ fi
 
 if [ "${SUPER_PROJECTS_AUTO_START_CHROME:-false}" = "true" ] && command -v start-desktop-browser >/dev/null 2>&1; then
   start-desktop-browser
+fi
+
+if [ "${SUPER_PROJECTS_AUTO_START_T3_CODE:-false}" = "true" ] && command -v start-t3-code >/dev/null 2>&1; then
+  start-t3-code
+fi
+
+if [ "${AGENT_CHAT_SYNC_AUTO_SYNC:-false}" = "true" ] && command -v agent-chat-sync >/dev/null 2>&1; then
+  sync_args=(sync --quiet)
+  if [ -n "${AGENT_CHAT_SYNC_CONFIG_DIR:-}" ] && [ -d "${AGENT_CHAT_SYNC_CONFIG_DIR}" ]; then
+    sync_args+=(--config-dir "${AGENT_CHAT_SYNC_CONFIG_DIR}")
+  fi
+  if [ "${SUPER_PROJECTS_AUTO_START_T3_CODE:-false}" != "true" ]; then
+    sync_args+=(--wait-for-t3 0)
+  fi
+  agent-chat-sync "${sync_args[@]}" || echo "agent-chat-sync: startup sync completed with warnings/errors; continuing container startup." >&2
 fi
 
 exec tail -f /dev/null

@@ -1,0 +1,36 @@
+# Runtime and automatic setup synchronization configuration for agent-chat-sync.
+#
+# The single install/enable feature flag (`agent_chat_sync`) stays in
+# .devcontainer/config/feature_config/feature_config.yaml.
+# Directed agent-to-agent sync target configurations live in ./sync-targets.yaml
+# (with gitignored overrides in ./sync-targets.override.yaml).
+#
+# Edit this file for team/organization defaults. For machine-local overrides
+# (gitignored), edit agent-chat-sync.config.override.yaml (auto-created if
+# missing; see agent-chat-sync.config.override.example.yaml for examples).
+
+# Run automatic agent chat synchronization once during container startup
+# inside `devcontainer` via `super-projects-startup` (never on IDE attach).
+auto_sync: true
+
+# Register scanned workspace folders in T3 Code (`t3 project add`) when syncing to T3.
+create_projects: true
+
+# Soft time budget in seconds for automatic setup sync (0 for unlimited).
+time_budget: 90
+
+# Seconds to wait for T3 Code (`t3 serve`) to listen when `auto_start_t3_code: true`
+# and at least one configured sync target routes into `t3`.
+wait_for_t3_seconds: 30
+
+# Include empty 0-step/0-turn untitled stub conversations.
+include_empty: false
+
+# Opt in to deleting and re-importing idle out-of-date ACP threads in T3 Code.
+refresh_acp_threads: false
+
+# Allow T3 Code's `agentSessions.import` on projects containing mixed Claude/Codex sources.
+allow_mixed_t3_import: false
+
+# Optional workspace path filter (leave empty to sync all workspaces).
+workspace: ""

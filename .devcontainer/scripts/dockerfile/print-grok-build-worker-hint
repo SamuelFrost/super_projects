@@ -1,0 +1,7 @@
+#!/bin/bash
+name=$(hostname)
+echo ""
+echo "Grok Build / Cursor Cloud Agent (My Machines):"
+echo "  grok login"
+echo "  grok worker start --name \"${name}_devcontainer\""
+echo ""

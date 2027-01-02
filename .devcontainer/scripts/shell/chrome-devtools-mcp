@@ -26,9 +26,9 @@ if [ "$#" -gt 0 ]; then
 fi
 
 ensure_desktop_chrome() {
-  # Lazily start Chrome on first MCP use when auto_start_chrome is false.
+  # Lazily start a detached shared desktop Chrome if no connectable instance is open.
   if command -v chrome >/dev/null 2>&1; then
-    chrome >/dev/null 2>&1 || true
+    chrome </dev/null >/dev/null 2>&1 || true
   fi
 }
 

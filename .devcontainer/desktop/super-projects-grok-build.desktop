@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Grok Build CLI
+Comment=Open Grok Build CLI in the workspace terminal
+Exec=xfce4-terminal --working-directory=/workspaces --title="Grok Build CLI" --execute bash -lc "exec grok"
+TryExec=xfce4-terminal
+Icon=/usr/local/share/icons/super-projects/grok-build.svg
+Terminal=false
+Categories=Development;
+StartupNotify=false

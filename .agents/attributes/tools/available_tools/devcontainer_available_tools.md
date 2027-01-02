@@ -4,7 +4,7 @@ The devcontainer installs or configures tools through `.devcontainer/config/feat
 
 #### Docker Compose
 
-- Core service (`devcontainer`) built from `.devcontainer/Dockerfile` (`minimal` or `devcontainer` target); workspace at `/workspaces`. Optional sidecars (`localhost_forward_proxy`, `local-llm`, `editor-profile-init`) stay inactive unless enabled in `feature_config/feature_config.yaml` / `feature_config/feature_config.override.yaml`.
+- Core service (`devcontainer`) built from `.devcontainer/Dockerfile` (`minimal` or `devcontainer` target); workspace at `/workspaces`. Optional sidecars and init services (`localhost_forward_proxy`, `caddy`, `local-llm`, `editor-profile-init`) stay inactive unless enabled in `feature_config/feature_config.yaml` / `feature_config/feature_config.override.yaml`.
 - Host `initializeCommand` (`scripts/shell/initializeCommand.sh`) resolves feature flags into `feature_config/automated_configuration_processes/compose.features.yaml` and `feature_config/automated_configuration_processes/resolved-features.env`, writes host/SSH/architecture Compose files, and may unlock SSH keys; container startup runs `super-projects-startup` (which skips eager `mise install` and starts Chrome lazily on demand unless `auto_start_chrome: true`).
 - Do not mount whole `/home/developer` — that freezes image-owned installs after the first named-volume create.
 
@@ -58,11 +58,13 @@ The devcontainer installs or configures tools through `.devcontainer/config/feat
 - `docker`: Docker CLI from `docker-ce-cli`, using the host Docker daemon through `/var/run/docker.sock`.
 - `docker compose`: Docker Compose plugin from `docker-compose-plugin`.
 - `docker buildx`: Docker Buildx plugin from `docker-buildx-plugin`.
-- `az`: Azure CLI.
+- `az`: Azure CLI (`azure_cli: true`, off by default).
+- `gcloud`: Google Cloud CLI (`google_cloud_cli: true`, off by default; auto-enabled by `harness2: true`, with auth persisted in the `gcloud-config` Docker volume).
+- `cloudflared`: Cloudflare Tunnel CLI (dependency for T3 Connect; auto-enabled when `t3_code: true`, opt-in standalone).
 - `node`: Node.js 24 LTS from NodeSource in the base image.
 - `npm`: bundled with the NodeSource Node.js install.
 - `mise`: system-installed runtime/version manager (`mise`); interactive terminals use mise shims and install tools lazily on first invocation.
-- Remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`) are enabled by default (0 B image overhead). Optional desktop IDEs and AI tools (off by default; enable in `feature_config/feature_config.override.yaml`): `vscode`, `cursor`, `antigravity`, `chatgpt_desktop`, `claude_desktop`, `gemini_cli`, `antigravity_cli`, `codex_cli`, `cursor_cli`, `claude_cli`, and `local_llm`. See `.devcontainer/persist/README.md` for storage and `.devcontainer/privacy/README.md` for privacy controls.
+- Remote IDE state volumes (`vscode_remote`, `cursor_remote`, `antigravity_remote`) are enabled by default (0 B image overhead). T3 Code (`t3_code`, `auto_start_t3_code`; settings in `.devcontainer/config/t3-code/t3-code.config.yaml`) and `agent_chat_sync` (`/usr/local/bin/agent-chat-sync`; settings in `.devcontainer/config/agent-chat-sync/`) are enabled by default. Optional desktop IDEs, sidecars, AI tools, and control-plane options (off by default; enable in `feature_config/feature_config.override.yaml`): `vscode`, `cursor`, `antigravity`, `chatgpt_desktop`, `claude_desktop`, `gemini_cli`, `antigravity_cli`, `codex_cli`, `grok_build_cli`, `claude_cli`, `t3_code_desktop`, `harness2`, `caddy`, `localhost_forward_proxy`, and `local_llm`. See `.devcontainer/persist/README.md` for storage and `.devcontainer/privacy/README.md` for privacy controls.
 
 #### mise-managed Workspace Runtimes (installed lazily on first use)
 

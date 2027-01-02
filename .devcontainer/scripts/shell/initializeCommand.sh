@@ -8,6 +8,10 @@ cd "$(dirname "$0")/../../.."
 
 sh .devcontainer/config/feature_config/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/feature_config/automated_configuration_processes/write-compose-features
+sh .devcontainer/config/t3-code/automated_configuration_processes/create_override_file_if_missing
+sh .devcontainer/config/t3-code/automated_configuration_processes/write-compose-t3-code
+sh .devcontainer/tools/agent-chat-sync/scripts/create_override_files_if_missing
+sh .devcontainer/tools/agent-chat-sync/scripts/write-compose-agent-chat-sync
 
 # Parse resolved-features.env as data without dot-sourcing a workspace-writable file.
 resolved_features_file=.devcontainer/config/feature_config/automated_configuration_processes/resolved-features.env
@@ -20,6 +24,8 @@ if [ -r "$resolved_features_file" ] && [ ! -L "$resolved_features_file" ]; then
     case "$_feature_key" in
       FEATURE_GIT) FEATURE_GIT=$_feature_value ;;
       FEATURE_GITHUB_CLI) FEATURE_GITHUB_CLI=$_feature_value ;;
+      FEATURE_GOOGLE_CLOUD_CLI) FEATURE_GOOGLE_CLOUD_CLI=$_feature_value ;;
+      FEATURE_HARNESS2) FEATURE_HARNESS2=$_feature_value ;;
       FEATURE_MISE) FEATURE_MISE=$_feature_value ;;
       FEATURE_CHROME) FEATURE_CHROME=$_feature_value ;;
       FEATURE_GEMINI_CLI) FEATURE_GEMINI_CLI=$_feature_value ;;
@@ -28,13 +34,17 @@ if [ -r "$resolved_features_file" ] && [ ! -L "$resolved_features_file" ]; then
       FEATURE_CHATGPT_DESKTOP) FEATURE_CHATGPT_DESKTOP=$_feature_value ;;
       FEATURE_CLAUDE_CLI) FEATURE_CLAUDE_CLI=$_feature_value ;;
       FEATURE_CLAUDE_DESKTOP) FEATURE_CLAUDE_DESKTOP=$_feature_value ;;
-      FEATURE_CURSOR_CLI) FEATURE_CURSOR_CLI=$_feature_value ;;
+      FEATURE_GROK_BUILD_CLI) FEATURE_GROK_BUILD_CLI=$_feature_value ;;
       FEATURE_CURSOR) FEATURE_CURSOR=$_feature_value ;;
       FEATURE_CURSOR_REMOTE) FEATURE_CURSOR_REMOTE=$_feature_value ;;
       FEATURE_VSCODE) FEATURE_VSCODE=$_feature_value ;;
       FEATURE_VSCODE_REMOTE) FEATURE_VSCODE_REMOTE=$_feature_value ;;
       FEATURE_ANTIGRAVITY) FEATURE_ANTIGRAVITY=$_feature_value ;;
       FEATURE_ANTIGRAVITY_REMOTE) FEATURE_ANTIGRAVITY_REMOTE=$_feature_value ;;
+      FEATURE_AGENT_CHAT_SYNC) FEATURE_AGENT_CHAT_SYNC=$_feature_value ;;
+      FEATURE_T3_CODE) FEATURE_T3_CODE=$_feature_value ;;
+      FEATURE_T3_CODE_DESKTOP) FEATURE_T3_CODE_DESKTOP=$_feature_value ;;
+      FEATURE_CADDY) FEATURE_CADDY=$_feature_value ;;
     esac
   done <"$resolved_features_file"
 fi
@@ -42,6 +52,7 @@ fi
 sh .devcontainer/config/naming/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/miscellaneous_overrides/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/lllm/automated_configuration_processes/create_override_file_if_missing
+sh .devcontainer/config/caddy/automated_configuration_processes/create_override_file_if_missing
 sh .devcontainer/config/automated_configuration_processes/ssh_agent_socket/write-compose-ssh-agent-socket
 sh .devcontainer/config/automated_configuration_processes/architecture/write-compose-architecture
 sh .devcontainer/config/automated_configuration_processes/host_filesystem_compatibility/write-compose-user-ids
@@ -64,6 +75,11 @@ create_persist_dir() {
 
 [ "${FEATURE_GIT:-false}" = true ] && create_persist_dir git
 [ "${FEATURE_GITHUB_CLI:-false}" = true ] && create_persist_dir gh
+[ "${FEATURE_GOOGLE_CLOUD_CLI:-false}" = true ] && create_persist_dir gcloud
+if [ "${FEATURE_HARNESS2:-false}" = true ]; then
+  create_persist_dir harness2-dependencies
+  create_persist_dir harness2-runs
+fi
 [ "${FEATURE_MISE:-false}" = true ] && create_persist_dir mise
 [ "${FEATURE_CHROME:-false}" = true ] && create_persist_dir chrome
 if [ "${FEATURE_GEMINI_CLI:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY_CLI:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY:-false}" = true ] || [ "${FEATURE_ANTIGRAVITY_REMOTE:-false}" = true ]; then
@@ -83,7 +99,8 @@ if [ "${FEATURE_CLAUDE_CLI:-false}" = true ] || [ "${FEATURE_CLAUDE_DESKTOP:-fal
   create_persist_dir claude-code
 fi
 [ "${FEATURE_CLAUDE_DESKTOP:-false}" = true ] && create_persist_dir claude-desktop
-if [ "${FEATURE_CURSOR_CLI:-false}" = true ] || [ "${FEATURE_CURSOR:-false}" = true ] || [ "${FEATURE_CURSOR_REMOTE:-false}" = true ]; then
+[ "${FEATURE_GROK_BUILD_CLI:-false}" = true ] && create_persist_dir grok
+if [ "${FEATURE_GROK_BUILD_CLI:-false}" = true ] || [ "${FEATURE_CURSOR:-false}" = true ] || [ "${FEATURE_CURSOR_REMOTE:-false}" = true ]; then
   create_persist_dir cursor
   create_persist_dir cursor-config
 fi
@@ -99,4 +116,8 @@ if [ "${FEATURE_ANTIGRAVITY:-false}" = true ]; then
   create_persist_dir antigravity-ide-profile
 fi
 [ "${FEATURE_ANTIGRAVITY_REMOTE:-false}" = true ] && create_persist_dir antigravity-ide-server
+[ "${FEATURE_AGENT_CHAT_SYNC:-false}" = true ] && create_persist_dir agent-chat-sync
+[ "${FEATURE_T3_CODE:-false}" = true ] && create_persist_dir t3
+[ "${FEATURE_T3_CODE_DESKTOP:-false}" = true ] && create_persist_dir t3-desktop
+[ "${FEATURE_CADDY:-false}" = true ] && create_persist_dir caddy
 exit 0

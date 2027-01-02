@@ -52,11 +52,11 @@ services:
   # Optional sidecar: mirrors published TCP ports of docker compose stacks in the workspace
   # onto super_projects default network localhost (127.0.0.1 and ::1) so Chrome /
   # chrome-devtools-mcp in the devcontainer can use http://localhost:<port> like on the host
-  # (see scripts/localhost_forward_proxy/.directory_information.md).
+  # (see tools/localhost_forward_proxy/.directory_information.md).
   # Enable via `localhost_forward_proxy: true` in feature_config/feature_config.override.yaml
   # or ad-hoc via `COMPOSE_PROFILES=localhost-forward-proxy`.
   localhost_forward_proxy:
-    build: scripts/localhost_forward_proxy
+    build: tools/localhost_forward_proxy
     profiles: ["localhost-forward-proxy"]
     init: true
     restart: unless-stopped

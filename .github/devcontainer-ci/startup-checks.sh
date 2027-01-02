@@ -29,6 +29,13 @@ if [ -r "$resolved_features" ] && [ ! -L "$resolved_features" ]; then
       FEATURE_VSCODE_REMOTE) FEATURE_VSCODE_REMOTE=$_feature_value ;;
       FEATURE_CURSOR_REMOTE) FEATURE_CURSOR_REMOTE=$_feature_value ;;
       FEATURE_ANTIGRAVITY_REMOTE) FEATURE_ANTIGRAVITY_REMOTE=$_feature_value ;;
+      FEATURE_T3_CODE) FEATURE_T3_CODE=$_feature_value ;;
+      FEATURE_AUTO_START_T3_CODE) FEATURE_AUTO_START_T3_CODE=$_feature_value ;;
+      FEATURE_AGENT_CHAT_SYNC) FEATURE_AGENT_CHAT_SYNC=$_feature_value ;;
+      FEATURE_CLOUDFLARED) FEATURE_CLOUDFLARED=$_feature_value ;;
+      FEATURE_GOOGLE_CLOUD_CLI) FEATURE_GOOGLE_CLOUD_CLI=$_feature_value ;;
+      FEATURE_CADDY) FEATURE_CADDY=$_feature_value ;;
+      FEATURE_HARNESS2) FEATURE_HARNESS2=$_feature_value ;;
     esac
   done <"$resolved_features"
 fi
@@ -114,6 +121,141 @@ if command -v ollama >/dev/null 2>&1; then
 fi
 if command -v lllm >/dev/null 2>&1; then
   echo "lllm should not be installed when local_llm is false" >&2
+  exit 1
+fi
+'
+fi
+
+if [ "${FEATURE_AGENT_CHAT_SYNC:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+agent-chat-sync --help >/dev/null
+agent-chat-sync sync --dry-run --config-dir /workspaces/.devcontainer/config/agent-chat-sync >/dev/null
+'
+else
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+if command -v agent-chat-sync >/dev/null 2>&1; then
+  echo "agent-chat-sync should not be installed when agent_chat_sync is false" >&2
+  exit 1
+fi
+'
+fi
+
+if [ "${FEATURE_T3_CODE:-false}" = true ] && [ "${FEATURE_AUTO_START_T3_CODE:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+t3 --version >/dev/null
+ready=0
+attempt=0
+while [ "$attempt" -lt 12 ]; do
+  if curl -fsS -o /dev/null http://127.0.0.1:3773/; then
+    ready=1
+    break
+  fi
+  attempt=$((attempt + 1))
+  sleep 2
+done
+test "$ready" -eq 1
+if [ -f /tmp/t3-code.log ]; then
+  test "$(stat -c "%a" /tmp/t3-code.log)" = 600
+fi
+t3_pid=$(pgrep -f "t3 serve" | head -n 1 || true)
+if [ -n "$t3_pid" ] && [ -r "/proc/${t3_pid}/status" ]; then
+  ! grep -Eq "^Umask:[[:space:]]*0077$" "/proc/${t3_pid}/status"
+fi
+'
+fi
+
+if [ "${FEATURE_CADDY:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+ready=0
+attempt=0
+while [ "$attempt" -lt 15 ]; do
+  if [ -r /workspaces/.devcontainer/persist/caddy/root.crt ]; then
+    ready=1
+    break
+  fi
+  attempt=$((attempt + 1))
+  sleep 2
+done
+test "$ready" -eq 1
+'
+  if [ "${FEATURE_T3_CODE:-false}" = true ] && [ "${FEATURE_AUTO_START_T3_CODE:-false}" = true ]; then
+    # shellcheck disable=SC2016
+    devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+curl -fsS --cacert /workspaces/.devcontainer/persist/caddy/root.crt -o /dev/null https://localhost:3774/
+'
+  fi
+fi
+
+if [ "${FEATURE_CLOUDFLARED:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+cloudflared --version >/dev/null
+'
+else
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+if command -v cloudflared >/dev/null 2>&1; then
+  echo "cloudflared should not be installed when cloudflared is false" >&2
+  exit 1
+fi
+'
+fi
+
+if [ "${FEATURE_GOOGLE_CLOUD_CLI:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+gcloud --version >/dev/null
+test -d /home/developer/.config/gcloud
+'
+else
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+if command -v gcloud >/dev/null 2>&1; then
+  echo "gcloud should not be installed when google_cloud_cli is false" >&2
+  exit 1
+fi
+'
+fi
+
+if [ "${FEATURE_HARNESS2:-false}" = true ]; then
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+command -v uv >/dev/null
+command -v pandoc >/dev/null
+command -v unzip >/dev/null
+command -v pdftoppm >/dev/null
+command -v gcloud >/dev/null
+test -w /opt/harness2/src
+test -w /opt/harness2/src/dependencies
+test -w /opt/harness2/src/runs
+/opt/harness2/venv/bin/python -c "import openpyxl, pptx, litellm, fastapi, google.auth, harness2.config as c; assert c.ROOT == c.Path(\"/opt/harness2/src\") and c.THIRD_PARTY.is_dir()"
+setup_plan=$(harness2-setup lab --dry-run)
+printf "%s\n" "$setup_plan" | grep -Fq "/opt/harness2/src/third_party/patches/opencode-compat.diff"
+rm -rf /tmp/ci-harness2-demo
+harness2-demo --output /tmp/ci-harness2-demo --k 1
+test -d /tmp/ci-harness2-demo
+rm -rf /tmp/ci-harness2-demo
+'
+else
+  # shellcheck disable=SC2016
+  devcontainer exec --workspace-folder . bash -c '
+set -euo pipefail
+if command -v harness2 >/dev/null 2>&1; then
+  echo "harness2 should not be installed when harness2 is false" >&2
   exit 1
 fi
 '

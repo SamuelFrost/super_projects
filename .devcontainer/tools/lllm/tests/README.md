@@ -3,7 +3,7 @@
 Run from the workspace root using the installed ADK environment:
 
 ```sh
-PYTHONPATH=.devcontainer /opt/google-adk/bin/python -m unittest discover -s .devcontainer/lllm/tests -v
+PYTHONPATH=.devcontainer/tools /opt/google-adk/bin/python -m unittest discover -s .devcontainer/tools/lllm/tests -v
 ```
 
 `test_context_budget.py` checks underestimated provider usage, dense URLs, oversized

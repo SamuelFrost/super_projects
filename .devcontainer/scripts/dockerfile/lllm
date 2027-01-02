@@ -15,13 +15,13 @@ OLLAMA_API_BASE=${OLLAMA_HOST%/}
 export OLLAMA_API_BASE
 
 workspace_dir=${SUPER_PROJECTS_WORKDIR:-/workspaces}
-devcontainer_dir=$(CDPATH= cd -- "${workspace_dir}/.devcontainer" && pwd)
+tools_dir=$(CDPATH='' cd -- "${workspace_dir}/.devcontainer/tools" && pwd)
 
 if ! ollama show "$GEMMA_MODEL" >/dev/null 2>&1; then
   ollama pull "$GEMMA_MODEL" >&2
 fi
 
-export PYTHONPATH="${devcontainer_dir}${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="${tools_dir}${PYTHONPATH:+:$PYTHONPATH}"
 
 # The web UI lists the same named apps as --agent and reads the same
 # .adk/session.db file the CLI uses.

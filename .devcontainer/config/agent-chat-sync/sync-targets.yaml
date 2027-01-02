@@ -1,0 +1,83 @@
+# Directed agent-to-agent sync targets for agent-chat-sync.
+#
+# Sync direction: tree root -> branch (top-level key is the SOURCE, each indented
+# child key is a DESTINATION that receives conversations from that source).
+# Sync does NOT flow from branch to tree root; to sync in both directions, enable
+# the reverse pair under the other agent's top-level key as well.
+#
+# Example:
+#   claude:           # <-- tree root (source)
+#     codex: true     # <-- branch (destination): copies conversations claude -> codex
+#
+# A top-level key can be an agent family (`claude`, `codex`, `grok`, `cursor`,
+# `antigravity`, `gemini`, `t3`) or a fine-grained store ID (such as `cursor-ide`
+# or `antigravity-ide`). Uninstalled destinations are skipped automatically
+# without creating phantom directories.
+#
+# Edit this file for team/organization defaults. For machine-local overrides
+# (gitignored), edit sync-targets.override.yaml (auto-created if missing;
+# see sync-targets.override.example.yaml for examples).
+
+claude:
+  codex: true
+  grok: true
+  cursor: true
+  antigravity: true
+  gemini: true
+  t3: true
+
+codex:
+  claude: true
+  grok: true
+  cursor: true
+  antigravity: true
+  gemini: true
+  t3: true
+
+grok:
+  claude: true
+  codex: true
+  cursor: true
+  antigravity: true
+  gemini: true
+  t3: true
+
+# Cursor covers IDE agent-transcripts, Desktop state.vscdb, SDK, Agent CLI, and ACP.
+cursor:
+  claude: true
+  codex: true
+  grok: true
+  antigravity: true
+  gemini: true
+  t3: true
+  # Same-family Cursor stores (IDE/Desktop/SDK -> CLI/ACP, CLI <-> ACP lossless mirror):
+  cursor-cli: true
+  cursor-acp: true
+
+# Antigravity covers Antigravity IDE, Antigravity CLI, and T3 Antigravity ACP stores.
+antigravity:
+  claude: true
+  codex: true
+  grok: true
+  cursor: true
+  gemini: true
+  t3: true
+  # Same-family Antigravity stores (IDE <-> CLI lossless mirror):
+  antigravity-ide: true
+  antigravity-cli: true
+
+gemini:
+  claude: true
+  codex: true
+  grok: true
+  cursor: true
+  antigravity: true
+  t3: true
+
+t3:
+  claude: true
+  codex: true
+  grok: true
+  cursor: true
+  antigravity: true
+  gemini: true
